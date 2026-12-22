@@ -5,8 +5,9 @@ use std::{
 
 use anyhow::Context;
 use clap::Parser;
+use reel_env::Env;
+use reeld::Config;
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::info;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 #[derive(Parser)]
@@ -23,16 +24,10 @@ async fn main() -> anyhow::Result<()> {
     start_logging();
 
     let shutdown = shutdown_signal().context("cannot listen for shutdown signals")?;
-    let listener = reel_env::listen(args.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", args.listen))?;
-    info!(address = %listener.local_addr()?, "listening");
-
-    axum::serve(listener, reel_gateway::router())
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    info!("stopped");
-    Ok(())
+    let config = Config {
+        listen: args.listen,
+    };
+    reeld::run(Env::real(), config, shutdown).await
 }
 
 fn start_logging() {

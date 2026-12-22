@@ -1,0 +1,79 @@
+use std::{error::Error, pin::Pin, sync::Arc};
+
+use bytes::Bytes;
+
+use crate::{ChunkId, Object, RequestId, Timestamp, UploadId, VideoId};
+
+/// Boxed, so the gateway can hold either trait as `Arc<dyn _>`.
+pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
+
+pub trait Chunks: Send + Sync {
+    fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()>;
+
+    /// Never returns bytes that do not match the ID.
+    fn get(&self, id: ChunkId) -> Reply<'_, Bytes>;
+
+    /// The size of each chunk that is safely stored, or `None`.
+    fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>>;
+}
+
+pub trait Metadata: Send + Sync {
+    /// The metadata layer adds the time, the deadline and any new IDs.
+    fn propose(&self, request_id: RequestId, change: Change) -> Reply<'_, Outcome>;
+
+    /// A video may be slightly out of date. `None` never is.
+    fn video(&self, id: VideoId) -> Reply<'_, Option<Arc<Video>>>;
+
+    fn videos(&self) -> Reply<'_, Vec<Arc<Video>>>;
+
+    /// `None` if the upload is unknown or has expired.
+    fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>>;
+}
+
+/// What a client asks for. The metadata layer turns it into a [`Command`](crate::Command).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    OpenUpload,
+    CommitVideo {
+        upload_id: UploadId,
+        title: String,
+        media_type: String,
+        object: Object,
+    },
+}
+
+/// The answer to a change. A repeated request gets the same one again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    UploadOpened(Upload),
+    VideoCommitted(VideoId),
+    /// The upload is unknown or has expired.
+    NoSuchUpload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub id: UploadId,
+    pub deadline: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Video {
+    pub id: VideoId,
+    pub title: String,
+    pub media_type: String,
+    pub created_at: Timestamp,
+    pub original: Object,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("chunk {0} is not stored here")]
+    NotFound(ChunkId),
+    #[error("the data does not match chunk {0}")]
+    WrongHash(ChunkId),
+    #[error("no room is left for chunks")]
+    Full,
+    #[error("the store failed")]
+    Failed(#[source] Box<dyn Error + Send + Sync>),
+}

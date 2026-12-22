@@ -1,0 +1,4 @@
+# Lets the simulator seed tokio's random choices, so a seed always replays the same run.
+[build]
+rustflags = ["--cfg", "tokio_unstable"]
+rustdocflags = ["--cfg", "tokio_unstable"]

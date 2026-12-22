@@ -3,9 +3,11 @@ FROM rust:1.100.1-slim-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+COPY sim sim
+# With --bin instead of -p, cargo would build in the simulator too.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=reel-target,target=/src/target \
-    cargo build --locked --release --bin reeld \
+    cargo build --locked --release -p reeld \
     && install target/release/reeld /usr/local/bin/reeld
 
 FROM debian:trixie-slim

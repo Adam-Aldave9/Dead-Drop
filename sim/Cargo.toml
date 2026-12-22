@@ -1,0 +1,21 @@
+[package]
+name = "reel-sim"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+description = "Runs Reel on a simulated network, disk and clock"
+
+[lints]
+workspace = true
+
+[dependencies]
+turmoil.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+reel-env = { workspace = true, features = ["sim"] }
+reeld.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

@@ -1,0 +1,47 @@
+# Lets tests use unwrap, expect and panic. Everywhere else they are lint errors.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# Keeps the real clock, disk, network and random numbers behind reel-env, so simulations stay repeatable.
+# reel-env itself opts out with #![allow(clippy::disallowed_methods)] in its lib.rs.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "use the reel-env clock" },
+  { path = "std::time::SystemTime::now", reason = "use the reel-env clock" },
+  { path = "std::thread::sleep", reason = "use the reel-env clock" },
+  { path = "std::fs::File::open", reason = "use the reel-env disk" },
+  { path = "std::fs::File::create", reason = "use the reel-env disk" },
+  { path = "std::fs::OpenOptions::open", reason = "use the reel-env disk" },
+  { path = "std::fs::read", reason = "use the reel-env disk" },
+  { path = "std::fs::write", reason = "use the reel-env disk" },
+  { path = "std::fs::rename", reason = "use the reel-env disk" },
+  { path = "std::fs::remove_file", reason = "use the reel-env disk" },
+  { path = "std::net::TcpStream::connect", reason = "use the reel-env network" },
+  { path = "std::net::TcpListener::bind", reason = "use the reel-env network" },
+  { path = "tokio::time::Instant::now", reason = "use the reel-env clock" },
+  { path = "tokio::time::sleep", reason = "use the reel-env clock" },
+  { path = "tokio::time::sleep_until", reason = "use the reel-env clock" },
+  { path = "tokio::time::interval", reason = "use the reel-env clock" },
+  { path = "tokio::time::interval_at", reason = "use the reel-env clock" },
+  { path = "tokio::time::timeout", reason = "use the reel-env clock" },
+  { path = "tokio::time::timeout_at", reason = "use the reel-env clock" },
+  { path = "tokio::fs::File::open", reason = "use the reel-env disk" },
+  { path = "tokio::fs::File::create", reason = "use the reel-env disk" },
+  { path = "tokio::fs::OpenOptions::open", reason = "use the reel-env disk" },
+  { path = "tokio::fs::read", reason = "use the reel-env disk" },
+  { path = "tokio::fs::write", reason = "use the reel-env disk" },
+  { path = "tokio::fs::rename", reason = "use the reel-env disk" },
+  { path = "tokio::fs::remove_file", reason = "use the reel-env disk" },
+  { path = "tokio::net::TcpStream::connect", reason = "use the reel-env network" },
+  { path = "tokio::net::TcpListener::bind", reason = "use the reel-env network" },
+  { path = "tokio::task::spawn_blocking", reason = "start blocking work through reel-env" },
+  { path = "rand::rng", reason = "use the reel-env random numbers" },
+  { path = "rand::make_rng", reason = "use the reel-env random numbers" },
+  { path = "rand::random", reason = "use the reel-env random numbers" },
+  { path = "rand::random_bool", reason = "use the reel-env random numbers" },
+  { path = "rand::random_iter", reason = "use the reel-env random numbers" },
+  { path = "rand::random_range", reason = "use the reel-env random numbers" },
+  { path = "rand::random_ratio", reason = "use the reel-env random numbers" },
+  { path = "rand::fill", reason = "use the reel-env random numbers" },
+  { path = "f64::ln", reason = "use libm::log; f64::ln can differ between platforms" },
+]

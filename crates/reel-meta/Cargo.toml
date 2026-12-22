@@ -1,0 +1,8 @@
+[package]
+name = "reel-meta"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true

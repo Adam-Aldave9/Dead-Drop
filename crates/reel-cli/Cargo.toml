@@ -1,0 +1,16 @@
+[package]
+name = "reel-cli"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+description = "Command line for a Reel cluster"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "reel"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true

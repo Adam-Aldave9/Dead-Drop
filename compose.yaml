@@ -1,0 +1,38 @@
+# Reel has no user accounts, so ports are published on this machine only.
+services:
+  reeld:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/var/lib/reel
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
+      start_period: 10s
+      start_interval: 500ms
+    develop:
+      watch:
+        - action: rebuild
+          path: crates
+        - action: rebuild
+          path: Cargo.lock
+
+  web:
+    build: web
+    environment:
+      REEL_GATEWAY: http://reeld:8080
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      reeld:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: rebuild
+          path: web/package-lock.json
+        - action: sync
+          path: web
+          target: /app
+
+volumes:
+  data:

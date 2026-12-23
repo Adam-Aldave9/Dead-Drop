@@ -1,12 +1,79 @@
+//! The clock, network, disk, random numbers and blocking work, behind traits
+//! that have a real and a simulated version.
+
 #![allow(
     clippy::disallowed_methods,
     reason = "the only crate that may touch the real clock, disk, network and randomness"
 )]
 
-use std::{io, net::SocketAddr};
+mod blocking;
+mod clock;
+mod disk;
+mod network;
+mod random;
+#[cfg(feature = "sim")]
+pub mod sim;
 
-use tokio::net::TcpListener;
+use std::{pin::Pin, sync::Arc, time::Duration};
 
-pub async fn listen(address: SocketAddr) -> io::Result<TcpListener> {
-    TcpListener::bind(address).await
+pub use blocking::{Blocking, JobLost};
+pub use clock::{Clock, TimedOut};
+pub use disk::{DirEntry, Disk, EntryKind, File, Lock};
+pub use network::{Connection, Listener, Network, Stream};
+pub use random::Random;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Everything a role may use from the outside world.
+#[derive(Clone)]
+pub struct Env {
+    pub clock: Arc<dyn Clock>,
+    pub network: Arc<dyn Network>,
+    pub disk: Arc<dyn Disk>,
+    random: Arc<dyn Random>,
+    blocking: Arc<dyn Blocking>,
+}
+
+impl Env {
+    pub fn real() -> Self {
+        Self {
+            clock: Arc::new(clock::SystemClock),
+            network: Arc::new(network::Tcp),
+            disk: Arc::new(disk::LocalDisk),
+            random: Arc::new(random::SystemRandom),
+            blocking: Arc::new(blocking::ThreadPool),
+        }
+    }
+
+    pub fn random_bytes<const N: usize>(&self) -> [u8; N] {
+        let mut bytes = [0; N];
+        self.random.fill(&mut bytes);
+        bytes
+    }
+
+    pub async fn timeout<T>(
+        &self,
+        limit: Duration,
+        work: impl Future<Output = T>,
+    ) -> Result<T, TimedOut> {
+        tokio::select! {
+            biased;
+            result = work => Ok(result),
+            () = self.clock.sleep(limit) => Err(TimedOut),
+        }
+    }
+
+    /// Runs slow or blocking work off the async threads. Once started, it always
+    /// finishes, even if the caller stops waiting.
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, JobLost> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.blocking.start(Box::new(move || {
+            // The caller may have stopped waiting for the result.
+            let _ = sender.send(work());
+        }));
+        receiver.await.map_err(|_| JobLost)
+    }
 }

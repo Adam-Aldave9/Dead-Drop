@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "sim"]
 resolver = "3"
 
 [workspace.package]
@@ -8,11 +8,13 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
+reel-cli = { path = "crates/reel-cli" }
 reel-env = { path = "crates/reel-env" }
 reel-gateway = { path = "crates/reel-gateway" }
 reel-meta = { path = "crates/reel-meta" }
 reel-storage = { path = "crates/reel-storage" }
 reel-types = { path = "crates/reel-types" }
+reeld = { path = "crates/reeld" }
 
 anyhow = "1"
 axum = "0.8"
@@ -22,6 +24,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+proptest = "1.12"
 rand = "0.10"
 redb = "5"
 serde = { version = "1", features = ["derive"] }
@@ -31,17 +34,19 @@ thiserror = "2"
 tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+turmoil = { version = "=0.7.2", features = ["unstable-fs"] }
+
+# Unoptimized, the simulated disk makes the tests several times slower.
+[profile.dev.package.turmoil]
+opt-level = 3
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tokio_unstable)"] }
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 allow_attributes_without_reason = "deny"
 expect_used = "deny"
+iter_over_hash_type = "deny"
 panic = "deny"
 unwrap_used = "deny"
-
-# Milestone 1's approved crates are listed above before any code uses them.
-# Remove this once they are all in use.
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"

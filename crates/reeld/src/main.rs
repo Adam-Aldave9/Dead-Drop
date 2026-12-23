@@ -1,12 +1,15 @@
 use std::{
     io::{self, IsTerminal},
     net::SocketAddr,
+    path::PathBuf,
 };
 
 use anyhow::Context;
 use clap::Parser;
+use reel_env::Env;
+use reel_types::MAX_CHUNK_SIZE;
+use reeld::Config;
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::info;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 #[derive(Parser)]
@@ -15,6 +18,15 @@ struct Args {
     /// Address to serve HTTP on. Reel has no user accounts, so keep it private.
     #[arg(long, env = "REEL_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
+
+    /// Folder for everything the node stores. It must exist, and only one node can use it.
+    #[arg(long, env = "REEL_DATA_DIR")]
+    data_dir: PathBuf,
+
+    /// The most bytes of video to keep. Set it below the size of the disk, because the
+    /// node cannot check that, and metadata needs room too.
+    #[arg(long, env = "REEL_CAPACITY", value_name = "BYTES")]
+    capacity: u64,
 }
 
 #[tokio::main]
@@ -23,16 +35,13 @@ async fn main() -> anyhow::Result<()> {
     start_logging();
 
     let shutdown = shutdown_signal().context("cannot listen for shutdown signals")?;
-    let listener = reel_env::listen(args.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", args.listen))?;
-    info!(address = %listener.local_addr()?, "listening");
-
-    axum::serve(listener, reel_gateway::router())
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    info!("stopped");
-    Ok(())
+    let config = Config {
+        listen: args.listen,
+        data_dir: args.data_dir,
+        capacity: args.capacity,
+        part_size: MAX_CHUNK_SIZE,
+    };
+    reeld::run(Env::real(), config, shutdown).await
 }
 
 fn start_logging() {

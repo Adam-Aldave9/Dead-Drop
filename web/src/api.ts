@@ -1,0 +1,38 @@
+const TIME_LIMIT = 10_000;
+
+/** `VideoInfo` in `crates/reel-types/src/api.rs`. */
+export type Video = {
+  id: string;
+  title: string;
+  media_type: string;
+  size: number;
+  created_at: number;
+};
+
+export type Answer<T> = { ok: true; body: T } | { ok: false; reason: string };
+
+export function listVideos() {
+  return get<{ videos: Video[] }>("/v1/videos");
+}
+
+export function showVideo(id: string) {
+  return get<Video>(`/v1/videos/${id}`);
+}
+
+export function originalUrl(id: string) {
+  return `/v1/videos/${id}/original`;
+}
+
+async function get<T>(path: string): Promise<Answer<T>> {
+  try {
+    const signal = AbortSignal.timeout(TIME_LIMIT);
+    const response = await fetch(path, { signal });
+    const body = await response.json();
+    return response.ok
+      ? { ok: true, body }
+      : { ok: false, reason: `The server reported a problem: ${body.error}.` };
+  } catch {
+    // The server answers in JSON even when it fails, so this answer is not from it.
+    return { ok: false, reason: "The server cannot be reached." };
+  }
+}

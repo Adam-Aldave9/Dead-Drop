@@ -1,0 +1,131 @@
+use std::error::Error;
+
+use axum::{
+    Json,
+    extract::rejection::{JsonRejection, PathRejection},
+    http::{StatusCode, header::CONTENT_RANGE},
+    response::{IntoResponse, Response},
+};
+use reel_env::{JobLost, TimedOut};
+use reel_types::{
+    ChunkId, InvalidObject, MAX_CHUNKS, StoreError,
+    api::{Failure, MissingParts},
+};
+use tokio::sync::AcquireError;
+use tracing::error;
+
+pub(crate) const MAX_TEXT: usize = 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ApiError {
+    #[error("there is nothing at this address")]
+    NoSuchAddress,
+    #[error("this address does not support the method")]
+    WrongMethod,
+    #[error("{text}")]
+    Malformed { status: StatusCode, text: String },
+    #[error("Idempotency-Key must be 32 lower-case hex digits")]
+    InvalidKey,
+    #[error("this Idempotency-Key was already used for a different request")]
+    ReusedKey,
+    #[error("the upload is unknown or has expired")]
+    NoSuchUpload,
+    #[error("there is no such video")]
+    NoSuchVideo,
+    #[error("the body did not arrive in time")]
+    TooSlow(#[from] TimedOut),
+    #[error("the body was cut off")]
+    CutOff(#[source] axum::Error),
+    #[error("a part has at most {0} bytes")]
+    PartTooLarge(u32),
+    #[error("a part cannot be empty")]
+    EmptyPart,
+    #[error("a file has at most {MAX_CHUNKS} parts")]
+    TooManyParts,
+    #[error("part {part} has {size} bytes, but every part before the last needs {expected}")]
+    WrongPartSize {
+        part: usize,
+        size: u32,
+        expected: u32,
+    },
+    #[error("the {0} must have 1 to {MAX_TEXT} bytes")]
+    TextLength(&'static str),
+    #[error("the server lacks some of the parts")]
+    MissingParts(Vec<ChunkId>),
+    #[error("the parts do not make a file: {0}")]
+    InvalidObject(#[from] InvalidObject),
+    #[error("the range is outside the {size} bytes of the video")]
+    OutsideVideo { size: u64 },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("the server could not finish the request")]
+    JobLost(#[from] JobLost),
+    #[error("the server is stopping")]
+    Stopping(#[from] AcquireError),
+}
+
+impl ApiError {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Malformed { status, .. } => *status,
+            Self::InvalidKey | Self::CutOff(_) | Self::EmptyPart => StatusCode::BAD_REQUEST,
+            Self::NoSuchAddress | Self::NoSuchUpload | Self::NoSuchVideo => StatusCode::NOT_FOUND,
+            Self::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
+            Self::TooSlow(_) => StatusCode::REQUEST_TIMEOUT,
+            Self::MissingParts(_) => StatusCode::CONFLICT,
+            Self::PartTooLarge(_) | Self::TooManyParts => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::OutsideVideo { .. } => StatusCode::RANGE_NOT_SATISFIABLE,
+            Self::ReusedKey
+            | Self::WrongPartSize { .. }
+            | Self::TextLength(_)
+            | Self::InvalidObject(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Store(StoreError::Full) => StatusCode::INSUFFICIENT_STORAGE,
+            Self::Store(
+                StoreError::NotFound(_) | StoreError::WrongHash(_) | StoreError::Failed(_),
+            )
+            | Self::JobLost(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Stopping(_) => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        if status.is_server_error() {
+            error!(error = &self as &dyn Error, %status, "a request failed");
+        }
+        match self {
+            Self::MissingParts(missing) => (status, Json(MissingParts { missing })).into_response(),
+            Self::OutsideVideo { size } => {
+                let size = [(CONTENT_RANGE, format!("bytes */{size}"))];
+                (status, size, failure(&self)).into_response()
+            }
+            _ => (status, failure(&self)).into_response(),
+        }
+    }
+}
+
+fn failure(error: &ApiError) -> Json<Failure> {
+    Json(Failure {
+        error: error.to_string(),
+    })
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self::Malformed {
+            status: rejection.status(),
+            text: rejection.body_text(),
+        }
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        Self::Malformed {
+            status: rejection.status(),
+            text: rejection.body_text(),
+        }
+    }
+}

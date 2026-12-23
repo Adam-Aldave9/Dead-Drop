@@ -76,6 +76,50 @@ id!(
     16
 );
 
+id!(
+    /// Names one disk's copy of the metadata, and is the node's ID in Raft. A node that loses
+    /// its disk returns with a new one.
+    InstanceId,
+    16
+);
+
+macro_rules! number {
+    ($(#[$attribute:meta])* $name:ident) => {
+        $(#[$attribute])*
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(u64);
+
+        impl $name {
+            pub const fn new(number: u64) -> Self {
+                Self(number)
+            }
+
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+number!(
+    /// A node's place in the cluster. It outlives the node's disk, so chunks keep their homes.
+    NodeId
+);
+number!(
+    /// The version of the cluster map.
+    #[derive(Default)]
+    Epoch
+);
+
 impl ChunkId {
     pub fn of(data: &[u8]) -> Self {
         Self(blake3::hash(data).into())

@@ -8,6 +8,7 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
+reel-cli = { path = "crates/reel-cli" }
 reel-env = { path = "crates/reel-env" }
 reel-gateway = { path = "crates/reel-gateway" }
 reel-meta = { path = "crates/reel-meta" }

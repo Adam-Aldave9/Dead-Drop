@@ -776,7 +776,18 @@ dependencies = [
 name = "reel-cli"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bytes",
  "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reel-env",
+ "reel-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -828,6 +839,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "proptest",
+ "reel-cli",
  "reel-env",
  "reel-meta",
  "reel-storage",

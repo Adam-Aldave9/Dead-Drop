@@ -1,4 +1,4 @@
-//! A whole node in the simulator: its HTTP API, and how it stops and comes back.
+//! A whole node in the simulator: its HTTP API, how it stops and comes back, and `reel put`.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,6 +9,8 @@
 mod api;
 mod client;
 mod lifecycle;
+mod put;
+mod watched;
 
 use std::{
     future::pending,
@@ -46,7 +48,10 @@ fn create_data_dir(env: &Env) {
 }
 
 fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64, part_size: u32) {
-    let env = Env::simulated(1, disk);
+    start_node_in(sim, Env::simulated(1, disk), capacity, part_size);
+}
+
+fn start_node_in(sim: &mut Sim<'_>, env: Env, capacity: u64, part_size: u32) {
     sim.host("node", move || {
         let env = env.clone();
         async move {

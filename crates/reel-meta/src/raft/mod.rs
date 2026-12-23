@@ -5,6 +5,8 @@ mod group;
 mod group_metadata;
 mod log_store;
 mod metadata;
+#[cfg(feature = "sim")]
+mod mistake;
 mod network;
 mod server;
 mod state_machine;
@@ -17,7 +19,11 @@ mod tests;
 use std::{io, path::PathBuf, sync::Arc};
 
 use bytes::Bytes;
-use openraft::type_config::alias::{EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, VoteOf};
+use openraft::{
+    impls::TokioRuntime,
+    rt::deterministic_rng::DeterministicRng,
+    type_config::alias::{EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, VoteOf},
+};
 use reel_env::Env;
 use reel_types::{Entry, InstanceId, NodeId, Outcome};
 use serde::{Deserialize, Serialize};
@@ -25,6 +31,8 @@ use serde::{Deserialize, Serialize};
 pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
+#[cfg(feature = "sim")]
+pub use mistake::Mistake;
 pub use state_machine::StateMachine;
 pub use store::RaftStorageError;
 use store::Store;
@@ -36,7 +44,12 @@ openraft::declare_raft_types!(
         R = Option<Outcome>,
         NodeId = InstanceId,
         Node = Member,
+        AsyncRuntime = Runtime,
 );
+
+/// Draws election timeouts from a seed. openraft panics if it draws or spawns outside of
+/// [`DeterministicRng::scope`], so [`RaftMetadata::open`] creates each node inside one.
+type Runtime = DeterministicRng<TokioRuntime>;
 
 type LogEntry = EntryOf<TypeConfig>;
 type LogId = LogIdOf<TypeConfig>;
@@ -70,6 +83,8 @@ impl RaftStorage {
         let disk = StoreHandle {
             env,
             store: Arc::new(store),
+            #[cfg(feature = "sim")]
+            mistake: None,
         };
         Ok(Self {
             instance_id,
@@ -83,6 +98,8 @@ impl RaftStorage {
 struct StoreHandle {
     env: Env,
     store: Arc<Store>,
+    #[cfg(feature = "sim")]
+    mistake: Option<Mistake>,
 }
 
 impl StoreHandle {

@@ -1,2 +1,0 @@
-# Seeds whose simulated run once failed. `cargo test` runs them every time.
-# Add one per line, and say what it found.

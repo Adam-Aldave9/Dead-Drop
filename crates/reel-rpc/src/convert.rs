@@ -151,6 +151,9 @@ impl From<Change> for propose_request::Change {
                 media_type,
                 object: Some((&object).into()),
             }),
+            Change::DeleteVideo { video_id } => Self::DeleteVideo(proto::DeleteVideo {
+                id: bytes(video_id.as_bytes()),
+            }),
         }
     }
 }
@@ -170,6 +173,9 @@ impl TryFrom<propose_request::Change> for Change {
                     object: object.try_into()?,
                 }
             }
+            propose_request::Change::DeleteVideo(delete) => Self::DeleteVideo {
+                video_id: video_id(&delete.id)?,
+            },
         })
     }
 }

@@ -1,0 +1,476 @@
+{
+  "seed": 1,
+  "faults": [
+    {
+      "at": 2000,
+      "event": {
+        "delay": {
+          "nodes": [
+            1,
+            2
+          ],
+          "up_to": 300,
+          "lasts": 48000
+        }
+      }
+    },
+    {
+      "at": 2000,
+      "event": {
+        "delay": {
+          "nodes": [
+            1,
+            3
+          ],
+          "up_to": 300,
+          "lasts": 48000
+        }
+      }
+    },
+    {
+      "at": 2000,
+      "event": {
+        "delay": {
+          "nodes": [
+            2,
+            3
+          ],
+          "up_to": 300,
+          "lasts": 48000
+        }
+      }
+    },
+    {
+      "at": 4000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 4000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 4000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 8000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 8000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 8000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 12000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 12000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 12000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 16000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 16000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 16000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 20000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 20000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 20000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 24000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 24000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 24000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 28000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 28000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 28000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 32000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 32000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 32000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 36000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 36000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 36000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 40000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 40000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 40000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 44000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 44000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 44000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 48000,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 48000,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    },
+    {
+      "at": 48000,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 200
+          }
+        }
+      }
+    }
+  ]
+}

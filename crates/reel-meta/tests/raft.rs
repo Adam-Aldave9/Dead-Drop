@@ -14,7 +14,7 @@ use openraft::{
     errors::{RPCError, ReplicationClosed, StreamingError},
     network::RPCOption,
     raft::{AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse},
-    type_config::alias::{SnapshotOf, VoteOf},
+    type_config::alias::{AsyncRuntimeOf, SnapshotOf, VoteOf},
 };
 use reel_env::Env;
 use reel_meta::{Member, RaftStorage, State, StateMachine, TypeConfig};
@@ -47,7 +47,7 @@ impl Node {
         let raft = Raft::new(instance_id, config, NoPeers, log, state_machine.clone());
         Self {
             instance_id,
-            raft: raft.await.unwrap(),
+            raft: AsyncRuntimeOf::<TypeConfig>::scope(1, raft).await.unwrap(),
             state_machine,
         }
     }

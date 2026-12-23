@@ -28,6 +28,7 @@ pub(crate) fn entry(env: &Env, applied: Timestamp, request_id: RequestId, change
             media_type,
             object,
         },
+        Change::DeleteVideo { video_id } => Command::DeleteVideo { video_id },
     };
     Entry {
         request_id,

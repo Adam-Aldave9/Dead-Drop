@@ -124,13 +124,17 @@ impl Store {
     }
 
     pub(super) fn append(&self, entries: &[LogEntry]) -> Result<(), RaftStorageError> {
-        self.write(|transaction| {
-            let mut table = transaction.open_table(ENTRIES)?;
-            for entry in entries {
-                table.insert(entry.index(), encode(entry)?.as_slice())?;
-            }
-            Ok(())
-        })
+        self.write(|transaction| insert(transaction, entries))
+    }
+
+    #[cfg(feature = "sim")]
+    pub(super) fn append_unsynced(&self, entries: &[LogEntry]) -> Result<(), RaftStorageError> {
+        let mut transaction = self.database.begin_write()?;
+        transaction
+            .set_durability(redb::Durability::None)
+            .map_err(redb::Error::from)?;
+        insert(&transaction, entries)?;
+        Ok(transaction.commit()?)
     }
 
     pub(super) fn truncate(&self, removed: RangeFrom<u64>) -> Result<(), RaftStorageError> {
@@ -207,6 +211,14 @@ impl Store {
         change(&transaction)?;
         Ok(transaction.commit()?)
     }
+}
+
+fn insert(transaction: &WriteTransaction, entries: &[LogEntry]) -> Result<(), RaftStorageError> {
+    let mut table = transaction.open_table(ENTRIES)?;
+    for entry in entries {
+        table.insert(entry.index(), encode(entry)?.as_slice())?;
+    }
+    Ok(())
 }
 
 fn record<T: DeserializeOwned>(

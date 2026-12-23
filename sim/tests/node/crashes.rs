@@ -1,21 +1,13 @@
 //! The real `reel put` uploads a file while the node crashes again and again.
 //!
-//! A seed draws a list of crashes, and the run then follows that list. To choose the seeds,
-//! set `REEL_SEEDS` to one of them or to a range, such as `7` or `1000..2000`.
+//! A seed draws a list of crashes, and the run then follows that list.
 
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
-    env,
     future::pending,
-    ops::Range,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
+    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -23,10 +15,17 @@ use reel_env::{
     Env,
     sim::{Fault, SimDisk},
 };
+use reel_sim::{
+    CrashKind,
+    dice::Dice,
+    millis,
+    runs::{self, Run},
+};
 use reel_types::{
     ChunkId,
     api::{MissingParts, VideoInfo, VideoList},
 };
+use serde::{Deserialize, Serialize};
 use turmoil::Sim;
 
 use crate::{
@@ -42,24 +41,16 @@ const PART: u32 = 4_096;
 /// before the last one is stored.
 const SIZE: usize = 100_000;
 const BLOCK: u64 = 512;
-const DEFAULT_SEEDS: Range<u64> = 0..50;
 /// A node lives this long if its crash waits for a disk call that never comes. The CLI
 /// pauses for at most five seconds.
 const LONGEST_LIFE: Duration = Duration::from_secs(8);
 /// turmoil's own default.
 const LONGEST_DELAY: Duration = Duration::from_millis(100);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
-    /// The disk keeps what was not synced.
-    Kill,
-    /// The disk loses the names that were not synced, and any part of the data.
-    PowerCut,
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Moment {
-    After(Duration),
+    After(#[serde(with = "millis")] Duration),
     /// In the middle of a disk job, after this many calls of the start.
     WhileStarting(u64),
     /// In the middle of a disk job, after this many calls for requests.
@@ -69,31 +60,29 @@ enum Moment {
     WhileCommitting(u64),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Crash {
     moment: Moment,
-    kind: Kind,
+    kind: CrashKind,
     /// How long the node then stays away.
+    #[serde(with = "millis")]
     down: Duration,
 }
 
 fn draw_crashes(seed: u64) -> Vec<Crash> {
-    let env = Env::simulated(seed, SimDisk::new());
-    let draw = |range: Range<u64>| {
-        range.start + u64::from_le_bytes(env.random_bytes()) % (range.end - range.start)
-    };
+    let dice = Dice::new(seed);
     let crash = |_| Crash {
-        moment: match draw(0..5) {
-            0 => Moment::After(Duration::from_millis(draw(0..6_000))),
-            1 => Moment::WhileStarting(draw(0..850)),
-            2 => Moment::WhileCommitting(draw(0..12)),
-            _ => Moment::WhileServing(draw(0..100)),
+        moment: match dice.number(0..5) {
+            0 => Moment::After(dice.millis(0..6_000)),
+            1 => Moment::WhileStarting(dice.number(0..850)),
+            2 => Moment::WhileCommitting(dice.number(0..12)),
+            _ => Moment::WhileServing(dice.number(0..100)),
         },
         // Every run ends with a power cut, so kills need more of the other places.
-        kind: [Kind::Kill, Kind::Kill, Kind::PowerCut][draw(0..3) as usize],
-        down: Duration::from_millis(draw(0..2_000)),
+        kind: *dice.pick(&[CrashKind::Kill, CrashKind::Kill, CrashKind::PowerCut]),
+        down: dice.millis(0..2_000),
     };
-    (0..draw(3..9)).map(crash).collect()
+    (0..dice.number(3..9)).map(crash).collect()
 }
 
 struct Node {
@@ -198,7 +187,7 @@ impl Node {
         self.disk.fault_reached()
     }
 
-    fn crash(&self, kind: Kind, down: Duration, sim: &mut Sim<'_>) {
+    fn crash(&self, kind: CrashKind, down: Duration, sim: &mut Sim<'_>) {
         self.started.set(false);
         self.down.set(down);
         // redb would otherwise save its state while the node is dropped.
@@ -206,7 +195,7 @@ impl Node {
         // tokio drops the open connections in an order that no seed controls. It makes no
         // difference if the CLI hears of all of them at once.
         sim.set_link_latency("cli", "node", Duration::ZERO);
-        if kind == Kind::PowerCut {
+        if kind == CrashKind::PowerCut {
             sim.crash("node");
         }
         sim.bounce("node");
@@ -216,12 +205,13 @@ impl Node {
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct Run {
+struct Report {
     trace: Vec<String>,
     disk_jobs_cut_short: usize,
 }
 
-fn run(seed: u64, crashes: &[Crash]) -> Run {
+fn run(run: &Run<Crash>) -> Report {
+    let seed = run.seed;
     let mut builder = reel_sim::builder(seed);
     builder.simulation_duration(Duration::from_secs(600));
     builder.fs().block_size(BLOCK);
@@ -253,12 +243,13 @@ fn run(seed: u64, crashes: &[Crash]) -> Run {
         Ok(())
     });
 
-    let mut run = Run::default();
-    for crash in crashes {
+    let mut report = Report::default();
+    for crash in &run.faults {
         let cut_short = node.run_until(*crash, &mut sim);
-        run.disk_jobs_cut_short += usize::from(cut_short);
+        report.disk_jobs_cut_short += usize::from(cut_short);
         let (time, promised) = (sim.elapsed(), node.promised_parts());
-        run.trace
+        report
+            .trace
             .push(format!("{time:?} {crash:?} {cut_short} {promised:?}"));
         node.crash(crash.kind, crash.down, &mut sim);
     }
@@ -267,9 +258,9 @@ fn run(seed: u64, crashes: &[Crash]) -> Run {
     }
 
     // Whatever is only in memory by now would be lost.
-    node.crash(Kind::PowerCut, Duration::ZERO, &mut sim);
+    node.crash(CrashKind::PowerCut, Duration::ZERO, &mut sim);
     let video = video.take().unwrap();
-    run.trace.push(format!("{:?} {video:?}", sim.elapsed()));
+    report.trace.push(format!("{:?} {video:?}", sim.elapsed()));
     let client = Client::new();
     sim.client("viewer", async move {
         client.wait(1).await;
@@ -284,61 +275,32 @@ fn run(seed: u64, crashes: &[Crash]) -> Run {
         let exchange = exchange.lock().unwrap();
         let answer = exchange.answer();
         let answer = answer.map(|(status, body)| (status, String::from_utf8_lossy(body)));
-        run.trace.push(format!("{} {answer:?}", exchange.request));
+        report
+            .trace
+            .push(format!("{} {answer:?}", exchange.request));
     }
-    run
-}
-
-fn chosen_seeds() -> Vec<u64> {
-    if let Ok(chosen) = env::var("REEL_SEEDS") {
-        return match chosen.split_once("..") {
-            Some((first, end)) => (first.parse().unwrap()..end.parse().unwrap()).collect(),
-            None => vec![chosen.parse().unwrap()],
-        };
-    }
-    let saved = include_str!("../../seeds.txt").lines();
-    let saved = saved.filter(|line| !line.starts_with('#'));
-    let saved = saved.map(|line| line.split_whitespace().next().unwrap().parse().unwrap());
-    saved.chain(DEFAULT_SEEDS).collect()
+    report
 }
 
 #[test]
 fn an_upload_survives_crashes_at_random_moments() {
-    let seeds = chosen_seeds();
-    let next = AtomicUsize::new(0);
-    let failed = Mutex::new(BTreeSet::new());
     let disk_jobs_cut_short = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        for _ in 0..thread::available_parallelism().map_or(1, usize::from) {
-            scope.spawn(|| {
-                while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let crashes = draw_crashes(seed);
-                    match catch_unwind(AssertUnwindSafe(|| run(seed, &crashes))) {
-                        Ok(run) => {
-                            let cut_short = run.disk_jobs_cut_short;
-                            disk_jobs_cut_short.fetch_add(cut_short, Ordering::Relaxed);
-                        }
-                        Err(_) => {
-                            eprintln!("seed {seed} failed with {crashes:#?}");
-                            failed.lock().unwrap().insert(seed);
-                        }
-                    }
-                }
-            });
-        }
+    let runs = runs::check("node", 0..50, draw_crashes, |drawn| {
+        disk_jobs_cut_short.fetch_add(run(drawn).disk_jobs_cut_short, Ordering::Relaxed);
     });
-    let failed = failed.into_inner().unwrap();
-    assert!(failed.is_empty(), "failed seeds: {failed:?}");
     let cut_short = disk_jobs_cut_short.into_inner();
-    println!("{} seeds cut {cut_short} disk jobs short", seeds.len());
-    assert!(seeds.len() < 50 || cut_short > seeds.len(), "{cut_short}");
+    println!("{runs} runs cut {cut_short} disk jobs short");
+    assert!(runs < 50 || cut_short > runs, "{cut_short}");
 }
 
 #[test]
 fn a_seed_always_gives_the_same_run() {
+    let drawn = |seed| Run {
+        seed,
+        faults: draw_crashes(seed),
+    };
     for seed in 0..10 {
-        let crashes = draw_crashes(seed);
-        assert_eq!(run(seed, &crashes), run(seed, &crashes));
+        assert_eq!(run(&drawn(seed)), run(&drawn(seed)));
     }
-    assert_ne!(run(0, &draw_crashes(0)), run(1, &draw_crashes(1)));
+    assert_ne!(run(&drawn(0)), run(&drawn(1)));
 }

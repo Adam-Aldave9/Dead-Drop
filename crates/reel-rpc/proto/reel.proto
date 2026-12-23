@@ -67,6 +67,7 @@ message ProposeRequest {
   oneof change {
     OpenUpload open_upload = 2;
     CommitVideo commit_video = 3;
+    DeleteVideo delete_video = 4;
   }
 }
 
@@ -77,6 +78,10 @@ message CommitVideo {
   string title = 2;
   string media_type = 3;
   Object object = 4;
+}
+
+message DeleteVideo {
+  bytes id = 1;
 }
 
 message ProposeReply {

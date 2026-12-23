@@ -50,8 +50,3 @@ expect_used = "deny"
 iter_over_hash_type = "deny"
 panic = "deny"
 unwrap_used = "deny"
-
-# Milestone 1's approved crates are listed above before any code uses them.
-# Remove this once they are all in use.
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"

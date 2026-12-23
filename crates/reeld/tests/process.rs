@@ -6,22 +6,34 @@
 )]
 
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read},
+    net::SocketAddr,
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
     time::Duration,
 };
 
 use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request, StatusCode, body::Bytes, client::conn::http1};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    client::conn::http1,
+};
 use hyper_util::rt::TokioIo;
-use reel_env::Env;
+use reel_cli::Progress;
+use reel_env::{BoxFuture, Connection, Env, Listener, Network};
 use reel_types::{
     ChunkId, MAX_CHUNK_SIZE,
     api::{CommitUpload, MissingParts, OpenedUpload, StoredPart, VideoInfo},
 };
+use tokio::{sync::watch, task::JoinHandle};
 
 const LIMIT: Duration = Duration::from_secs(20);
+const MIB: usize = 1024 * 1024;
 
 /// Killed without warning when it is dropped.
 struct Node {
@@ -34,7 +46,7 @@ struct Node {
 impl Node {
     fn start(data_dir: &Path) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_reeld"))
-            .args(["--listen", "127.0.0.1:0", "--capacity", "100000000"])
+            .args(["--listen", "127.0.0.1:0", "--capacity", "2000000000"])
             .arg("--data-dir")
             .arg(data_dir)
             .env_remove("RUST_LOG")
@@ -65,6 +77,23 @@ impl Node {
         body: impl Into<Bytes>,
     ) -> (StatusCode, Bytes) {
         let env = Env::real();
+        let exchange = async {
+            let (response, connection) = self.exchange(method, path, body).await;
+            let (head, body) = response.into_parts();
+            let body = body.collect().await.unwrap().to_bytes();
+            connection.await.unwrap().unwrap();
+            (head.status, body)
+        };
+        env.timeout(LIMIT, exchange).await.unwrap()
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: impl Into<Bytes>,
+    ) -> (Response<Incoming>, JoinHandle<hyper::Result<()>>) {
+        let network = Env::real().network;
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -72,17 +101,10 @@ impl Node {
             .header("content-type", "application/json")
             .body(Full::new(body.into()))
             .unwrap();
-        let exchange = async {
-            let stream = env.network.connect("127.0.0.1", self.port).await.unwrap();
-            let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
-            let connection = tokio::spawn(connection);
-            let (head, body) = sender.send_request(request).await.unwrap().into_parts();
-            let body = body.collect().await.unwrap().to_bytes();
-            drop(sender);
-            connection.await.unwrap().unwrap();
-            (head.status, body)
-        };
-        env.timeout(LIMIT, exchange).await.unwrap()
+        let stream = network.connect("127.0.0.1", self.port).await.unwrap();
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        let connection = tokio::spawn(connection);
+        (sender.send_request(request).await.unwrap(), connection)
     }
 }
 
@@ -141,4 +163,111 @@ async fn an_upload_and_its_video_survive_kills() {
     let (status, body) = node.send(Method::GET, &path, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body == data);
+}
+
+/// Leads to the node that runs now, because each start gets a new port.
+struct ToNode {
+    network: Arc<dyn Network>,
+    port: Arc<AtomicU16>,
+}
+
+impl Network for ToNode {
+    fn listen(&self, address: SocketAddr) -> BoxFuture<'_, io::Result<Box<dyn Listener>>> {
+        self.network.listen(address)
+    }
+
+    fn connect<'a>(&'a self, _: &'a str, _: u16) -> BoxFuture<'a, io::Result<Connection>> {
+        let port = self.port.load(Ordering::Relaxed);
+        self.network.connect("127.0.0.1", port)
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    parts_sent: usize,
+    failures: usize,
+}
+
+/// Every eight bytes are different, so a part in the wrong place shows.
+fn block(number: usize) -> Vec<u8> {
+    let first = number * MIB / 8;
+    (first..first + MIB / 8)
+        .flat_map(|n| (n as u64).to_le_bytes())
+        .collect()
+}
+
+async fn put_through_kills(mebibytes: usize) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("talk.mp4");
+    let mut env = Env::real();
+    let file = env.disk.create_new(&path).unwrap();
+    for number in 0..mebibytes {
+        let offset = (number * MIB) as u64;
+        file.write_at(offset, &block(number)).unwrap();
+    }
+    let data_dir = folder.path().join("data");
+    env.disk.create_dir(&data_dir).unwrap();
+
+    let mut node = Node::start(&data_dir);
+    let port = Arc::new(AtomicU16::new(node.port));
+    let (report, mut seen) = watch::channel(Seen::default());
+    env.network = Arc::new(ToNode {
+        network: env.network,
+        port: Arc::clone(&port),
+    });
+    let uploading = tokio::spawn(async move {
+        let gateway = "http://node".parse().unwrap();
+        let note = move |progress: Progress<'_>| {
+            report.send_modify(|seen| match progress {
+                Progress::Read { .. } => {}
+                Progress::Sent { parts, .. } => seen.parts_sent = parts,
+                Progress::Waiting(_) => seen.failures += 1,
+            });
+        };
+        reel_cli::put(env, gateway, &path, note).await
+    });
+
+    let parts = mebibytes * MIB / MAX_CHUNK_SIZE as usize;
+    for kill in 1..=4 {
+        let sent = |seen: &Seen| seen.parts_sent >= parts * kill / 6;
+        seen.wait_for(sent).await.unwrap();
+        let failures = seen.borrow().failures;
+        drop(node);
+        // This fails if the upload was already over.
+        seen.wait_for(|seen| seen.failures > failures)
+            .await
+            .unwrap();
+        node = Node::start(&data_dir);
+        port.store(node.port, Ordering::Relaxed);
+    }
+    let video = uploading.await.unwrap().unwrap();
+    assert_eq!(video.size, (mebibytes * MIB) as u64);
+    drop(node);
+
+    let node = Node::start(&data_dir);
+    let path = format!("/v1/videos/{}/original", video.id);
+    let (response, connection) = node.exchange(Method::GET, &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let (mut offset, mut expected) = (0, Vec::new());
+    while let Some(frame) = body.frame().await {
+        let data = frame.unwrap().into_data().unwrap();
+        expected.resize(data.len(), 0);
+        file.read_at(offset, &mut expected).unwrap();
+        assert!(data == expected);
+        offset += data.len() as u64;
+    }
+    assert_eq!(offset, file.size().unwrap());
+    connection.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_put_survives_several_kills() {
+    put_through_kills(64).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "writes 2 GiB. Run it by hand, with --release"]
+async fn one_put_of_a_gibibyte_survives_several_kills() {
+    put_through_kills(1024).await;
 }

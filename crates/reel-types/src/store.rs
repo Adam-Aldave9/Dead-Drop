@@ -1,8 +1,9 @@
 use std::{error::Error, pin::Pin, sync::Arc};
 
 use bytes::Bytes;
+use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, Object, RequestId, Timestamp, UploadId, VideoId};
+use crate::{ChunkId, Epoch, Object, RequestId, Timestamp, UploadId, VideoId};
 
 /// Boxed, so the gateway can hold either trait as `Arc<dyn _>`.
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -43,21 +44,28 @@ pub enum Change {
 }
 
 /// The answer to a change. A repeated request gets the same one again.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     UploadOpened(Upload),
     VideoCommitted(VideoId),
     /// The upload is unknown or has expired.
     NoSuchUpload,
+    VideoDeleted(VideoId),
+    NoSuchVideo,
+    /// The epoch of the new map.
+    ClusterMapUpdated(Epoch),
+    /// The change was based on another map than the current one, which has this epoch.
+    WrongEpoch(Epoch),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Upload {
     pub id: UploadId,
     pub deadline: Timestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Video {
     pub id: VideoId,
     pub title: String,

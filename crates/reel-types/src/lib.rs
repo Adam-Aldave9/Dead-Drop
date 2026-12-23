@@ -12,7 +12,7 @@ pub use cluster::{ClusterMap, FailureDomain, Node};
 pub use id::{
     ChunkId, Epoch, InstanceId, InvalidId, NodeId, ObjectId, RequestId, UploadId, VideoId,
 };
-pub use log::{Command, Entry};
+pub use log::{Command, Entry, MapChange};
 pub use object::{ChunkSlice, InvalidObject, MAX_CHUNK_SIZE, MAX_CHUNKS, Object, OutOfBounds};
 pub use store::{Change, Chunks, Metadata, Outcome, Reply, StoreError, Upload, Video};
 pub use time::Timestamp;

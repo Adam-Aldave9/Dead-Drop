@@ -17,6 +17,7 @@ futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+openraft.workspace = true
 proptest.workspace = true
 reel-cli.workspace = true
 reel-env = { workspace = true, features = ["sim"] }

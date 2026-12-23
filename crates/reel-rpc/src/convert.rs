@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use reel_types::{
-    Change, ChunkId, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    Change, ChunkId, Epoch, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
 };
 
 use crate::{
@@ -153,6 +153,10 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::UploadOpened(upload) => Self::UploadOpened(upload.into()),
             Outcome::VideoCommitted(id) => Self::VideoCommitted(bytes(id.as_bytes())),
             Outcome::NoSuchUpload => Self::NoSuchUpload(proto::NoSuchUpload {}),
+            Outcome::VideoDeleted(id) => Self::VideoDeleted(bytes(id.as_bytes())),
+            Outcome::NoSuchVideo => Self::NoSuchVideo(proto::NoSuchVideo {}),
+            Outcome::ClusterMapUpdated(epoch) => Self::ClusterMapUpdated(epoch.get()),
+            Outcome::WrongEpoch(epoch) => Self::WrongEpoch(epoch.get()),
         }
     }
 }
@@ -165,6 +169,38 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
             propose_reply::Outcome::UploadOpened(upload) => Self::UploadOpened(upload.try_into()?),
             propose_reply::Outcome::VideoCommitted(id) => Self::VideoCommitted(video_id(&id)?),
             propose_reply::Outcome::NoSuchUpload(proto::NoSuchUpload {}) => Self::NoSuchUpload,
+            propose_reply::Outcome::VideoDeleted(id) => Self::VideoDeleted(video_id(&id)?),
+            propose_reply::Outcome::NoSuchVideo(proto::NoSuchVideo {}) => Self::NoSuchVideo,
+            propose_reply::Outcome::ClusterMapUpdated(epoch) => {
+                Self::ClusterMapUpdated(Epoch::new(epoch))
+            }
+            propose_reply::Outcome::WrongEpoch(epoch) => Self::WrongEpoch(Epoch::new(epoch)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_outcome_survives_the_trip() {
+        let video = VideoId::from_bytes([1; 16]);
+        let upload = Upload {
+            id: UploadId::from_bytes([2; 16]),
+            deadline: Timestamp::from_millis(3),
+        };
+        for outcome in [
+            Outcome::UploadOpened(upload),
+            Outcome::VideoCommitted(video),
+            Outcome::NoSuchUpload,
+            Outcome::VideoDeleted(video),
+            Outcome::NoSuchVideo,
+            Outcome::ClusterMapUpdated(Epoch::new(4)),
+            Outcome::WrongEpoch(Epoch::new(5)),
+        ] {
+            let sent = propose_reply::Outcome::from(outcome.clone());
+            assert_eq!(Outcome::try_from(sent).unwrap(), outcome);
+        }
     }
 }

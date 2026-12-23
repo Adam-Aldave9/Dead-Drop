@@ -8,7 +8,8 @@ use std::time::Duration;
 use proptest::prelude::*;
 use reel_meta::{State, apply};
 use reel_types::{
-    ChunkId, Command, Entry, Object, Outcome, RequestId, Timestamp, Upload, UploadId, VideoId,
+    ChunkId, Command, Entry, Epoch, FailureDomain, InstanceId, MapChange, Node, NodeId, Object,
+    Outcome, RequestId, Timestamp, Upload, UploadId, VideoId,
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -50,6 +51,31 @@ fn commit(upload: u8, video: u8) -> Command {
     }
 }
 
+fn delete(video: u8) -> Command {
+    Command::DeleteVideo {
+        video_id: video_id(video),
+    }
+}
+
+fn set_node(epoch: u64, number: u64, instance: u64) -> Command {
+    Command::UpdateClusterMap {
+        epoch: Epoch::new(epoch),
+        change: MapChange::SetNode {
+            node_id: NodeId::new(number),
+            node: node(instance),
+        },
+    }
+}
+
+fn node(instance: u64) -> Node {
+    Node {
+        instance_id: InstanceId::from(instance),
+        address: format!("reeld-{instance}:7000"),
+        capacity: 1_000,
+        failure_domain: FailureDomain::new("rack-1"),
+    }
+}
+
 fn opened(id: u8, deadline: Timestamp) -> Outcome {
     Outcome::UploadOpened(Upload {
         id: upload_id(id),
@@ -70,6 +96,9 @@ fn logs() -> impl Strategy<Value = Vec<Entry>> {
     let command = prop_oneof![
         (0..6_u8, times()).prop_map(|(id, deadline)| open(id, deadline)),
         (0..6_u8, 0..20_u8).prop_map(|(upload, video)| commit(upload, video)),
+        (0..20_u8).prop_map(delete),
+        (0..6_u64, 0..4_u64, 0..4_u64)
+            .prop_map(|(epoch, number, instance)| set_node(epoch, number, instance)),
     ];
     let entry =
         (0..30_u8, times(), command).prop_map(|(id, time, command)| entry(id, time, command));
@@ -104,11 +133,42 @@ proptest! {
     }
 
     #[test]
-    fn a_video_exists_exactly_when_a_commit_said_so(log in logs()) {
+    fn a_committed_video_stays_unless_someone_deletes_it(log in logs()) {
         let (state, outcomes) = replay(&log);
-        for id in (0..20).map(video_id) {
+        for number in 0..20 {
+            let id = video_id(number);
+            let exists = state.video(id).is_some();
             let committed = outcomes.contains(&Outcome::VideoCommitted(id));
-            prop_assert_eq!(state.video(id).is_some(), committed);
+            prop_assert!(committed || !exists);
+            if !log.iter().any(|entry| entry.command == delete(number)) {
+                prop_assert_eq!(exists, committed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_from_a_snapshot_goes_on_as_if_it_had_replayed_the_log(
+        log in logs(),
+        split in any::<prop::sample::Index>(),
+    ) {
+        let (before, after) = log.split_at(split.index(log.len() + 1));
+        let snapshot = serde_json::to_vec(&replay(before).0).unwrap();
+        let mut state = serde_json::from_slice::<State>(&snapshot).unwrap();
+        for entry in after {
+            apply(&mut state, entry.clone());
+        }
+        prop_assert_eq!(state, replay(&log).0);
+    }
+
+    #[test]
+    fn every_change_to_the_cluster_map_starts_a_new_epoch(log in logs()) {
+        let mut state = State::default();
+        for entry in log {
+            let before = state.cluster_map().clone();
+            apply(&mut state, entry);
+            let after = state.cluster_map();
+            let next = if *after == before { before.epoch } else { before.epoch.next() };
+            prop_assert_eq!(after.epoch, next);
         }
     }
 }
@@ -182,4 +242,40 @@ fn a_repeated_request_gets_its_first_answer_for_12_hours() {
         apply(&mut state, entry(1, at(13), open(2, at(25)))),
         opened(2, at(25))
     );
+}
+
+#[test]
+fn a_deleted_video_does_not_come_back_with_a_repeated_commit() {
+    let mut state = State::default();
+    apply(&mut state, entry(1, at(0), open(1, at(12))));
+    apply(&mut state, entry(2, at(1), commit(1, 1)));
+    let deleted = Outcome::VideoDeleted(video_id(1));
+    assert_eq!(apply(&mut state, entry(3, at(1), delete(1))), deleted);
+    assert_eq!(
+        apply(&mut state, entry(4, at(1), delete(1))),
+        Outcome::NoSuchVideo
+    );
+    assert_eq!(
+        apply(&mut state, entry(5, at(1), commit(1, 2))),
+        Outcome::VideoCommitted(video_id(1))
+    );
+    assert_eq!(state.videos(), []);
+}
+
+#[test]
+fn two_changes_to_the_same_cluster_map_cannot_both_apply() {
+    let mut state = State::default();
+    let [first, second] = [1, 2].map(Epoch::new);
+    for (request, change, expected) in [
+        (1, set_node(0, 1, 11), Outcome::ClusterMapUpdated(first)),
+        (2, set_node(0, 2, 12), Outcome::WrongEpoch(first)),
+        (3, set_node(1, 2, 12), Outcome::ClusterMapUpdated(second)),
+        (4, set_node(3, 1, 13), Outcome::WrongEpoch(second)),
+    ] {
+        assert_eq!(apply(&mut state, entry(request, at(0), change)), expected);
+    }
+    let map = state.cluster_map();
+    assert_eq!(map.epoch, second);
+    let nodes = [(NodeId::new(1), node(11)), (NodeId::new(2), node(12))];
+    assert_eq!(map.nodes, nodes.into());
 }

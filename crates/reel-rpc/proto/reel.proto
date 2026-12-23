@@ -67,10 +67,18 @@ message ProposeReply {
     Upload upload_opened = 1;
     bytes video_committed = 2;
     NoSuchUpload no_such_upload = 3;
+    bytes video_deleted = 4;
+    NoSuchVideo no_such_video = 5;
+    // The epoch of the new map.
+    uint64 cluster_map_updated = 6;
+    // The epoch of the current map.
+    uint64 wrong_epoch = 7;
   }
 }
 
 message NoSuchUpload {}
+
+message NoSuchVideo {}
 
 message GetVideoRequest {
   bytes id = 1;

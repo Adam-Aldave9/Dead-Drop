@@ -1,28 +1,31 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use reel_types::{
-    Command, Entry, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    ClusterMap, Command, Entry, Epoch, MapChange, Object, Outcome, RequestId, Timestamp, Upload,
+    UploadId, Video, VideoId,
 };
+use serde::{Deserialize, Serialize};
 
 const REQUEST_MEMORY: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// Everything that the log has decided so far.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Everything that the log has decided so far. Snapshots store it as JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// The latest time in any entry, so a slow clock cannot turn time back.
     now: Timestamp,
     uploads: BTreeMap<UploadId, UploadState>,
     videos: BTreeMap<VideoId, Arc<Video>>,
     answers: BTreeMap<RequestId, Answer>,
+    cluster_map: ClusterMap,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct UploadState {
     deadline: Timestamp,
     video: Option<VideoId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Answer {
     outcome: Outcome,
     kept_until: Timestamp,
@@ -46,6 +49,8 @@ pub fn apply(state: &mut State, entry: Entry) -> Outcome {
             media_type,
             object,
         } => state.commit_video(upload_id, video_id, title, media_type, object),
+        Command::DeleteVideo { video_id } => state.delete_video(video_id),
+        Command::UpdateClusterMap { epoch, change } => state.update_cluster_map(epoch, change),
     };
     let answer = Answer {
         outcome: outcome.clone(),
@@ -72,6 +77,10 @@ impl State {
     pub fn upload(&self, id: UploadId, now: Timestamp) -> Option<Upload> {
         let deadline = self.uploads.get(&id)?.deadline;
         (deadline > now.max(self.now)).then_some(Upload { id, deadline })
+    }
+
+    pub fn cluster_map(&self) -> &ClusterMap {
+        &self.cluster_map
     }
 
     fn advance(&mut self, proposed_at: Timestamp) {
@@ -116,5 +125,25 @@ impl State {
         };
         self.videos.insert(id, Arc::new(video));
         Outcome::VideoCommitted(id)
+    }
+
+    /// The upload still remembers the video, so repeating its commit does not bring it back.
+    fn delete_video(&mut self, id: VideoId) -> Outcome {
+        match self.videos.remove(&id) {
+            Some(_) => Outcome::VideoDeleted(id),
+            None => Outcome::NoSuchVideo,
+        }
+    }
+
+    fn update_cluster_map(&mut self, based_on: Epoch, change: MapChange) -> Outcome {
+        let map = &mut self.cluster_map;
+        if based_on != map.epoch {
+            return Outcome::WrongEpoch(map.epoch);
+        }
+        match change {
+            MapChange::SetNode { node_id, node } => map.nodes.insert(node_id, node),
+        };
+        map.epoch = map.epoch.next();
+        Outcome::ClusterMapUpdated(map.epoch)
     }
 }

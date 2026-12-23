@@ -1,0 +1,139 @@
+use std::{
+    io,
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
+};
+
+use bytes::Bytes;
+use futures_util::{Stream, TryStreamExt};
+use openraft::{
+    EntryPayload, OptionalSend, RaftSnapshotBuilder,
+    storage::{EntryResponder, RaftStateMachine},
+    type_config::alias::StoredMembershipOf,
+};
+use reel_types::Outcome;
+
+use super::{
+    LogEntry, LogId, Snapshot, SnapshotMeta, StoreHandle, TypeConfig,
+    store::{decode, encode},
+};
+use crate::{State, apply};
+
+/// The state in memory. Only its snapshots are on disk.
+#[derive(Clone)]
+pub struct StateMachine {
+    disk: StoreHandle,
+    applied: Arc<RwLock<Applied>>,
+}
+
+#[derive(Clone, Default)]
+struct Applied {
+    /// The last entry and membership that went into the state.
+    meta: SnapshotMeta,
+    state: State,
+}
+
+impl Applied {
+    fn apply(&mut self, entry: LogEntry) -> Option<Outcome> {
+        let log_id = Some(entry.log_id);
+        self.meta.last_log_id = log_id;
+        match entry.payload {
+            EntryPayload::Blank => None,
+            EntryPayload::Normal(entry) => Some(apply(&mut self.state, entry)),
+            EntryPayload::Membership(members) => {
+                self.meta.last_membership = StoredMembershipOf::<TypeConfig>::new(log_id, members);
+                None
+            }
+        }
+    }
+}
+
+impl StateMachine {
+    pub(super) fn new(disk: StoreHandle) -> Self {
+        Self {
+            disk,
+            applied: Arc::default(),
+        }
+    }
+
+    /// Entries wait while `read` runs, so keep it short.
+    pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
+        read(&self.applied().state)
+    }
+
+    fn applied(&self) -> RwLockReadGuard<'_, Applied> {
+        self.applied.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn applied_mut(&self) -> RwLockWriteGuard<'_, Applied> {
+        self.applied.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl RaftStateMachine<TypeConfig> for StateMachine {
+    type SnapshotData = Bytes;
+    type SnapshotBuilder = SnapshotBuilder;
+
+    async fn applied_state(
+        &mut self,
+    ) -> io::Result<(Option<LogId>, StoredMembershipOf<TypeConfig>)> {
+        let meta = self.applied().meta.clone();
+        Ok((meta.last_log_id, meta.last_membership))
+    }
+
+    async fn apply<S>(&mut self, mut entries: S) -> io::Result<()>
+    where
+        S: Stream<Item = io::Result<EntryResponder<TypeConfig>>> + Unpin + OptionalSend,
+    {
+        while let Some((entry, responder)) = entries.try_next().await? {
+            let outcome = self.applied_mut().apply(entry);
+            if let Some(responder) = responder {
+                responder.send(outcome);
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_snapshot_builder(&mut self) -> SnapshotBuilder {
+        SnapshotBuilder {
+            disk: self.disk.clone(),
+            applied: Arc::new(self.applied().clone()),
+        }
+    }
+
+    async fn install_snapshot(&mut self, meta: &SnapshotMeta, snapshot: Bytes) -> io::Result<()> {
+        let meta = meta.clone();
+        let install = self.disk.run(move |store| {
+            let state = decode(&snapshot, || "snapshot".into())?;
+            store.save_snapshot(&meta, &snapshot)?;
+            Ok(Applied { meta, state })
+        });
+        let applied = install.await?;
+        *self.applied_mut() = applied;
+        Ok(())
+    }
+
+    async fn get_current_snapshot(&mut self) -> io::Result<Option<Snapshot>> {
+        self.disk.run(|store| store.snapshot()).await
+    }
+}
+
+/// Holds the state of one moment, so entries can be applied while it writes.
+pub struct SnapshotBuilder {
+    disk: StoreHandle,
+    applied: Arc<Applied>,
+}
+
+impl RaftSnapshotBuilder<TypeConfig> for SnapshotBuilder {
+    type SnapshotData = Bytes;
+
+    async fn build_snapshot(&mut self) -> io::Result<Snapshot> {
+        let applied = Arc::clone(&self.applied);
+        let build = self.disk.run(move |store| {
+            let snapshot = Bytes::from(encode(&applied.state)?);
+            store.save_snapshot(&applied.meta, &snapshot)?;
+            let meta = applied.meta.clone();
+            Ok(Snapshot { meta, snapshot })
+        });
+        build.await
+    }
+}

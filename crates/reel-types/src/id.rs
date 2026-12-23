@@ -83,6 +83,14 @@ id!(
     16
 );
 
+/// Behind a feature, because a node's number must never pass for its instance.
+#[cfg(feature = "testing")]
+impl From<u64> for InstanceId {
+    fn from(number: u64) -> Self {
+        Self(u128::from(number).to_be_bytes())
+    }
+}
+
 macro_rules! number {
     ($(#[$attribute:meta])* $name:ident) => {
         $(#[$attribute])*
@@ -119,6 +127,12 @@ number!(
     #[derive(Default)]
     Epoch
 );
+
+impl Epoch {
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
 
 impl ChunkId {
     pub fn of(data: &[u8]) -> Self {

@@ -8,9 +8,13 @@ version.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+openraft.workspace = true
 redb.workspace = true
 reel-env.workspace = true
 reel-types.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -18,4 +22,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+reel-types = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

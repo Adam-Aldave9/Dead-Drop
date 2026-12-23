@@ -28,6 +28,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # Exact, because nodes with different versions could rank a chunk's homes differently.
 libm = "=0.2.16"
+openraft = { version = "=0.10.2", default-features = false, features = ["serde", "tokio-rt"] }
 proptest = "1.12"
 prost = "0.14"
 protox = "0.10"
@@ -45,7 +46,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 turmoil = { version = "=0.7.2", features = ["unstable-fs"] }
 
-# Unoptimized, the simulated disk makes the tests several times slower.
+# Unoptimized, these two make the simulations several times slower.
+[profile.dev.package.redb]
+opt-level = 3
+
 [profile.dev.package.turmoil]
 opt-level = 3
 

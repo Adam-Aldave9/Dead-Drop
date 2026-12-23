@@ -115,7 +115,11 @@ impl Node {
                     metadata.upload(upload.id).await.unwrap().as_ref() == Some(upload)
                 }
                 Outcome::VideoCommitted(id) => metadata.video(*id).await.unwrap().is_some(),
-                Outcome::NoSuchUpload => false,
+                Outcome::NoSuchUpload
+                | Outcome::VideoDeleted(_)
+                | Outcome::NoSuchVideo
+                | Outcome::ClusterMapUpdated(_)
+                | Outcome::WrongEpoch(_) => false,
             };
             assert!(found, "lost: {outcome:?}");
         }
@@ -254,7 +258,12 @@ fn a_full_disk_stops_the_log_but_loses_nothing() {
             };
             change = match &outcome {
                 Outcome::UploadOpened(upload) => commit(upload.id, 5_000),
-                Outcome::VideoCommitted(_) | Outcome::NoSuchUpload => Change::OpenUpload,
+                Outcome::VideoCommitted(_)
+                | Outcome::NoSuchUpload
+                | Outcome::VideoDeleted(_)
+                | Outcome::NoSuchVideo
+                | Outcome::ClusterMapUpdated(_)
+                | Outcome::WrongEpoch(_) => Change::OpenUpload,
             };
             node.acknowledged.borrow_mut().push(outcome);
         }

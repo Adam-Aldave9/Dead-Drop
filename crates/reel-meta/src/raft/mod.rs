@@ -1,0 +1,91 @@
+//! What Raft must not forget, in `raft.redb`, and in memory the state that it leads to.
+
+mod log_store;
+mod state_machine;
+mod store;
+#[cfg(test)]
+mod suite;
+
+use std::{io, path::PathBuf, sync::Arc};
+
+use bytes::Bytes;
+use openraft::type_config::alias::{EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, VoteOf};
+use reel_env::Env;
+use reel_types::{Entry, InstanceId, NodeId, Outcome};
+use serde::{Deserialize, Serialize};
+
+pub use log_store::LogStore;
+pub use state_machine::StateMachine;
+pub use store::RaftStorageError;
+use store::Store;
+
+openraft::declare_raft_types!(
+    /// The types that openraft works with. Only entries with a command have an outcome.
+    pub TypeConfig:
+        D = Entry,
+        R = Option<Outcome>,
+        NodeId = InstanceId,
+        Node = Member,
+);
+
+type LogEntry = EntryOf<TypeConfig>;
+type LogId = LogIdOf<TypeConfig>;
+type Snapshot = SnapshotOf<TypeConfig, Bytes>;
+type SnapshotMeta = SnapshotMetaOf<TypeConfig>;
+type Vote = VoteOf<TypeConfig>;
+
+/// What the Raft group knows about an instance besides its ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub node_id: NodeId,
+    /// The host and port of its gRPC server.
+    pub address: String,
+}
+
+pub struct RaftStorage {
+    /// Kept in the same file as the vote and the log, so it can never outlive them.
+    pub instance_id: InstanceId,
+    pub log: LogStore,
+    /// Empty until openraft starts and replays the log.
+    pub state_machine: StateMachine,
+}
+
+impl RaftStorage {
+    /// Reads or creates `raft.redb` in `folder`. The caller holds the lock on that folder.
+    pub async fn open(env: Env, folder: PathBuf) -> Result<Self, RaftStorageError> {
+        let blocking = env.clone();
+        let (store, instance_id) = env
+            .blocking(move || Store::open(&blocking, &folder))
+            .await??;
+        let disk = StoreHandle {
+            env,
+            store: Arc::new(store),
+        };
+        Ok(Self {
+            instance_id,
+            log: LogStore::new(disk.clone()),
+            state_machine: StateMachine::new(disk),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct StoreHandle {
+    env: Env,
+    store: Arc<Store>,
+}
+
+impl StoreHandle {
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Store) -> Result<T, RaftStorageError> + Send + 'static,
+    ) -> io::Result<T> {
+        let store = Arc::clone(&self.store);
+        self.env
+            .blocking(move || work(&store))
+            .await
+            .map_err(RaftStorageError::from)
+            .flatten()
+            .map_err(io::Error::other)
+    }
+}

@@ -17,6 +17,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 reel-env = { workspace = true, features = ["sim"] }
+reel-meta.workspace = true
 reel-storage.workspace = true
 reel-types.workspace = true
 reeld.workspace = true

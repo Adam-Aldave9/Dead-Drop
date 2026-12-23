@@ -231,11 +231,17 @@ struct SimFile {
 }
 
 impl SimFile {
-    /// turmoil gives back old bytes when a file shrinks and grows again without a sync.
     fn grow(&self, size: u64, new_size: u64) -> io::Result<()> {
         self.disk.check_room(new_size - size)?;
-        let zeros = vec![0; usize::try_from(new_size - size).map_err(io::Error::other)?];
-        self.file.write_all_at(&zeros, size)
+        self.file.set_len(new_size)?;
+        // turmoil gives back old bytes when a file shrinks and grows again without a sync.
+        // Only those are cleared, because a crash can tear a write but not a new length.
+        let mut added = vec![0; usize::try_from(new_size - size).map_err(io::Error::other)?];
+        self.file.read_exact_at(&mut added, size)?;
+        if let Some(last) = added.iter().rposition(|byte| *byte != 0) {
+            self.file.write_all_at(&vec![0; last + 1], size)?;
+        }
+        Ok(())
     }
 }
 

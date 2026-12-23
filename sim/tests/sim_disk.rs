@@ -129,6 +129,26 @@ fn an_unsynced_write_can_survive_in_part() {
 }
 
 #[test]
+fn an_unsynced_length_never_survives_in_part() {
+    let old = BLOCK as u64;
+    let new = 8 * old;
+    for seed in 0..30 {
+        let size = across_a_power_cut(
+            seed,
+            move |env| {
+                let file = env.disk.create_new(Path::new("/file")).unwrap();
+                file.set_len(old).unwrap();
+                file.sync().unwrap();
+                env.disk.sync_dir(Path::new("/")).unwrap();
+                file.set_len(new).unwrap();
+            },
+            |env| env.disk.open(Path::new("/file")).unwrap().size().unwrap(),
+        );
+        assert!([old, new].contains(&size), "{size} bytes");
+    }
+}
+
+#[test]
 fn a_restarted_host_does_not_repeat_its_random_numbers() {
     let draw = |env: &Env| env.random_bytes::<16>();
     let first = Rc::new(Cell::new([0; 16]));

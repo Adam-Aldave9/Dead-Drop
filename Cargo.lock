@@ -764,6 +764,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "reel-cli"
 version = "0.1.0"
 dependencies = [
@@ -791,6 +800,17 @@ dependencies = [
 [[package]]
 name = "reel-meta"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "redb",
+ "reel-env",
+ "reel-types",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "reel-sim"
@@ -800,6 +820,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reel-env",
+ "reel-meta",
+ "reel-types",
  "reeld",
  "tempfile",
  "tokio",

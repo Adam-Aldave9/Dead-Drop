@@ -25,7 +25,7 @@ use crate::{
     proto::{
         chunks_server::ChunksServer, metadata_server::MetadataServer, raft_server::RaftServer,
     },
-    raft::RaftService,
+    raft::{MAX_MESSAGE_SIZE, RaftService},
 };
 
 /// What a node offers to the others.
@@ -42,11 +42,12 @@ pub async fn serve(
     services: Services,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), transport::Error> {
+    let raft = RaftServer::new(RaftService(services.raft));
     // Without the pings, a caller that vanished would hold its half-sent chunk forever.
     Server::builder()
         .http2_keepalive_interval(Some(PING_AFTER))
         .http2_keepalive_timeout(Some(PING_TIME))
-        .add_service(RaftServer::new(RaftService(services.raft)))
+        .add_service(raft.max_decoding_message_size(MAX_MESSAGE_SIZE))
         .add_service(MetadataServer::new(MetadataService(services.metadata)))
         .add_service(ChunksServer::new(ChunksService(services.chunks)))
         .serve_with_incoming_shutdown(

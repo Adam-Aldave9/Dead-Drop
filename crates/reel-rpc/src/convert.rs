@@ -1,10 +1,11 @@
 use bytes::Bytes;
 use reel_types::{
-    Change, ChunkId, Epoch, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    Change, ChunkId, Epoch, InstanceId, NodeId, Object, Outcome, RequestId, Timestamp, Upload,
+    UploadId, Video, VideoId,
 };
 
 use crate::{
-    Malformed,
+    Identity, Malformed,
     proto::{self, propose_reply, propose_request},
 };
 
@@ -33,6 +34,32 @@ pub(crate) fn upload_id(id: &Bytes) -> Result<UploadId, Malformed> {
 
 pub(crate) fn video_id(id: &Bytes) -> Result<VideoId, Malformed> {
     array(id).map(VideoId::from_bytes)
+}
+
+pub(crate) fn instance_id(id: &Bytes) -> Result<InstanceId, Malformed> {
+    array(id).map(InstanceId::from_bytes)
+}
+
+impl From<Identity> for proto::Identity {
+    fn from(identity: Identity) -> Self {
+        Self {
+            node_id: identity.node_id.get(),
+            instance_id: bytes(identity.instance_id.as_bytes()),
+            in_group: identity.in_group,
+        }
+    }
+}
+
+impl TryFrom<proto::Identity> for Identity {
+    type Error = Malformed;
+
+    fn try_from(identity: proto::Identity) -> Result<Self, Malformed> {
+        Ok(Self {
+            node_id: NodeId::new(identity.node_id),
+            instance_id: instance_id(&identity.instance_id)?,
+            in_group: identity.in_group,
+        })
+    }
 }
 
 impl From<&Object> for proto::Object {

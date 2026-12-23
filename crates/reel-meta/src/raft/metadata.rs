@@ -1,0 +1,201 @@
+use std::{collections::BTreeMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
+
+use openraft::{
+    Config, ConfigError, Raft, ReadPolicy, SnapshotPolicy, TryAsRef,
+    async_runtime::WatchReceiver,
+    errors::{Fatal, ForwardToLeader, RaftError},
+};
+use reel_env::{Env, TimedOut};
+use reel_rpc::InvalidAddress;
+use reel_types::{
+    Change, InstanceId, Metadata, NodeId, Outcome, Reply, RequestId, StoreError, Upload, UploadId,
+    Video, VideoId,
+};
+use tracing::info;
+
+use super::{RaftStorage, RaftStorageError, StateMachine, TypeConfig, network::Network};
+use crate::{State, propose};
+
+/// Other nodes wait 10 s for an answer. A leader that has reached no majority for half of that
+/// has most likely been replaced, so its caller should look for the new one.
+const ANSWER_TIME: Duration = Duration::from_secs(5);
+
+pub struct RaftSettings {
+    pub node_id: NodeId,
+    /// The gRPC address of every metadata node, including this one.
+    pub nodes: BTreeMap<NodeId, String>,
+    /// How many log entries go by between two snapshots.
+    pub snapshot_every: u64,
+}
+
+impl RaftSettings {
+    fn config(&self) -> Result<Config, ConfigError> {
+        let config = Config {
+            cluster_name: "reel".into(),
+            heartbeat_interval: 100,
+            election_timeout_min: 500,
+            election_timeout_max: 1_000,
+            enable_pre_vote: Some(true),
+            max_payload_entries: 32,
+            // Enough for the largest snapshot at 5 MB/s.
+            install_snapshot_timeout: 300_000,
+            snapshot_policy: SnapshotPolicy::LogsSinceLast(self.snapshot_every),
+            max_in_snapshot_log_to_keep: self.snapshot_every / 5,
+            ..Config::default()
+        };
+        config.validate()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RaftMetadataError {
+    #[error(transparent)]
+    Storage(#[from] RaftStorageError),
+    #[error("the Raft settings are not valid")]
+    Settings(#[from] ConfigError),
+    #[error(transparent)]
+    Address(#[from] InvalidAddress),
+    #[error("Raft has stopped")]
+    Stopped(#[from] Fatal<TypeConfig>),
+    /// A change may still happen after this, so repeat it with the same request ID.
+    #[error("this node does not lead the metadata group")]
+    NotLeader { leader: Option<NodeId> },
+    /// The same holds here.
+    #[error("the metadata group did not answer in time")]
+    TooSlow(#[from] TimedOut),
+    #[error("the metadata group refused the request")]
+    Refused(#[source] Box<dyn Error + Send + Sync>),
+    #[error("the change has no outcome")]
+    NoOutcome,
+}
+
+impl<E> From<RaftError<TypeConfig, E>> for RaftMetadataError
+where
+    E: Error + TryAsRef<ForwardToLeader<TypeConfig>> + Send + Sync + 'static,
+{
+    fn from(error: RaftError<TypeConfig, E>) -> Self {
+        match error {
+            RaftError::Fatal(error) => Self::Stopped(error),
+            RaftError::APIError(error) => match error.try_as_ref() {
+                Some(ForwardToLeader { leader_node, .. }) => Self::NotLeader {
+                    leader: leader_node.as_ref().map(|leader| leader.node_id),
+                },
+                None => Self::Refused(error.into()),
+            },
+        }
+    }
+}
+
+impl From<RaftMetadataError> for StoreError {
+    fn from(error: RaftMetadataError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+/// The metadata that this node shares with the rest of its Raft group.
+///
+/// Only the leader accepts changes, and only the leader can say that something does not exist.
+/// Every node can show what it has.
+pub struct RaftMetadata {
+    pub(super) env: Env,
+    pub(super) node_id: NodeId,
+    pub(super) instance_id: InstanceId,
+    pub(super) nodes: BTreeMap<NodeId, String>,
+    pub(super) raft: Raft<TypeConfig, StateMachine>,
+    pub(super) state: StateMachine,
+}
+
+impl RaftMetadata {
+    /// Reads or creates `raft.redb` in `folder`. The caller holds the lock on that folder.
+    pub async fn open(
+        env: Env,
+        folder: PathBuf,
+        settings: RaftSettings,
+    ) -> Result<Self, RaftMetadataError> {
+        let config = Arc::new(settings.config()?);
+        let RaftStorage {
+            instance_id,
+            log,
+            state_machine: state,
+        } = RaftStorage::open(env.clone(), folder).await?;
+        let network = Network::new(env.clone());
+        let raft = Raft::new(instance_id, config, network, log, state.clone());
+        let raft = raft.await.map_err(|error| match error {
+            RaftError::Fatal(error) => RaftMetadataError::Stopped(error),
+            RaftError::APIError(error) => RaftMetadataError::Settings(error),
+        })?;
+        let RaftSettings { node_id, nodes, .. } = settings;
+        info!(%node_id, %instance_id, "metadata opened");
+        Ok(Self {
+            env,
+            node_id,
+            instance_id,
+            nodes,
+            raft,
+            state,
+        })
+    }
+
+    /// Completes once Raft has stopped, and says why. After a disk error it never runs again, so
+    /// the node must exit.
+    pub async fn stopped(&self) -> RaftMetadataError {
+        let mut metrics = self.raft.metrics();
+        loop {
+            if let Err(reason) = metrics.borrow_watched().running_state.clone() {
+                return reason.into();
+            }
+            if metrics.changed().await.is_err() {
+                return Fatal::Stopped.into();
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        // This only fails if Raft panicked, and then it has stopped as well.
+        let _ = self.raft.shutdown().await;
+    }
+
+    pub(super) async fn propose(
+        &self,
+        request_id: RequestId,
+        change: Change,
+    ) -> Result<Outcome, RaftMetadataError> {
+        let entry = propose::entry(&self.env, self.state.read(State::now), request_id, change);
+        let written = self.env.timeout(ANSWER_TIME, self.raft.client_write(entry));
+        written.await??.data.ok_or(RaftMetadataError::NoOutcome)
+    }
+
+    /// Looks again as the leader before it answers `None`, because this node may be behind.
+    async fn find<T>(
+        &self,
+        look: impl Fn(&State) -> Option<T>,
+    ) -> Result<Option<T>, RaftMetadataError> {
+        if let Some(found) = self.state.read(&look) {
+            return Ok(Some(found));
+        }
+        let confirmed = self.raft.ensure_linearizable(ReadPolicy::ReadIndex);
+        self.env.timeout(ANSWER_TIME, confirmed).await??;
+        Ok(self.state.read(&look))
+    }
+}
+
+impl Metadata for RaftMetadata {
+    fn propose(&self, request_id: RequestId, change: Change) -> Reply<'_, Outcome> {
+        Box::pin(async move { Ok(self.propose(request_id, change).await?) })
+    }
+
+    fn video(&self, id: VideoId) -> Reply<'_, Option<Arc<Video>>> {
+        Box::pin(async move { Ok(self.find(|state| state.video(id)).await?) })
+    }
+
+    fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
+        Box::pin(async move { Ok(self.state.read(State::videos)) })
+    }
+
+    fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {
+        Box::pin(async move {
+            let find = self.find(|state| state.upload(id, self.env.clock.now()));
+            Ok(find.await?)
+        })
+    }
+}

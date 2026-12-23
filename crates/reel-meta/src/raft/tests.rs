@@ -1,0 +1,582 @@
+//! Several nodes in one process, over the real network. Each has its own runtime, and dropping
+//! that is like killing the process: its tasks end and its connections close.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    future::pending,
+    net::{Ipv4Addr, SocketAddr},
+    process,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use bytes::Bytes;
+use futures_util::{Stream, stream};
+use openraft::{
+    RaftNetworkFactory, RaftNetworkV2, async_runtime::WatchReceiver, network::RPCOption,
+    raft::VoteRequest,
+};
+use reel_env::{Connection, Env, Listener};
+use reel_rpc::{Json, RemoteRaft, RpcError, Services};
+use reel_types::{
+    Change, ChunkId, Chunks, InstanceId, MAX_CHUNKS, Metadata, NodeId, Object, Outcome, Reply,
+    RequestId, StoreError, Upload, VideoId,
+};
+use tempfile::TempDir;
+use tokio::runtime::{Builder, Runtime};
+
+use super::{
+    Member, RaftMetadata, RaftMetadataError, RaftSettings, TypeConfig, Vote, network::Network,
+};
+use crate::State;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+const POLL: Duration = Duration::from_millis(5);
+const RARELY: u64 = 5_000;
+const NODES: [u64; 3] = [1, 2, 3];
+
+type Addresses = BTreeMap<NodeId, String>;
+
+struct NoChunks;
+
+impl Chunks for NoChunks {
+    fn put(&self, id: ChunkId, _: Bytes) -> Reply<'_, ()> {
+        Box::pin(async move { Err(StoreError::NotFound(id)) })
+    }
+
+    fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+        Box::pin(async move { Err(StoreError::NotFound(id)) })
+    }
+
+    fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
+        Box::pin(async move { Ok(vec![None; ids.len()]) })
+    }
+}
+
+fn accept(listener: Box<dyn Listener>) -> impl Stream<Item = Connection> {
+    stream::unfold(listener, |listener| async move {
+        let (connection, _) = listener.accept().await.unwrap();
+        Some((connection, listener))
+    })
+}
+
+/// Below the range that systems use for outgoing connections, or one of those could take the
+/// port of a node that is down. Each process has 100 ports, so two test runs do not collide.
+async fn free_address(env: &Env) -> String {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = (process::id() % 120) as u16 * 100;
+    loop {
+        let port = 20_000 + (first + NEXT.fetch_add(1, Ordering::Relaxed)) % 12_000;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        if env.network.listen(address).await.is_ok() {
+            return address.to_string();
+        }
+    }
+}
+
+struct Node {
+    metadata: Arc<RaftMetadata>,
+    runtime: Runtime,
+}
+
+impl Node {
+    fn start(number: u64, folder: &TempDir, listen: &str, nodes: Addresses, every: u64) -> Self {
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let settings = RaftSettings {
+            node_id: NodeId::new(number),
+            nodes,
+            snapshot_every: every,
+        };
+        let listen: SocketAddr = listen.parse().unwrap();
+        let folder = folder.path().to_owned();
+        let metadata = runtime.block_on(async {
+            let env = Env::real();
+            let listener = env.network.listen(listen).await.unwrap();
+            let metadata = RaftMetadata::open(env, folder, settings).await.unwrap();
+            let metadata = Arc::new(metadata);
+            let services = Services {
+                chunks: Arc::new(NoChunks),
+                metadata: Arc::clone(&metadata) as Arc<_>,
+                raft: Arc::clone(&metadata) as Arc<_>,
+            };
+            tokio::spawn(reel_rpc::serve(accept(listener), services, pending()));
+            let creator = Arc::clone(&metadata);
+            tokio::spawn(async move { creator.create_group().await.unwrap() });
+            metadata
+        });
+        Self { metadata, runtime }
+    }
+
+    fn propose(&self, request: u8, change: Change) -> Result<Outcome, RaftMetadataError> {
+        let request_id = RequestId::from_bytes([request; 16]);
+        let proposed = self.metadata.propose(request_id, change);
+        self.runtime.block_on(proposed)
+    }
+
+    /// What keeps this node from creating a group.
+    fn obstacle(&self) -> String {
+        let members = self.runtime.block_on(async {
+            let nodes = self.metadata.candidates().unwrap();
+            self.metadata.find_members(&nodes).await
+        });
+        members.unwrap_err().to_string()
+    }
+
+    fn in_group(&self) -> bool {
+        self.runtime
+            .block_on(self.metadata.raft.is_initialized())
+            .unwrap()
+    }
+
+    fn leads(&self) -> bool {
+        self.metadata.raft.is_leader()
+    }
+
+    fn state(&self) -> State {
+        self.metadata.state.read(State::clone)
+    }
+
+    fn members(&self) -> BTreeSet<InstanceId> {
+        self.metadata.raft.voter_ids().collect()
+    }
+
+    fn term(&self) -> u64 {
+        self.metadata.raft.metrics().borrow_watched().current_term
+    }
+
+    fn last_log(&self) -> Option<u64> {
+        self.metadata.raft.metrics().borrow_watched().last_log_index
+    }
+
+    fn purged(&self) -> Option<u64> {
+        let metrics = self.metadata.raft.metrics();
+        metrics.borrow_watched().purged.map(|last| last.index())
+    }
+}
+
+struct Cluster {
+    env: Env,
+    runtime: Runtime,
+    addresses: Addresses,
+    folders: BTreeMap<u64, TempDir>,
+    running: BTreeMap<u64, Node>,
+    snapshot_every: u64,
+}
+
+impl Cluster {
+    fn new(snapshot_every: u64) -> Self {
+        let env = Env::real();
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let address = |number| {
+            let address = runtime.block_on(free_address(&env));
+            (NodeId::new(number), address)
+        };
+        Self {
+            addresses: NODES.map(address).into(),
+            folders: NODES
+                .map(|number| (number, tempfile::tempdir().unwrap()))
+                .into(),
+            running: BTreeMap::new(),
+            snapshot_every,
+            env,
+            runtime,
+        }
+    }
+
+    fn free_address(&self) -> String {
+        self.runtime.block_on(free_address(&self.env))
+    }
+
+    fn pause(&self, time: Duration) {
+        self.runtime
+            .block_on(async { self.env.clock.sleep(time).await });
+    }
+
+    /// Starts all three nodes and waits until one leads.
+    fn started(snapshot_every: u64) -> Self {
+        let mut cluster = Self::new(snapshot_every);
+        cluster.start(NODES);
+        cluster.leader();
+        cluster
+    }
+
+    fn address(&self, number: u64) -> &str {
+        &self.addresses[&NodeId::new(number)]
+    }
+
+    fn start(&mut self, numbers: impl IntoIterator<Item = u64>) {
+        for number in numbers {
+            let folder = &self.folders[&number];
+            let addresses = self.addresses.clone();
+            let listen = self.address(number);
+            let node = Node::start(number, folder, listen, addresses, self.snapshot_every);
+            assert!(self.running.insert(number, node).is_none());
+        }
+    }
+
+    fn kill(&mut self, number: u64) {
+        let Node { metadata, runtime } = self.running.remove(&number).unwrap();
+        drop(metadata);
+        runtime.shutdown_timeout(PATIENCE);
+    }
+
+    fn empty_disk(&self, number: u64) {
+        let files = self.env.disk.read_dir(self.folders[&number].path());
+        for file in files.unwrap() {
+            self.env.disk.remove_file(&file.path).unwrap();
+        }
+    }
+
+    fn wait<T>(&self, goal: &str, mut done: impl FnMut(&Self) -> Option<T>) -> T {
+        for _ in 0..PATIENCE.as_millis() / POLL.as_millis() {
+            if let Some(result) = done(self) {
+                return result;
+            }
+            self.pause(POLL);
+        }
+        panic!("waited too long until {goal}")
+    }
+
+    fn leader(&self) -> u64 {
+        self.wait("a node leads", |cluster| {
+            let mut nodes = cluster.running.iter();
+            nodes.find_map(|(number, node)| node.leads().then_some(*number))
+        })
+    }
+
+    fn follower(&self) -> u64 {
+        let leader = self.leader();
+        *self
+            .running
+            .keys()
+            .find(|number| **number != leader)
+            .unwrap()
+    }
+
+    /// Asks one node after another until one accepts, always with the same request ID.
+    fn propose(&self, request: u8, change: &Change) -> Outcome {
+        self.wait("a change is accepted", |cluster| {
+            let mut nodes = cluster.running.values();
+            nodes.find_map(|node| node.propose(request, change.clone()).ok())
+        })
+    }
+
+    fn open_upload(&self, request: u8) -> Upload {
+        match self.propose(request, &Change::OpenUpload) {
+            Outcome::UploadOpened(upload) => upload,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn commit_video(&self, request: u8, upload: &Upload, chunks: usize) -> VideoId {
+        let chunks = vec![ChunkId::of(b"chunk"); chunks];
+        let change = Change::CommitVideo {
+            upload_id: upload.id,
+            title: format!("Talk {request}"),
+            media_type: "video/mp4".into(),
+            object: Object::new(chunks.len() as u64, 1, chunks).unwrap(),
+        };
+        match self.propose(request, &change) {
+            Outcome::VideoCommitted(id) => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits until every running node has the state of the leader.
+    fn settle(&self) -> State {
+        self.wait("all nodes agree", |cluster| {
+            let mut states = cluster.running.values().map(Node::state);
+            let first = states.next()?;
+            states.all(|state| state == first).then_some(first)
+        })
+    }
+}
+
+#[test]
+fn a_group_goes_on_without_its_leader() {
+    let mut cluster = Cluster::started(RARELY);
+    let first = cluster.open_upload(1);
+    let leader = cluster.leader();
+    cluster.kill(leader);
+
+    let second = cluster.open_upload(2);
+    assert_ne!(first.id, second.id);
+    assert_eq!(cluster.open_upload(1), first);
+
+    cluster.start([leader]);
+    let state = cluster.settle();
+    let now = state.now();
+    assert_eq!(state.upload(first.id, now), Some(first));
+    assert_eq!(state.upload(second.id, now), Some(second));
+}
+
+#[test]
+fn a_group_needs_an_answer_from_every_node() {
+    let mut cluster = Cluster::new(RARELY);
+    cluster.start([1, 2]);
+    cluster.pause(Duration::from_secs(3));
+    assert!(!cluster.running.values().any(Node::in_group));
+
+    cluster.start([3]);
+    cluster.open_upload(1);
+    cluster.settle();
+    let instances = cluster
+        .running
+        .values()
+        .map(|node| node.metadata.instance_id);
+    assert_eq!(cluster.running[&2].members(), instances.collect());
+}
+
+/// The founder is the risky one, because it could create a second group.
+#[test]
+fn a_node_that_lost_its_disk_is_refused_and_the_others_go_on() {
+    thread::scope(|scope| {
+        for lost in [1, 3] {
+            scope.spawn(move || lose_the_disk(lost));
+        }
+    });
+}
+
+fn lose_the_disk(lost: u64) {
+    let mut cluster = Cluster::started(RARELY);
+    let before = cluster.open_upload(1);
+    let old = cluster.running[&lost].metadata.instance_id;
+    cluster.kill(lost);
+    cluster.empty_disk(lost);
+    cluster.start([lost]);
+    let after = cluster.open_upload(2);
+
+    // Long enough for a node to ask for the group again, and to call an election.
+    cluster.pause(Duration::from_secs(4));
+    let stranger = cluster.running.remove(&lost).unwrap();
+    assert_ne!(stranger.metadata.instance_id, old);
+    assert!(!stranger.in_group());
+    assert_eq!(stranger.state(), State::default());
+    let refused = stranger.propose(3, Change::OpenUpload);
+    let unknown = RaftMetadataError::NotLeader { leader: None };
+    assert_eq!(
+        format!("{refused:?}"),
+        format!("{:?}", Err::<(), _>(unknown))
+    );
+
+    let sent = stranger.runtime.block_on(async {
+        let raft = RemoteRaft::new(Env::real(), cluster.address(lost)).unwrap();
+        let message = Json::of(&()).unwrap();
+        raft.append(old, message, PATIENCE).await
+    });
+    assert!(matches!(sent, Err(RpcError::Failed(_))), "{sent:?}");
+
+    let state = cluster.settle();
+    for upload in [before, after] {
+        assert_eq!(state.upload(upload.id, state.now()), Some(upload));
+    }
+}
+
+/// Whatever it managed to send, the group has the same three members in the end.
+#[test]
+fn a_founder_that_dies_while_it_creates_the_group_finishes_later() {
+    thread::scope(|scope| {
+        for delay in [0, 1, 5, 20, 100] {
+            scope.spawn(move || {
+                let mut cluster = Cluster::new(RARELY);
+                cluster.start(NODES);
+                cluster.wait("the group exists", |cluster| {
+                    cluster.running[&1].in_group().then_some(())
+                });
+                cluster.pause(Duration::from_millis(delay));
+                cluster.kill(1);
+                cluster.start([1]);
+
+                cluster.open_upload(1);
+                cluster.settle();
+                let nodes = cluster.running.values();
+                let instances: BTreeSet<_> = nodes.map(|node| node.metadata.instance_id).collect();
+                assert_eq!(instances.len(), NODES.len());
+                for node in cluster.running.values() {
+                    assert_eq!(node.members(), instances);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn no_group_is_created_with_a_copied_disk() {
+    let mut cluster = Cluster::new(RARELY);
+    cluster.start([2]);
+    cluster.kill(2);
+    let file = |number| cluster.folders[&number].path().join("raft.redb");
+    fs::copy(file(2), file(3)).unwrap();
+    cluster.start(NODES);
+    let reason = "node 3 runs on a copy of another node's disk";
+    assert_eq!(cluster.running[&1].obstacle(), reason);
+}
+
+#[test]
+fn no_group_is_created_with_an_address_that_leads_elsewhere() {
+    let mut cluster = Cluster::new(RARELY);
+    let right = cluster.address(3).to_owned();
+    let second = cluster.address(2).to_owned();
+    cluster.addresses.insert(NodeId::new(3), second);
+    cluster.start([1, 2]);
+    let reason = "the address of node 3 leads to another node";
+    assert_eq!(cluster.running[&1].obstacle(), reason);
+    cluster.kill(1);
+
+    // Another node 1, while the list leads to the first.
+    cluster.addresses.insert(NodeId::new(3), right);
+    cluster.start([1, 3]);
+    let (folder, nodes) = (tempfile::tempdir().unwrap(), cluster.addresses.clone());
+    let elsewhere = cluster.free_address();
+    let twin = Node::start(1, &folder, &elsewhere, nodes, RARELY);
+    let reason = "the address of node 1 leads to another node";
+    assert_eq!(twin.obstacle(), reason);
+}
+
+#[test]
+fn a_node_that_was_away_gets_the_entries_in_messages_of_any_size() {
+    let mut cluster = Cluster::started(RARELY);
+    let away = cluster.follower();
+    cluster.kill(away);
+    for request in 0..10 {
+        let upload = cluster.open_upload(request);
+        cluster.commit_video(100 + request, &upload, MAX_CHUNKS);
+    }
+    cluster.start([away]);
+    assert_eq!(cluster.settle().videos().len(), 10);
+}
+
+#[test]
+fn a_node_that_was_away_for_long_gets_a_snapshot() {
+    let mut cluster = Cluster::started(20);
+    let away = cluster.follower();
+    let last_log = cluster.running[&away].last_log();
+    cluster.kill(away);
+    for request in 0..50 {
+        let upload = cluster.open_upload(request);
+        cluster.commit_video(100 + request, &upload, 1_000);
+    }
+    let leader = cluster.leader();
+    cluster.wait(
+        "the leader has dropped what the other node lacks",
+        |cluster| (cluster.running[&leader].purged() > last_log).then_some(()),
+    );
+    cluster.start([away]);
+    assert_eq!(cluster.settle().videos().len(), 50);
+}
+
+#[test]
+fn a_leader_hands_over_when_asked() {
+    let cluster = Cluster::started(RARELY);
+    // openraft asks only once, and a node that is still behind may not take over.
+    cluster.open_upload(1);
+    cluster.settle();
+    let (from, to) = (cluster.leader(), cluster.follower());
+    let successor = cluster.running[&to].metadata.instance_id;
+    let leader = &cluster.running[&from];
+    let trigger = leader.metadata.raft.trigger();
+    let asked = leader.runtime.block_on(trigger.transfer_leader(successor));
+    asked.unwrap();
+    cluster.wait("the other node leads", |cluster| {
+        cluster.running[&to].leads().then_some(())
+    });
+    cluster.open_upload(2);
+}
+
+#[test]
+fn a_node_without_a_majority_does_not_raise_the_term() {
+    let mut cluster = Cluster::started(RARELY);
+    cluster.open_upload(1);
+    cluster.settle();
+    let (leader, alone) = (cluster.leader(), cluster.follower());
+    let term = cluster.running[&alone].term();
+    for number in NODES.into_iter().filter(|number| *number != alone) {
+        cluster.kill(number);
+    }
+    cluster.pause(Duration::from_secs(4));
+    assert_eq!(cluster.running[&alone].term(), term);
+    cluster.start([leader]);
+    cluster.open_upload(2);
+}
+
+#[test]
+fn a_node_that_is_behind_gets_no_pre_vote() {
+    let cluster = Cluster::started(RARELY);
+    cluster.open_upload(1);
+    let leader = cluster.leader();
+    let metadata = &cluster.running[&leader].metadata;
+    let answer = cluster.running[&leader].runtime.block_on(async {
+        let member = Member {
+            node_id: metadata.node_id,
+            address: cluster.address(leader).to_owned(),
+        };
+        let mut network = Network::new(Env::real());
+        let mut peer = network.new_client(metadata.instance_id, &member).await;
+        let candidate = Vote::new(1_000, InstanceId::from(9));
+        let request = VoteRequest::<TypeConfig>::new(candidate, None);
+        let option = RPCOption::new(PATIENCE);
+        RaftNetworkV2::pre_vote(&mut peer, request, option).await
+    });
+    assert!(!answer.unwrap().vote_granted);
+}
+
+#[test]
+fn a_leader_without_a_majority_gives_up_and_the_repeat_counts_once() {
+    let mut cluster = Cluster::started(RARELY);
+    let leader = cluster.leader();
+    let others = NODES.into_iter().filter(|number| *number != leader);
+    let others: Vec<_> = others.collect();
+    for number in &others {
+        cluster.kill(*number);
+    }
+    let unsure = cluster.running[&leader].propose(1, Change::OpenUpload);
+    // On a busy machine it may have lost the lead before the others were gone.
+    assert!(
+        matches!(
+            unsure,
+            Err(RaftMetadataError::TooSlow(_) | RaftMetadataError::NotLeader { .. })
+        ),
+        "{unsure:?}"
+    );
+
+    cluster.start(others);
+    let upload = cluster.open_upload(1);
+    assert_eq!(cluster.open_upload(1), upload);
+    let state = serde_json::to_value(cluster.settle()).unwrap();
+    assert_eq!(state["uploads"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn only_the_leader_says_that_a_video_does_not_exist() {
+    let cluster = Cluster::started(RARELY);
+    let upload = cluster.open_upload(1);
+    let video = cluster.commit_video(2, &upload, 1);
+    cluster.settle();
+    let leader = cluster.leader();
+    let unknown = VideoId::from_bytes([9; 16]);
+    for (number, node) in &cluster.running {
+        let find = |id| node.runtime.block_on(node.metadata.video(id));
+        assert_eq!(find(video).unwrap().unwrap().id, video);
+        match find(unknown) {
+            Ok(None) => assert_eq!(*number, leader),
+            Err(StoreError::Failed(error)) => {
+                let error = error.downcast::<RaftMetadataError>().unwrap();
+                let RaftMetadataError::NotLeader { leader: named } = *error else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(named, Some(NodeId::new(leader)));
+                assert_ne!(*number, leader);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

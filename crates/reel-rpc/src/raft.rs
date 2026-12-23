@@ -3,19 +3,24 @@ use std::{iter, sync::Arc, time::Duration};
 use bytes::Bytes;
 use futures_util::stream;
 use reel_env::{BoxFuture, Env};
+use reel_types::{InstanceId, NodeId};
 use serde::{Serialize, de::DeserializeOwned};
 use tonic::{Request, Response, Status, Streaming};
 use tracing::error;
 
 use crate::{
     InvalidAddress, Malformed, RaftError, RpcError,
+    convert::{bytes, instance_id},
     link::Link,
     pieces,
     proto::{
-        RaftMessage, SnapshotHeader, SnapshotPart, raft_client::RaftClient, raft_server,
-        snapshot_part,
+        self, IdentifyRequest, RaftAnswer, RaftMessage, SnapshotHeader, SnapshotPart,
+        raft_client::RaftClient, raft_server, snapshot_part,
     },
 };
+
+/// Enough for 32 entries that each commit the longest possible video.
+pub(crate) const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 
 /// The receiver holds a whole snapshot in memory. This is enough for 60,000 GiB of video.
 const MAX_SNAPSHOT_SIZE: u64 = 1024 * 1024 * 1024;
@@ -29,15 +34,33 @@ impl Json {
         Ok(Self(serde_json::to_vec(message)?.into()))
     }
 
+    #[expect(clippy::len_without_is_empty, reason = "JSON is never empty")]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_slice(&self.0)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub node_id: NodeId,
+    pub instance_id: InstanceId,
+    /// Stays true for good, also while the group has no leader.
+    pub in_group: bool,
 }
 
 pub type RaftReply<'a> = BoxFuture<'a, Result<Json, RaftError>>;
 
 /// Answers the Raft messages of other nodes.
 pub trait Raft: Send + Sync {
+    /// Messages for any other instance are refused before they get here.
+    fn instance_id(&self) -> InstanceId;
+
+    fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>>;
+
     fn append(&self, message: Json) -> RaftReply<'_>;
 
     fn vote(&self, message: Json) -> RaftReply<'_>;
@@ -63,38 +86,66 @@ impl RemoteRaft {
         })
     }
 
-    pub async fn append(&self, message: Json, limit: Duration) -> Result<Json, RpcError> {
+    pub async fn identify(&self, limit: Duration) -> Result<Identity, RpcError> {
         let mut client = self.client();
-        self.send(limit, client.append(RaftMessage::from(message)))
+        let call = async { Ok(client.identify(IdentifyRequest {}).await?.into_inner()) };
+        Ok(self.link.once(limit, call).await?.try_into()?)
+    }
+
+    pub async fn append(
+        &self,
+        target: InstanceId,
+        message: Json,
+        limit: Duration,
+    ) -> Result<Json, RpcError> {
+        let mut client = self.client();
+        self.send(limit, client.append(envelope(target, message)))
             .await
     }
 
-    pub async fn vote(&self, message: Json, limit: Duration) -> Result<Json, RpcError> {
+    pub async fn vote(
+        &self,
+        target: InstanceId,
+        message: Json,
+        limit: Duration,
+    ) -> Result<Json, RpcError> {
         let mut client = self.client();
-        self.send(limit, client.vote(RaftMessage::from(message)))
+        self.send(limit, client.vote(envelope(target, message)))
             .await
     }
 
-    pub async fn pre_vote(&self, message: Json, limit: Duration) -> Result<Json, RpcError> {
+    pub async fn pre_vote(
+        &self,
+        target: InstanceId,
+        message: Json,
+        limit: Duration,
+    ) -> Result<Json, RpcError> {
         let mut client = self.client();
-        self.send(limit, client.pre_vote(RaftMessage::from(message)))
+        self.send(limit, client.pre_vote(envelope(target, message)))
             .await
     }
 
-    pub async fn transfer_leader(&self, message: Json, limit: Duration) -> Result<Json, RpcError> {
+    pub async fn transfer_leader(
+        &self,
+        target: InstanceId,
+        message: Json,
+        limit: Duration,
+    ) -> Result<Json, RpcError> {
         let mut client = self.client();
-        self.send(limit, client.transfer_leader(RaftMessage::from(message)))
+        self.send(limit, client.transfer_leader(envelope(target, message)))
             .await
     }
 
     /// `limit` is for the whole snapshot.
     pub async fn install_snapshot(
         &self,
+        target: InstanceId,
         header: Json,
         data: Bytes,
         limit: Duration,
     ) -> Result<Json, RpcError> {
         let header = SnapshotHeader {
+            target: bytes(target.as_bytes()),
             json: header.0,
             size: data.len() as u64,
         };
@@ -113,7 +164,7 @@ impl RemoteRaft {
     async fn send(
         &self,
         limit: Duration,
-        call: impl Future<Output = Result<Response<RaftMessage>, Status>>,
+        call: impl Future<Output = Result<Response<RaftAnswer>, Status>>,
     ) -> Result<Json, RpcError> {
         self.link
             .once(limit, async { Ok(Json(call.await?.into_inner().json)) })
@@ -121,47 +172,76 @@ impl RemoteRaft {
     }
 }
 
-impl From<Json> for RaftMessage {
-    fn from(message: Json) -> Self {
-        Self { json: message.0 }
+fn envelope(target: InstanceId, message: Json) -> RaftMessage {
+    RaftMessage {
+        target: bytes(target.as_bytes()),
+        json: message.0,
     }
 }
 
 pub(crate) struct RaftService(pub(crate) Arc<dyn Raft>);
 
-#[tonic::async_trait]
-impl raft_server::Raft for RaftService {
-    async fn append(&self, request: Request<RaftMessage>) -> Result<Response<RaftMessage>, Status> {
-        answer(self.0.append(message(request))).await
+impl RaftService {
+    fn open(&self, request: Request<RaftMessage>) -> Result<Json, Status> {
+        let RaftMessage { target, json } = request.into_inner();
+        self.check(&target)?;
+        Ok(Json(json))
     }
 
-    async fn vote(&self, request: Request<RaftMessage>) -> Result<Response<RaftMessage>, Status> {
-        answer(self.0.vote(message(request))).await
+    /// A node that lost its disk answers at the old address, but it has forgotten its votes and
+    /// its log. It must not pass for the instance that made them.
+    fn check(&self, target: &Bytes) -> Result<(), Status> {
+        let (target, own) = (instance_id(target)?, self.0.instance_id());
+        if target == own {
+            return Ok(());
+        }
+        let refusal = format!("the message is for instance {target}, but this is {own}");
+        Err(Status::failed_precondition(refusal))
+    }
+}
+
+#[tonic::async_trait]
+impl raft_server::Raft for RaftService {
+    async fn identify(
+        &self,
+        _: Request<IdentifyRequest>,
+    ) -> Result<Response<proto::Identity>, Status> {
+        let identity = self.0.identify().await.map_err(|error| failure(&error))?;
+        Ok(Response::new(identity.into()))
+    }
+
+    async fn append(&self, request: Request<RaftMessage>) -> Result<Response<RaftAnswer>, Status> {
+        answer(self.0.append(self.open(request)?)).await
+    }
+
+    async fn vote(&self, request: Request<RaftMessage>) -> Result<Response<RaftAnswer>, Status> {
+        answer(self.0.vote(self.open(request)?)).await
     }
 
     async fn pre_vote(
         &self,
         request: Request<RaftMessage>,
-    ) -> Result<Response<RaftMessage>, Status> {
-        answer(self.0.pre_vote(message(request))).await
+    ) -> Result<Response<RaftAnswer>, Status> {
+        answer(self.0.pre_vote(self.open(request)?)).await
     }
 
     async fn transfer_leader(
         &self,
         request: Request<RaftMessage>,
-    ) -> Result<Response<RaftMessage>, Status> {
-        answer(self.0.transfer_leader(message(request))).await
+    ) -> Result<Response<RaftAnswer>, Status> {
+        answer(self.0.transfer_leader(self.open(request)?)).await
     }
 
     async fn install_snapshot(
         &self,
         request: Request<Streaming<SnapshotPart>>,
-    ) -> Result<Response<RaftMessage>, Status> {
+    ) -> Result<Response<RaftAnswer>, Status> {
         let mut parts = request.into_inner();
         let first = parts.message().await?.and_then(|part| part.part);
         let Some(snapshot_part::Part::Header(header)) = first else {
             return Err(Malformed::Missing("header").into());
         };
+        self.check(&header.target)?;
         let size = usize::try_from(header.size)
             .ok()
             .filter(|_| header.size <= MAX_SNAPSHOT_SIZE)
@@ -177,22 +257,18 @@ impl raft_server::Raft for RaftService {
     }
 }
 
-fn message(request: Request<RaftMessage>) -> Json {
-    Json(request.into_inner().json)
+async fn answer(reply: RaftReply<'_>) -> Result<Response<RaftAnswer>, Status> {
+    let Json(json) = reply.await.map_err(|error| failure(&error))?;
+    Ok(Response::new(RaftAnswer { json }))
 }
 
-async fn answer(reply: RaftReply<'_>) -> Result<Response<RaftMessage>, Status> {
-    match reply.await {
-        Ok(answer) => Ok(Response::new(answer.into())),
-        Err(error) => {
-            error!(
-                error = &error as &dyn std::error::Error,
-                "cannot answer a Raft message"
-            );
-            Err(match error {
-                RaftError::Json(_) => Status::invalid_argument(error.to_string()),
-                RaftError::Stopped(_) => Status::unavailable(error.to_string()),
-            })
-        }
+fn failure(error: &RaftError) -> Status {
+    error!(
+        error = error as &dyn std::error::Error,
+        "cannot answer a Raft message"
+    );
+    match error {
+        RaftError::Json(_) => Status::invalid_argument(error.to_string()),
+        RaftError::Stopped(_) => Status::unavailable(error.to_string()),
     }
 }

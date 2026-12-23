@@ -24,23 +24,25 @@ use std::{
 use bytes::Bytes;
 use futures_util::{Stream, stream};
 use reel_env::{
-    Connection, Env,
+    BoxFuture, Connection, Env,
     sim::{Fault, SimDisk},
 };
 use reel_meta::LocalMetadata;
 use reel_rpc::{
-    Json, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata, RemoteRaft, RpcError, Services,
+    Identity, Json, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata, RemoteRaft, RpcError,
+    Services,
 };
 use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
-    Change, ChunkId, Chunks, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, Object, Outcome, Reply,
-    RequestId, StoreError, Upload, UploadId, Video, VideoId,
+    Change, ChunkId, Chunks, InstanceId, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, NodeId, Object,
+    Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video, VideoId,
 };
 use tokio::sync::Notify;
 use turmoil::Sim;
 
 const NODE: &str = "node:9000";
 const ROOT: &str = "/data";
+const INSTANCE: InstanceId = InstanceId::from_bytes([7; 16]);
 const NO_LIMIT: u64 = u64::MAX;
 const CALL_TIME: Duration = Duration::from_secs(10);
 const TIME_TO_NOTICE: Duration = Duration::from_secs(5);
@@ -86,12 +88,31 @@ fn caller() -> Env {
     Env::simulated(2, SimDisk::new())
 }
 
-/// Answers every message with its name and content.
+fn identity() -> Identity {
+    Identity {
+        node_id: NodeId::new(3),
+        instance_id: INSTANCE,
+        in_group: true,
+    }
+}
+
+/// Answers every message with its name and content, or with a hash if that can be long.
 struct Echo;
 
 impl Raft for Echo {
+    fn instance_id(&self) -> InstanceId {
+        INSTANCE
+    }
+
+    fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {
+        Box::pin(async { Ok(identity()) })
+    }
+
     fn append(&self, message: Json) -> RaftReply<'_> {
-        Box::pin(async move { Ok(Json::of(&("append", message.read::<String>()?))?) })
+        Box::pin(async move {
+            let content = ChunkId::of(message.read::<String>()?.as_bytes());
+            Ok(Json::of(&("append", content))?)
+        })
     }
 
     fn vote(&self, message: Json) -> RaftReply<'_> {
@@ -150,6 +171,14 @@ impl Metadata for Silent {
 }
 
 impl Raft for Silent {
+    fn instance_id(&self) -> InstanceId {
+        INSTANCE
+    }
+
+    fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {
+        Box::pin(pending())
+    }
+
     fn append(&self, _: Json) -> RaftReply<'_> {
         Box::pin(pending())
     }
@@ -362,27 +391,108 @@ fn raft_messages_arrive_as_they_were_sent() {
         let limit = Duration::from_secs(1);
         let message = |text: &str| Json::of(&text).unwrap();
         let echo = |name: &str, text: &str| Json::of(&(name, text)).unwrap();
-        assert_eq!(raft.append(message("a"), limit).await?, echo("append", "a"));
-        assert_eq!(raft.vote(message("b"), limit).await?, echo("vote", "b"));
-        let pre_vote = raft.pre_vote(message("c"), limit).await?;
+        assert_eq!(raft.identify(limit).await?, identity());
+        assert_eq!(
+            raft.vote(INSTANCE, message("b"), limit).await?,
+            echo("vote", "b")
+        );
+        let pre_vote = raft.pre_vote(INSTANCE, message("c"), limit).await?;
         assert_eq!(pre_vote, echo("pre-vote", "c"));
+
+        // tonic allows only 4 MiB by default.
+        for size in [1, 5_000_000] {
+            let text = "a".repeat(size);
+            let answer = raft.append(INSTANCE, message(&text), limit * 10).await?;
+            assert_eq!(
+                answer.read::<(String, ChunkId)>()?,
+                ("append".into(), ChunkId::of(text.as_bytes()))
+            );
+        }
 
         for size in [0, 5_000_000] {
             let (hash, data) = data(size, 0);
-            let installed = raft.install_snapshot(message("d"), data, limit * 10);
+            let installed = raft.install_snapshot(INSTANCE, message("d"), data, limit * 10);
             assert_eq!(
                 installed.await?.read::<(String, ChunkId)>()?,
                 ("d".into(), hash)
             );
         }
 
-        let stopped = raft.transfer_leader(message("e"), limit).await;
+        let stopped = raft.transfer_leader(INSTANCE, message("e"), limit).await;
         assert!(matches!(stopped, Err(RpcError::Failed(_))), "{stopped:?}");
-        let unreadable = raft.append(Json::of(&1)?, limit).await;
+        let unreadable = raft.append(INSTANCE, Json::of(&1)?, limit).await;
         assert!(
             matches!(unreadable, Err(RpcError::Failed(_))),
             "{unreadable:?}"
         );
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// Fails the test if any message gets this far.
+struct Unreached;
+
+impl Raft for Unreached {
+    fn instance_id(&self) -> InstanceId {
+        INSTANCE
+    }
+
+    fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {
+        panic!("only messages are sent")
+    }
+
+    fn append(&self, _: Json) -> RaftReply<'_> {
+        panic!("append for another instance")
+    }
+
+    fn vote(&self, _: Json) -> RaftReply<'_> {
+        panic!("vote for another instance")
+    }
+
+    fn pre_vote(&self, _: Json) -> RaftReply<'_> {
+        panic!("pre-vote for another instance")
+    }
+
+    fn transfer_leader(&self, _: Json) -> RaftReply<'_> {
+        panic!("transfer for another instance")
+    }
+
+    fn install_snapshot(&self, _: Json, _: Bytes) -> RaftReply<'_> {
+        panic!("snapshot for another instance")
+    }
+}
+
+#[test]
+fn a_raft_message_for_another_instance_is_refused() {
+    let mut sim = reel_sim::builder(1).build();
+    sim.host("node", || async {
+        let services = Services {
+            chunks: Arc::new(Silent),
+            metadata: Arc::new(Silent),
+            raft: Arc::new(Unreached),
+        };
+        let connections = accept(&Env::simulated(1, SimDisk::new())).await;
+        Ok(reel_rpc::serve(connections, services, pending()).await?)
+    });
+    sim.client("caller", async {
+        let raft = RemoteRaft::new(caller(), NODE)?;
+        let old = InstanceId::from_bytes([8; 16]);
+        let message = Json::of(&"a")?;
+        let (_, snapshot) = data(1_000_000, 1);
+        for result in [
+            raft.append(old, message.clone(), CALL_TIME).await,
+            raft.vote(old, message.clone(), CALL_TIME).await,
+            raft.pre_vote(old, message.clone(), CALL_TIME).await,
+            raft.transfer_leader(old, message.clone(), CALL_TIME).await,
+            raft.install_snapshot(old, message, snapshot, CALL_TIME)
+                .await,
+        ] {
+            let Err(RpcError::Failed(refusal)) = result else {
+                panic!("{result:?}");
+            };
+            assert!(refusal.message().contains(&old.to_string()), "{refusal:?}");
+        }
         Ok(())
     });
     sim.run().unwrap();
@@ -533,13 +643,15 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
         let start = env.clock.instant();
         let limit = Duration::from_millis(300);
         let message = Json::of(&())?;
-        let (append, vote, pre_vote, transfer, install) = tokio::join!(
-            raft.append(message.clone(), limit),
-            raft.vote(message.clone(), limit),
-            raft.pre_vote(message.clone(), limit),
-            raft.transfer_leader(message.clone(), limit),
-            raft.install_snapshot(message, chunk, limit),
+        let (identified, append, vote, pre_vote, transfer, install) = tokio::join!(
+            raft.identify(limit),
+            raft.append(INSTANCE, message.clone(), limit),
+            raft.vote(INSTANCE, message.clone(), limit),
+            raft.pre_vote(INSTANCE, message.clone(), limit),
+            raft.transfer_leader(INSTANCE, message.clone(), limit),
+            raft.install_snapshot(INSTANCE, message, chunk, limit),
         );
+        assert!(matches!(identified, Err(RpcError::TooSlow(_))));
         for result in [append, vote, pre_vote, transfer, install] {
             assert!(matches!(result, Err(RpcError::TooSlow(_))), "{result:?}");
         }
@@ -558,12 +670,12 @@ fn a_node_that_went_silent_is_noticed_in_5_seconds() {
         let raft = RemoteRaft::new(env.clone(), NODE)?;
         let chunks = RemoteChunks::new(env.clone(), NODE)?;
         let message = Json::of(&"a")?;
-        raft.append(message.clone(), CALL_TIME).await?;
+        raft.append(INSTANCE, message.clone(), CALL_TIME).await?;
         chunks.confirm(Vec::new()).await?;
 
         turmoil::partition("caller", "node");
         let start = env.clock.instant();
-        let lost = raft.append(message.clone(), CALL_TIME).await;
+        let lost = raft.append(INSTANCE, message.clone(), CALL_TIME).await;
         assert!(matches!(lost, Err(RpcError::Connection(_))), "{lost:?}");
         let waited = env.clock.instant() - start;
         assert!(waited <= TIME_TO_NOTICE, "{waited:?}");
@@ -574,7 +686,7 @@ fn a_node_that_went_silent_is_noticed_in_5_seconds() {
         assert!(env.clock.instant() - start <= CALL_TIME);
 
         turmoil::repair("caller", "node");
-        raft.append(message, CALL_TIME).await?;
+        raft.append(INSTANCE, message, CALL_TIME).await?;
         chunks.confirm(Vec::new()).await?;
         Ok(())
     });
@@ -683,7 +795,7 @@ fn a_call_is_tried_twice_and_a_raft_message_once() {
         assert_eq!(accepted.swap(0, Ordering::Relaxed), 2);
 
         let raft = RemoteRaft::new(caller(), NODE)?;
-        let cut = raft.append(Json::of(&())?, CALL_TIME).await;
+        let cut = raft.append(INSTANCE, Json::of(&())?, CALL_TIME).await;
         assert!(matches!(cut, Err(RpcError::Connection(_))), "{cut:?}");
         assert_eq!(accepted.load(Ordering::Relaxed), 1);
         Ok(())

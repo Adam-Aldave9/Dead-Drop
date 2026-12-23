@@ -1362,6 +1362,7 @@ dependencies = [
  "proptest",
  "redb",
  "reel-env",
+ "reel-rpc",
  "reel-types",
  "serde",
  "serde_json",

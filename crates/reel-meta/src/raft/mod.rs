@@ -1,10 +1,17 @@
-//! What Raft must not forget, in `raft.redb`, and in memory the state that it leads to.
+//! The Raft group that keeps the metadata. What it must not forget is in `raft.redb`, and the
+//! state that it leads to is in memory.
 
+mod group;
 mod log_store;
+mod metadata;
+mod network;
+mod server;
 mod state_machine;
 mod store;
 #[cfg(test)]
 mod suite;
+#[cfg(test)]
+mod tests;
 
 use std::{io, path::PathBuf, sync::Arc};
 
@@ -15,6 +22,7 @@ use reel_types::{Entry, InstanceId, NodeId, Outcome};
 use serde::{Deserialize, Serialize};
 
 pub use log_store::LogStore;
+pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
 pub use state_machine::StateMachine;
 pub use store::RaftStorageError;
 use store::Store;

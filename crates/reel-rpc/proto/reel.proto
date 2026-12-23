@@ -4,12 +4,14 @@ syntax = "proto3";
 package reel;
 
 service Raft {
-  rpc Append(RaftMessage) returns (RaftMessage);
-  rpc Vote(RaftMessage) returns (RaftMessage);
-  rpc PreVote(RaftMessage) returns (RaftMessage);
-  rpc TransferLeader(RaftMessage) returns (RaftMessage);
+  // The only call that names no instance, because it asks for one.
+  rpc Identify(IdentifyRequest) returns (Identity);
+  rpc Append(RaftMessage) returns (RaftAnswer);
+  rpc Vote(RaftMessage) returns (RaftAnswer);
+  rpc PreVote(RaftMessage) returns (RaftAnswer);
+  rpc TransferLeader(RaftMessage) returns (RaftAnswer);
   // The first message is the header, and the others carry the snapshot.
-  rpc InstallSnapshot(stream SnapshotPart) returns (RaftMessage);
+  rpc InstallSnapshot(stream SnapshotPart) returns (RaftAnswer);
 }
 
 service Metadata {
@@ -28,7 +30,21 @@ service Chunks {
   rpc Confirm(ConfirmRequest) returns (ConfirmReply);
 }
 
+message IdentifyRequest {}
+
+message Identity {
+  uint64 node_id = 1;
+  bytes instance_id = 2;
+  bool in_group = 3;
+}
+
 message RaftMessage {
+  // The instance that it is for. Any other refuses it.
+  bytes target = 1;
+  bytes json = 2;
+}
+
+message RaftAnswer {
   bytes json = 1;
 }
 
@@ -40,8 +56,9 @@ message SnapshotPart {
 }
 
 message SnapshotHeader {
-  bytes json = 1;
-  uint64 size = 2;
+  bytes target = 1;
+  bytes json = 2;
+  uint64 size = 3;
 }
 
 message ProposeRequest {

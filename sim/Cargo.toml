@@ -12,10 +12,13 @@ workspace = true
 turmoil.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 reel-env = { workspace = true, features = ["sim"] }
+reel-storage.workspace = true
+reel-types.workspace = true
 reeld.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

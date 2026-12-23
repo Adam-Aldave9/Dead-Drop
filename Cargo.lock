@@ -796,10 +796,13 @@ version = "0.1.0"
 name = "reel-sim"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
  "reel-env",
+ "reel-storage",
+ "reel-types",
  "reeld",
  "tempfile",
  "tokio",
@@ -809,6 +812,17 @@ dependencies = [
 [[package]]
 name = "reel-storage"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "reel-env",
+ "reel-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "reel-types"

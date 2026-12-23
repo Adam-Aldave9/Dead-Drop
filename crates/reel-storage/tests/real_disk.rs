@@ -1,0 +1,248 @@
+//! The chunk store on a real disk and real threads. Crashes are tested in `sim/`.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "Clippy exempts test functions, but not their helpers"
+)]
+
+use std::path::{Path, PathBuf};
+
+use bytes::Bytes;
+use reel_env::Env;
+use reel_storage::{ChunkStore, DataDir, OpenError};
+use reel_types::{ChunkId, Chunks, MAX_CHUNK_SIZE, StoreError};
+use tempfile::TempDir;
+use tokio::task::JoinSet;
+
+const NO_LIMIT: u64 = u64::MAX;
+
+async fn open(folder: &TempDir, capacity: u64) -> ChunkStore {
+    let data_dir = DataDir::open(Env::real(), folder.path().to_owned());
+    ChunkStore::open(data_dir.await.unwrap(), capacity)
+        .await
+        .unwrap()
+}
+
+fn chunk(fill: u8, size: usize) -> (ChunkId, Bytes) {
+    let data = Bytes::from(vec![fill; size]);
+    (ChunkId::of(&data), data)
+}
+
+fn path(folder: &TempDir, id: ChunkId) -> PathBuf {
+    let name = id.to_string();
+    folder.path().join("chunks").join(&name[..2]).join(name)
+}
+
+fn write(path: &Path, data: &[u8]) {
+    let file = Env::real().disk.open_or_create(path).unwrap();
+    file.set_len(0).unwrap();
+    file.write_at(0, data).unwrap();
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let entries = Env::real().disk.read_dir(folder).unwrap();
+    entries
+        .iter()
+        .map(|entry| entry.path.file_name().unwrap().display().to_string())
+        .collect()
+}
+
+async fn is_missing(store: &ChunkStore, id: ChunkId) -> bool {
+    matches!(store.get(id).await, Err(StoreError::NotFound(missing)) if missing == id)
+        && store.confirm(vec![id]).await.unwrap() == [None]
+}
+
+#[tokio::test]
+async fn chunks_are_kept_until_they_are_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let (first, first_data) = chunk(1, MAX_CHUNK_SIZE as usize);
+    let (second, second_data) = chunk(2, 10);
+    assert!(is_missing(&store, first).await);
+
+    store.put(first, first_data.clone()).await.unwrap();
+    store.put(second, second_data.clone()).await.unwrap();
+    store.put(second, second_data.clone()).await.unwrap();
+    drop(store);
+
+    let store = open(&folder, NO_LIMIT).await;
+    assert_eq!(store.get(first).await.unwrap(), first_data);
+    assert_eq!(store.get(second).await.unwrap(), second_data);
+    let (unknown, _) = chunk(3, 10);
+    assert_eq!(
+        store.confirm(vec![second, unknown, first]).await.unwrap(),
+        [Some(10), None, Some(MAX_CHUNK_SIZE)]
+    );
+
+    store.delete(first).await.unwrap();
+    store.delete(first).await.unwrap();
+    assert!(is_missing(&store, first).await);
+    drop(store);
+    assert!(is_missing(&open(&folder, NO_LIMIT).await, first).await);
+}
+
+#[tokio::test]
+async fn a_chunk_must_match_its_hash_and_fit() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let (id, _) = chunk(1, 10);
+    let (_, other_data) = chunk(2, 10);
+    assert!(matches!(
+        store.put(id, other_data).await,
+        Err(StoreError::WrongHash(wrong)) if wrong == id
+    ));
+
+    let (large, large_data) = chunk(1, MAX_CHUNK_SIZE as usize + 1);
+    assert!(matches!(
+        store.put(large, large_data).await,
+        Err(StoreError::Failed(_))
+    ));
+    assert!(is_missing(&store, id).await && is_missing(&store, large).await);
+}
+
+#[tokio::test]
+async fn a_damaged_chunk_counts_as_missing_until_it_is_sent_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, 100).await;
+    let (id, data) = chunk(1, 100);
+    let mut flipped = data.to_vec();
+    flipped[50] ^= 1;
+    let longer = [&data[..], &[1]].concat();
+
+    for damaged in [&flipped[..], &data[..99], &longer, &[]] {
+        store.put(id, data.clone()).await.unwrap();
+        write(&path(&folder, id), damaged);
+        assert!(is_missing(&store, id).await);
+
+        store.put(id, data.clone()).await.unwrap();
+        write(&path(&folder, id), damaged);
+        store.put(id, data.clone()).await.unwrap();
+        assert_eq!(store.get(id).await.unwrap(), data);
+    }
+
+    Env::real().disk.remove_file(&path(&folder, id)).unwrap();
+    assert!(is_missing(&store, id).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunk_stays_stored_if_it_is_read_while_it_is_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let (id, data) = chunk(1, 200_000);
+    store.put(id, data.clone()).await.unwrap();
+
+    for _ in 0..50 {
+        write(&path(&folder, id), &data[1..]);
+        let mut readers = JoinSet::new();
+        for _ in 0..4 {
+            let store = store.clone();
+            readers.spawn(async move { store.get(id).await });
+        }
+        store.put(id, data.clone()).await.unwrap();
+        for read in readers.join_all().await {
+            assert!(read.is_err() || read.unwrap() == data);
+        }
+        assert_eq!(store.get(id).await.unwrap(), data);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_at_the_same_time_stay_under_the_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, 3_500).await;
+    let mut writers = JoinSet::new();
+    for fill in 0..20 {
+        let store = store.clone();
+        let (id, data) = chunk(fill, 1_000);
+        writers.spawn(async move { (id, store.put(id, data).await) });
+    }
+
+    let (stored, refused): (Vec<_>, Vec<_>) = writers
+        .join_all()
+        .await
+        .into_iter()
+        .partition(|(_, result)| result.is_ok());
+    assert_eq!(stored.len(), 3);
+    for (id, result) in refused {
+        assert!(matches!(result, Err(StoreError::Full)));
+        assert!(is_missing(&store, id).await);
+        assert_eq!(names(path(&folder, id).parent().unwrap()).len(), 0);
+    }
+    assert_eq!(names(&folder.path().join("tmp")).len(), 0);
+}
+
+#[tokio::test]
+async fn the_limit_counts_what_is_stored_now() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, 100).await;
+    let (first, first_data) = chunk(1, 60);
+    let (second, second_data) = chunk(2, 41);
+    store.put(first, first_data.clone()).await.unwrap();
+    let refused = store.put(second, second_data.clone()).await;
+    assert!(matches!(refused, Err(StoreError::Full)));
+    store.put(first, first_data.clone()).await.unwrap();
+
+    store.delete(first).await.unwrap();
+    store.put(second, second_data.clone()).await.unwrap();
+    drop(store);
+
+    let store = open(&folder, 10).await;
+    assert_eq!(store.get(second).await.unwrap(), second_data);
+    let (small, small_data) = chunk(3, 1);
+    assert!(matches!(
+        store.put(small, small_data).await,
+        Err(StoreError::Full)
+    ));
+}
+
+#[tokio::test]
+async fn a_start_ignores_files_that_are_not_chunks() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let (id, data) = chunk(1, 10);
+    store.put(id, data.clone()).await.unwrap();
+    drop(store);
+
+    let chunk_folder = path(&folder, id).parent().unwrap().to_owned();
+    write(&chunk_folder.join("notes"), b"text");
+    let (elsewhere, elsewhere_data) = chunk(2, 10);
+    write(&chunk_folder.join(elsewhere.to_string()), &elsewhere_data);
+    write(&folder.path().join("tmp/unfinished"), b"half");
+
+    let store = open(&folder, 20).await;
+    assert_eq!(store.get(id).await.unwrap(), data);
+    assert!(is_missing(&store, elsewhere).await);
+    assert_eq!(names(&folder.path().join("tmp")).len(), 0);
+    store.put(elsewhere, elsewhere_data).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_one_node_can_use_a_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let second = DataDir::open(Env::real(), folder.path().to_owned()).await;
+    assert!(matches!(second, Err(OpenError::InUse)));
+    drop(store);
+    open(&folder, NO_LIMIT).await;
+}
+
+#[tokio::test]
+async fn an_unknown_layout_is_refused_and_left_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let format = folder.path().join("format.json");
+    write(&format, br#"{"version":2,"node":7}"#);
+    let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;
+    assert!(matches!(refused, Err(OpenError::UnknownLayout(2))));
+
+    write(&format, b"");
+    let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;
+    assert!(matches!(refused, Err(OpenError::InvalidFormat(_))));
+    assert_eq!(names(folder.path()), ["format.json", "lock"]);
+}
+
+#[tokio::test]
+async fn a_missing_folder_is_an_error() {
+    let folder = tempfile::tempdir().unwrap();
+    let missing = DataDir::open(Env::real(), folder.path().join("missing")).await;
+    assert!(matches!(missing, Err(OpenError::Disk(_))));
+}

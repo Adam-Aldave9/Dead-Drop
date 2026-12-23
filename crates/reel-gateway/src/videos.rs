@@ -1,0 +1,91 @@
+use std::{cmp::Reverse, sync::Arc};
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State, rejection::PathRejection},
+    http::{
+        HeaderMap, Method, StatusCode,
+        header::{ACCEPT_RANGES, CONTENT_RANGE, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    },
+    response::{IntoResponse, Response},
+};
+use reel_types::{
+    Video, VideoId,
+    api::{VideoInfo, VideoList},
+};
+
+use crate::{Gateway, error::ApiError, playback::Playback, range};
+
+const VIDEO_TYPES: [&str; 9] = [
+    "video/mp2t",
+    "video/mp4",
+    "video/mpeg",
+    "video/ogg",
+    "video/quicktime",
+    "video/webm",
+    "video/x-m4v",
+    "video/x-matroska",
+    "video/x-msvideo",
+];
+
+pub(crate) async fn list(State(gateway): State<Gateway>) -> Result<Json<VideoList>, ApiError> {
+    let mut videos = gateway.metadata.videos().await?;
+    videos.sort_by_key(|video| Reverse((video.created_at, video.id)));
+    let videos = videos.iter().map(|video| VideoInfo::from(&**video));
+    Ok(Json(VideoList {
+        videos: videos.collect(),
+    }))
+}
+
+pub(crate) async fn show(
+    State(gateway): State<Gateway>,
+    path: Result<Path<VideoId>, PathRejection>,
+) -> Result<Json<VideoInfo>, ApiError> {
+    let Path(id) = path?;
+    Ok(Json(VideoInfo::from(&*gateway.video(id).await?)))
+}
+
+pub(crate) async fn original(
+    State(gateway): State<Gateway>,
+    path: Result<Path<VideoId>, PathRejection>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Path(id) = path?;
+    let video = gateway.video(id).await?;
+    let size = video.original.size();
+    let (status, bytes, content_range) = match range::requested(&method, &headers, size)? {
+        None => (StatusCode::OK, 0..size, None),
+        Some(bytes) => {
+            let value = format!("bytes {}-{}/{size}", bytes.start, bytes.end - 1);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                bytes,
+                Some([(CONTENT_RANGE, value)]),
+            )
+        }
+    };
+    let headers = [
+        (ACCEPT_RANGES, "bytes"),
+        (CONTENT_TYPE, safe_type(&video.media_type)),
+        (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    let body = Body::new(Playback::new(gateway.chunks, video, bytes));
+    Ok((status, headers, content_range, body).into_response())
+}
+
+impl Gateway {
+    pub(crate) async fn video(&self, id: VideoId) -> Result<Arc<Video>, ApiError> {
+        self.metadata.video(id).await?.ok_or(ApiError::NoSuchVideo)
+    }
+}
+
+/// The client chose the type, and a browser would run a script in a file sent as HTML.
+fn safe_type(claimed: &str) -> &'static str {
+    let (claimed, _parameters) = claimed.split_once(';').unwrap_or((claimed, ""));
+    VIDEO_TYPES
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(claimed.trim()))
+        .unwrap_or("application/octet-stream")
+}

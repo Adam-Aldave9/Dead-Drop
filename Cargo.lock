@@ -795,6 +795,13 @@ name = "reel-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "http-body-util",
+ "hyper",
+ "reel-env",
+ "reel-types",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -820,11 +827,14 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "proptest",
  "reel-env",
  "reel-meta",
  "reel-storage",
  "reel-types",
  "reeld",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "turmoil",
@@ -869,6 +879,11 @@ dependencies = [
  "hyper-util",
  "reel-env",
  "reel-gateway",
+ "reel-meta",
+ "reel-storage",
+ "reel-types",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -15,6 +15,6 @@ RUN useradd --system reel \
     && install -d -o reel -g reel /var/lib/reel
 COPY --from=build /usr/local/bin/reeld /usr/local/bin/reeld
 USER reel
-ENV REEL_LISTEN=0.0.0.0:8080
+ENV REEL_LISTEN=0.0.0.0:8080 REEL_DATA_DIR=/var/lib/reel
 EXPOSE 8080
 ENTRYPOINT ["reeld"]

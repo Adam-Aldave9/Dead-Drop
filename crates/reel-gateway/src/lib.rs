@@ -1,5 +1,57 @@
-use axum::Router;
+//! The HTTP API. It reaches chunks and metadata only through their traits, so it never
+//! needs to know how many nodes are behind them.
 
-pub fn router() -> Router {
+mod error;
+mod playback;
+mod range;
+mod uploads;
+mod videos;
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    routing::{get, post, put},
+};
+use reel_env::Env;
+use reel_types::{Chunks, Metadata};
+use tokio::sync::Semaphore;
+
+use error::ApiError;
+
+/// More uploads than this wait for their turn.
+const PARTS_IN_MEMORY: usize = 32;
+
+#[derive(Clone)]
+struct Gateway {
+    env: Env,
+    chunks: Arc<dyn Chunks>,
+    metadata: Arc<dyn Metadata>,
+    part_size: u32,
+    part_slots: Arc<Semaphore>,
+}
+
+/// Every part of an upload but the last must have exactly `part_size` bytes.
+pub fn router(
+    env: Env,
+    chunks: Arc<dyn Chunks>,
+    metadata: Arc<dyn Metadata>,
+    part_size: u32,
+) -> Router {
     Router::new()
+        .route("/v1/uploads", post(uploads::open))
+        .route("/v1/uploads/{id}/parts/{n}", put(uploads::store_part))
+        .route("/v1/uploads/{id}/commit", post(uploads::commit))
+        .route("/v1/videos", get(videos::list))
+        .route("/v1/videos/{id}", get(videos::show))
+        .route("/v1/videos/{id}/original", get(videos::original))
+        .fallback(async || ApiError::NoSuchAddress)
+        .method_not_allowed_fallback(async || ApiError::WrongMethod)
+        .with_state(Gateway {
+            env,
+            chunks,
+            metadata,
+            part_size,
+            part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),
+        })
 }

@@ -2,6 +2,10 @@
 services:
   reeld:
     build: .
+    environment:
+      REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB
+    # Longer than the 10 seconds that a node gives its open streams.
+    stop_grace_period: 15s
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

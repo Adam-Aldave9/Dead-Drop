@@ -9,3 +9,10 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+reel-env.workspace = true
+reel-types.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

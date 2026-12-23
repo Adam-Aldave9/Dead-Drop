@@ -1,0 +1,163 @@
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    client::conn::http1,
+};
+use hyper_util::rt::TokioIo;
+use reel_env::{Env, sim::SimDisk};
+use reel_types::{
+    ChunkId, UploadId, VideoId,
+    api::{CommitUpload, Failure, OpenedUpload, StoredPart, VideoInfo},
+};
+use serde::de::DeserializeOwned;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+pub struct Client {
+    pub env: Env,
+}
+
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+impl Answer {
+    pub fn json<T: DeserializeOwned>(&self) -> T {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(|value| value.to_str().unwrap())
+    }
+
+    #[track_caller]
+    pub fn assert_refused(&self, status: u16) {
+        assert_eq!(self.status, status, "{:?}", self.body);
+        assert!(!self.json::<Failure>().error.is_empty());
+    }
+}
+
+pub fn request(method: Method, path: &str, body: impl Into<Bytes>) -> Request<Full<Bytes>> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "node")
+        .body(Full::new(body.into()))
+        .unwrap()
+}
+
+pub fn with(
+    mut request: Request<Full<Bytes>>,
+    name: &'static str,
+    value: &str,
+) -> Request<Full<Bytes>> {
+    request.headers_mut().insert(name, value.parse().unwrap());
+    request
+}
+
+pub fn part(upload: UploadId, number: usize, data: impl Into<Bytes>) -> Request<Full<Bytes>> {
+    let path = format!("/v1/uploads/{upload}/parts/{number}");
+    request(Method::PUT, &path, data)
+}
+
+pub fn commit(upload: UploadId, commit: &CommitUpload) -> Request<Full<Bytes>> {
+    let path = format!("/v1/uploads/{upload}/commit");
+    let json = serde_json::to_vec(commit).unwrap();
+    with(
+        request(Method::POST, &path, json),
+        "content-type",
+        "application/json",
+    )
+}
+
+pub fn mp4(title: &str, parts: Vec<ChunkId>) -> CommitUpload {
+    CommitUpload {
+        title: title.into(),
+        media_type: "video/mp4".into(),
+        parts,
+    }
+}
+
+pub fn original(id: VideoId) -> String {
+    format!("/v1/videos/{id}/original")
+}
+
+impl Client {
+    pub fn new() -> Self {
+        Self {
+            env: Env::simulated(2, SimDisk::new()),
+        }
+    }
+
+    pub async fn can_connect(&self) -> bool {
+        let connecting = self.env.network.connect("node", 8080);
+        let connected = self.env.timeout(Duration::from_secs(1), connecting).await;
+        matches!(connected, Ok(Ok(_)))
+    }
+
+    pub async fn wait(&self, seconds: u64) {
+        self.env.clock.sleep(Duration::from_secs(seconds)).await;
+    }
+
+    /// Uses a new connection, and leaves the body for the caller to read.
+    pub async fn start(&self, request: Request<Full<Bytes>>) -> Response<Incoming> {
+        let stream = self.env.network.connect("node", 8080).await.unwrap();
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        tokio::spawn(connection);
+        sender.send_request(request).await.unwrap()
+    }
+
+    pub async fn send(&self, request: Request<Full<Bytes>>) -> Answer {
+        let (head, body) = self.start(request).await.into_parts();
+        Answer {
+            status: head.status,
+            headers: head.headers,
+            body: body.collect().await.unwrap().to_bytes(),
+        }
+    }
+
+    pub async fn get(&self, path: &str) -> Answer {
+        self.send(request(Method::GET, path, "")).await
+    }
+
+    pub async fn open(&self) -> OpenedUpload {
+        let answer = self.send(request(Method::POST, "/v1/uploads", "")).await;
+        assert_eq!(answer.status, StatusCode::CREATED);
+        answer.json()
+    }
+
+    pub async fn store(&self, upload: UploadId, number: usize, data: &[u8]) -> ChunkId {
+        let answer = self.send(part(upload, number, data.to_vec())).await;
+        assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+        let hash = answer.json::<StoredPart>().hash;
+        assert_eq!(hash, ChunkId::of(data));
+        hash
+    }
+
+    pub async fn upload(&self, title: &str, data: &[u8]) -> VideoInfo {
+        let upload = self.open().await;
+        let mut parts = Vec::new();
+        for (number, data) in data.chunks(upload.part_size as usize).enumerate() {
+            parts.push(self.store(upload.id, number, data).await);
+        }
+        let answer = self.send(commit(upload.id, &mp4(title, parts))).await;
+        assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+        answer.json()
+    }
+
+    /// Sends a part exactly as written, and returns everything that comes back.
+    pub async fn store_raw(&self, upload: UploadId, length: &str, body: &str) -> String {
+        let mut stream = self.env.network.connect("node", 8080).await.unwrap();
+        let request = format!(
+            "PUT /v1/uploads/{upload}/parts/0 HTTP/1.1\r\nhost: node\r\nconnection: close\r\n{length}\r\n\r\n{body}"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    }
+}

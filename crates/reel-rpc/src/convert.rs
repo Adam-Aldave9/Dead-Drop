@@ -1,0 +1,170 @@
+use bytes::Bytes;
+use reel_types::{
+    Change, ChunkId, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+};
+
+use crate::{
+    Malformed,
+    proto::{self, propose_reply, propose_request},
+};
+
+pub(crate) fn bytes(id: &[u8]) -> Bytes {
+    Bytes::copy_from_slice(id)
+}
+
+fn array<const N: usize>(id: &Bytes) -> Result<[u8; N], Malformed> {
+    id.as_ref().try_into().map_err(|_| Malformed::Id {
+        expected: N,
+        actual: id.len(),
+    })
+}
+
+pub(crate) fn chunk_id(id: &Bytes) -> Result<ChunkId, Malformed> {
+    array(id).map(ChunkId::from_bytes)
+}
+
+pub(crate) fn request_id(id: &Bytes) -> Result<RequestId, Malformed> {
+    array(id).map(RequestId::from_bytes)
+}
+
+pub(crate) fn upload_id(id: &Bytes) -> Result<UploadId, Malformed> {
+    array(id).map(UploadId::from_bytes)
+}
+
+pub(crate) fn video_id(id: &Bytes) -> Result<VideoId, Malformed> {
+    array(id).map(VideoId::from_bytes)
+}
+
+impl From<&Object> for proto::Object {
+    fn from(object: &Object) -> Self {
+        Self {
+            size: object.size(),
+            chunk_size: object.chunk_size(),
+            chunks: object
+                .chunks()
+                .iter()
+                .map(|id| bytes(id.as_bytes()))
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<proto::Object> for Object {
+    type Error = Malformed;
+
+    fn try_from(object: proto::Object) -> Result<Self, Malformed> {
+        let chunks = object
+            .chunks
+            .iter()
+            .map(chunk_id)
+            .collect::<Result<_, _>>()?;
+        Ok(Self::new(object.size, object.chunk_size, chunks)?)
+    }
+}
+
+impl From<&Video> for proto::Video {
+    fn from(video: &Video) -> Self {
+        Self {
+            id: bytes(video.id.as_bytes()),
+            title: video.title.clone(),
+            media_type: video.media_type.clone(),
+            created_at: video.created_at.as_millis(),
+            original: Some((&video.original).into()),
+        }
+    }
+}
+
+impl TryFrom<proto::Video> for Video {
+    type Error = Malformed;
+
+    fn try_from(video: proto::Video) -> Result<Self, Malformed> {
+        let original = video.original.ok_or(Malformed::Missing("original"))?;
+        Ok(Self {
+            id: video_id(&video.id)?,
+            title: video.title,
+            media_type: video.media_type,
+            created_at: Timestamp::from_millis(video.created_at),
+            original: original.try_into()?,
+        })
+    }
+}
+
+impl From<Upload> for proto::Upload {
+    fn from(upload: Upload) -> Self {
+        Self {
+            id: bytes(upload.id.as_bytes()),
+            deadline: upload.deadline.as_millis(),
+        }
+    }
+}
+
+impl TryFrom<proto::Upload> for Upload {
+    type Error = Malformed;
+
+    fn try_from(upload: proto::Upload) -> Result<Self, Malformed> {
+        Ok(Self {
+            id: upload_id(&upload.id)?,
+            deadline: Timestamp::from_millis(upload.deadline),
+        })
+    }
+}
+
+impl From<Change> for propose_request::Change {
+    fn from(change: Change) -> Self {
+        match change {
+            Change::OpenUpload => Self::OpenUpload(proto::OpenUpload {}),
+            Change::CommitVideo {
+                upload_id,
+                title,
+                media_type,
+                object,
+            } => Self::CommitVideo(proto::CommitVideo {
+                upload_id: bytes(upload_id.as_bytes()),
+                title,
+                media_type,
+                object: Some((&object).into()),
+            }),
+        }
+    }
+}
+
+impl TryFrom<propose_request::Change> for Change {
+    type Error = Malformed;
+
+    fn try_from(change: propose_request::Change) -> Result<Self, Malformed> {
+        Ok(match change {
+            propose_request::Change::OpenUpload(proto::OpenUpload {}) => Self::OpenUpload,
+            propose_request::Change::CommitVideo(commit) => {
+                let object = commit.object.ok_or(Malformed::Missing("object"))?;
+                Self::CommitVideo {
+                    upload_id: upload_id(&commit.upload_id)?,
+                    title: commit.title,
+                    media_type: commit.media_type,
+                    object: object.try_into()?,
+                }
+            }
+        })
+    }
+}
+
+impl From<Outcome> for propose_reply::Outcome {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::UploadOpened(upload) => Self::UploadOpened(upload.into()),
+            Outcome::VideoCommitted(id) => Self::VideoCommitted(bytes(id.as_bytes())),
+            Outcome::NoSuchUpload => Self::NoSuchUpload(proto::NoSuchUpload {}),
+        }
+    }
+}
+
+impl TryFrom<propose_reply::Outcome> for Outcome {
+    type Error = Malformed;
+
+    fn try_from(outcome: propose_reply::Outcome) -> Result<Self, Malformed> {
+        Ok(match outcome {
+            propose_reply::Outcome::UploadOpened(upload) => Self::UploadOpened(upload.try_into()?),
+            propose_reply::Outcome::VideoCommitted(id) => Self::VideoCommitted(video_id(&id)?),
+            propose_reply::Outcome::NoSuchUpload(proto::NoSuchUpload {}) => Self::NoSuchUpload,
+        })
+    }
+}

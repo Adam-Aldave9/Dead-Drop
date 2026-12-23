@@ -13,6 +13,7 @@ turmoil.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -20,6 +21,7 @@ proptest.workspace = true
 reel-cli.workspace = true
 reel-env = { workspace = true, features = ["sim"] }
 reel-meta.workspace = true
+reel-rpc.workspace = true
 reel-storage.workspace = true
 reel-types.workspace = true
 reeld.workspace = true

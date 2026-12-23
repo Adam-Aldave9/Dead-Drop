@@ -26,6 +26,8 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 pub type Connection = Box<dyn Stream>;
 
+/// Sends small messages at once. By default Linux holds them back for up to 40 ms, which
+/// would slow down every call between nodes.
 pub(crate) struct Tcp;
 
 impl Network for Tcp {
@@ -39,6 +41,7 @@ impl Network for Tcp {
     fn connect<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Connection>> {
         Box::pin(async move {
             let stream = TcpStream::connect((host, port)).await?;
+            stream.set_nodelay(true)?;
             Ok(Box::new(stream) as Connection)
         })
     }
@@ -48,6 +51,8 @@ impl Listener for TcpListener {
     fn accept(&self) -> BoxFuture<'_, io::Result<(Connection, SocketAddr)>> {
         Box::pin(async move {
             let (stream, peer) = TcpListener::accept(self).await?;
+            // Fails only if the client has already left, which the first read will show.
+            let _ = stream.set_nodelay(true);
             Ok((Box::new(stream) as Connection, peer))
         })
     }

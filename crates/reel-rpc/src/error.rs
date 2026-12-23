@@ -1,0 +1,69 @@
+use std::error::Error;
+
+use reel_env::{JobLost, TimedOut};
+use reel_types::{InvalidObject, StoreError};
+use tonic::Status;
+
+/// Why a call to another node brought no usable answer.
+#[derive(Debug, thiserror::Error)]
+pub enum RpcError {
+    /// The node may have carried out the call all the same.
+    #[error("the connection to the node failed")]
+    Connection(#[source] Status),
+    #[error("the node did not answer in time")]
+    TooSlow(#[from] TimedOut),
+    #[error("the node could not answer: {}", .0.message())]
+    Failed(Status),
+    #[error("cannot understand the node")]
+    Malformed(#[from] Malformed),
+    #[error(transparent)]
+    JobLost(#[from] JobLost),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Malformed {
+    #[error("an ID must have {expected} bytes, not {actual}")]
+    Id { expected: usize, actual: usize },
+    #[error("the message lacks its {0}")]
+    Missing(&'static str),
+    #[error("{actual} answers came for {expected} questions")]
+    AnswerCount { expected: usize, actual: usize },
+    #[error("at most {limit} bytes can be sent, not {size}")]
+    TooLarge { size: u64, limit: u64 },
+    #[error("the data does not have the {0} bytes that were announced")]
+    WrongSize(usize),
+    #[error(transparent)]
+    Object(#[from] InvalidObject),
+}
+
+/// Why a node cannot answer a Raft message.
+#[derive(Debug, thiserror::Error)]
+pub enum RaftError {
+    #[error("cannot read the message")]
+    Json(#[from] serde_json::Error),
+    #[error("Raft has stopped")]
+    Stopped(#[source] Box<dyn Error + Send + Sync>),
+}
+
+impl From<Status> for RpcError {
+    fn from(status: Status) -> Self {
+        // tonic names a source only if the call failed on the way. An answer has none.
+        if status.source().is_some() {
+            Self::Connection(status)
+        } else {
+            Self::Failed(status)
+        }
+    }
+}
+
+impl From<RpcError> for StoreError {
+    fn from(error: RpcError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<Malformed> for Status {
+    fn from(malformed: Malformed) -> Self {
+        Self::invalid_argument(malformed.to_string())
+    }
+}

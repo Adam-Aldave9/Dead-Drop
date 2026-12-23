@@ -1,0 +1,158 @@
+// Calls between Reel nodes. IDs travel as raw bytes, and times as milliseconds since 1970.
+syntax = "proto3";
+
+package reel;
+
+service Raft {
+  rpc Append(RaftMessage) returns (RaftMessage);
+  rpc Vote(RaftMessage) returns (RaftMessage);
+  rpc PreVote(RaftMessage) returns (RaftMessage);
+  rpc TransferLeader(RaftMessage) returns (RaftMessage);
+  // The first message is the header, and the others carry the snapshot.
+  rpc InstallSnapshot(stream SnapshotPart) returns (RaftMessage);
+}
+
+service Metadata {
+  rpc Propose(ProposeRequest) returns (ProposeReply);
+  rpc GetVideo(GetVideoRequest) returns (GetVideoReply);
+  // One message for each video, because all of them can be too large for one.
+  rpc ListVideos(ListVideosRequest) returns (stream Video);
+  rpc GetUpload(GetUploadRequest) returns (GetUploadReply);
+}
+
+service Chunks {
+  // The first message is the header, and the others carry the chunk.
+  rpc Put(stream PutPart) returns (PutReply);
+  // The first message is the size. If the chunk is stored, the others carry it.
+  rpc Get(GetRequest) returns (stream GetPart);
+  rpc Confirm(ConfirmRequest) returns (ConfirmReply);
+}
+
+message RaftMessage {
+  bytes json = 1;
+}
+
+message SnapshotPart {
+  oneof part {
+    SnapshotHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+message SnapshotHeader {
+  bytes json = 1;
+  uint64 size = 2;
+}
+
+message ProposeRequest {
+  // Stays the same when the request is repeated.
+  bytes request_id = 1;
+  oneof change {
+    OpenUpload open_upload = 2;
+    CommitVideo commit_video = 3;
+  }
+}
+
+message OpenUpload {}
+
+message CommitVideo {
+  bytes upload_id = 1;
+  string title = 2;
+  string media_type = 3;
+  Object object = 4;
+}
+
+message ProposeReply {
+  oneof outcome {
+    Upload upload_opened = 1;
+    bytes video_committed = 2;
+    NoSuchUpload no_such_upload = 3;
+  }
+}
+
+message NoSuchUpload {}
+
+message GetVideoRequest {
+  bytes id = 1;
+}
+
+message GetVideoReply {
+  optional Video video = 1;
+}
+
+message ListVideosRequest {}
+
+message GetUploadRequest {
+  bytes id = 1;
+}
+
+message GetUploadReply {
+  optional Upload upload = 1;
+}
+
+message Upload {
+  bytes id = 1;
+  uint64 deadline = 2;
+}
+
+message Video {
+  bytes id = 1;
+  string title = 2;
+  string media_type = 3;
+  uint64 created_at = 4;
+  Object original = 5;
+}
+
+message Object {
+  uint64 size = 1;
+  uint32 chunk_size = 2;
+  repeated bytes chunks = 3;
+}
+
+message PutPart {
+  oneof part {
+    PutHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+message PutHeader {
+  bytes id = 1;
+  uint32 size = 2;
+}
+
+message PutReply {
+  PutResult result = 1;
+}
+
+enum PutResult {
+  PUT_RESULT_UNSPECIFIED = 0;
+  PUT_RESULT_STORED = 1;
+  PUT_RESULT_WRONG_HASH = 2;
+  PUT_RESULT_FULL = 3;
+}
+
+message GetRequest {
+  bytes id = 1;
+}
+
+message GetPart {
+  oneof part {
+    StoredSize size = 1;
+    bytes data = 2;
+  }
+}
+
+message ConfirmRequest {
+  repeated bytes ids = 1;
+}
+
+message ConfirmReply {
+  // One for each ID, in the same order.
+  repeated StoredSize sizes = 1;
+}
+
+// Empty if the chunk is not stored.
+message StoredSize {
+  optional uint32 size = 1;
+}

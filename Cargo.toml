@@ -26,6 +26,8 @@ futures-util = { version = "0.3", default-features = false }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# Exact, because nodes with different versions could rank a chunk's homes differently.
+libm = "=0.2.16"
 proptest = "1.12"
 prost = "0.14"
 protox = "0.10"

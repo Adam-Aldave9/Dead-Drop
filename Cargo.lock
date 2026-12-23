@@ -1163,6 +1163,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "reel-placement"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libm",
+ "proptest",
+ "reel-types",
+]
+
+[[package]]
 name = "reel-rpc"
 version = "0.1.0"
 dependencies = [

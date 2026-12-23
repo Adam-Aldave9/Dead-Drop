@@ -18,14 +18,17 @@ pub enum Mistake {
     TrustOwnAbsence,
     /// Applies a repeated request again.
     ApplyRepeats,
+    /// Leads without comparing its clock with another node's.
+    TrustOwnClock,
 }
 
 impl Mistake {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ForgetVote,
         Self::AcknowledgeUnsynced,
         Self::TrustOwnAbsence,
         Self::ApplyRepeats,
+        Self::TrustOwnClock,
     ];
 }
 
@@ -45,5 +48,9 @@ impl RaftMetadata {
 
     pub fn state(&self) -> State {
         self.state.read(State::clone)
+    }
+
+    pub fn leads(&self) -> bool {
+        self.raft.is_leader()
     }
 }

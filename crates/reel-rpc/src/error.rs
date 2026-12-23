@@ -14,6 +14,9 @@ pub enum RpcError {
     TooSlow(#[from] TimedOut),
     #[error("the node could not answer: {}", .0.message())]
     Failed(Status),
+    /// This node knows the newer map by now, so the caller can choose the homes again.
+    #[error("the request was based on an old cluster map")]
+    OldMap,
     #[error("cannot understand the node")]
     Malformed(#[from] Malformed),
     #[error(transparent)]
@@ -59,7 +62,9 @@ impl From<Status> for RpcError {
 impl From<RpcError> for StoreError {
     fn from(error: RpcError) -> Self {
         match &error {
-            RpcError::Connection(_) | RpcError::TooSlow(_) => Self::Unavailable(error.into()),
+            RpcError::Connection(_) | RpcError::TooSlow(_) | RpcError::OldMap => {
+                Self::Unavailable(error.into())
+            }
             RpcError::Failed(status) if status.code() == Code::Unavailable => {
                 Self::Unavailable(error.into())
             }

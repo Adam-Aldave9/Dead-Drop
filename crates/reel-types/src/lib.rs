@@ -8,7 +8,7 @@ mod object;
 mod store;
 mod time;
 
-pub use cluster::{ClusterMap, FailureDomain, Node};
+pub use cluster::{CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Node};
 pub use id::{
     ChunkId, Epoch, InstanceId, InvalidId, NodeId, ObjectId, RequestId, UploadId, VideoId,
 };

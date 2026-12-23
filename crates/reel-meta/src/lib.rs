@@ -12,7 +12,7 @@ pub use log::LogError;
 #[cfg(feature = "sim")]
 pub use raft::Mistake;
 pub use raft::{
-    GroupMetadata, LogStore, Member, RaftMetadata, RaftMetadataError, RaftSettings, RaftStorage,
-    RaftStorageError, StateMachine, TypeConfig,
+    GroupMetadata, LastCheckIn, LogStore, Member, Profile, RaftMetadata, RaftMetadataError,
+    RaftSettings, RaftStorage, RaftStorageError, StateMachine, TypeConfig,
 };
 pub use state::{State, apply};

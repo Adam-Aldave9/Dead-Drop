@@ -22,17 +22,18 @@ use openraft::{
     raft::VoteRequest,
 };
 use reel_env::{Connection, Env, Listener};
-use reel_rpc::{Json, RemoteMetadata, RemoteRaft, RpcError, Services};
+use reel_rpc::{Json, KnownMap, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
-    Change, ChunkId, Chunks, InstanceId, MAX_CHUNKS, Metadata, NodeId, Object, Outcome, Reply,
-    RequestId, StoreError, Upload, UploadId, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
+    InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeId, Object, Outcome, Reply, RequestId,
+    StoreError, Timestamp, Upload, UploadId, VideoId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
 
 use super::{
-    GroupMetadata, Member, RaftMetadata, RaftMetadataError, RaftSettings, TypeConfig, Vote,
-    network::Network,
+    GroupMetadata, Member, Profile, RaftMetadata, RaftMetadataError, RaftSettings, TypeConfig,
+    Vote, network::Network,
 };
 use crate::State;
 
@@ -84,6 +85,14 @@ async fn free_address(env: &Env) -> String {
     }
 }
 
+fn profile(number: u64, address: SocketAddr) -> Profile {
+    Profile {
+        address: address.to_string(),
+        capacity: 1_000,
+        failure_domain: FailureDomain::new(format!("domain-{number}")),
+    }
+}
+
 struct Node {
     metadata: Arc<RaftMetadata>,
     /// What its clients see.
@@ -108,18 +117,27 @@ impl Node {
         let (metadata, group) = runtime.block_on(async {
             let env = Env::real();
             let listener = env.network.listen(listen).await.unwrap();
+            let map = Arc::new(KnownMap::new(env.clone()));
             let metadata = RaftMetadata::open(env, folder, settings).await.unwrap();
             let metadata = Arc::new(metadata);
             let services = Services {
                 chunks: Arc::new(NoChunks),
                 metadata: Arc::clone(&metadata) as Arc<_>,
+                check_ins: Arc::clone(&metadata) as Arc<_>,
                 raft: Arc::clone(&metadata) as Arc<_>,
+                map: Arc::clone(&map),
             };
             tokio::spawn(reel_rpc::serve(accept(listener), services, pending()));
             let creator = Arc::clone(&metadata);
             tokio::spawn(async move { creator.create_group().await.unwrap() });
-            let group = GroupMetadata::new(Arc::clone(&metadata)).unwrap();
-            (metadata, Arc::new(group))
+            let group = Arc::new(GroupMetadata::new(Arc::clone(&metadata)).unwrap());
+            let (member, profile) = (Arc::clone(&group), profile(number, listen));
+            tokio::spawn(async move {
+                member
+                    .keep_checking_in(profile, &map, Counters::default)
+                    .await
+            });
+            (metadata, group)
         });
         Self {
             metadata,
@@ -154,6 +172,12 @@ impl Node {
 
     fn state(&self) -> State {
         self.metadata.state.read(State::clone)
+    }
+
+    fn map(&self) -> ClusterMap {
+        self.metadata
+            .state
+            .read(|state| state.cluster_map().clone())
     }
 
     fn members(&self) -> BTreeSet<InstanceId> {
@@ -376,6 +400,10 @@ fn lose_the_disk(lost: u64) {
     let mut cluster = Cluster::started(RARELY);
     let before = cluster.open_upload(1);
     let old = cluster.running[&lost].metadata.instance_id;
+    let map = cluster.wait("every node is on the map", |cluster| {
+        let map = cluster.running[&lost].map();
+        (map.nodes.len() == NODES.len()).then_some(map)
+    });
     cluster.kill(lost);
     cluster.empty_disk(lost);
     cluster.start([lost]);
@@ -394,6 +422,19 @@ fn lose_the_disk(lost: u64) {
         format!("{:?}", Err::<(), _>(unknown))
     );
 
+    let check_in = CheckIn {
+        node_id: NodeId::new(lost),
+        node: MapNode {
+            instance_id: stranger.metadata.instance_id,
+            ..map.nodes[&NodeId::new(lost)].clone()
+        },
+        epoch: Epoch::default(),
+        time: Timestamp::default(),
+        counters: Counters::default(),
+    };
+    let answer = stranger.runtime.block_on(stranger.group.check_in(check_in));
+    assert_eq!(answer.unwrap(), CheckInAnswer::NumberTaken(old));
+
     let sent = stranger.runtime.block_on(async {
         let raft = RemoteRaft::new(Env::real(), cluster.address(lost)).unwrap();
         let message = Json::of(&()).unwrap();
@@ -402,6 +443,7 @@ fn lose_the_disk(lost: u64) {
     assert!(matches!(sent, Err(RpcError::Failed(_))), "{sent:?}");
 
     let state = cluster.settle();
+    assert_eq!(*state.cluster_map(), map);
     for upload in [before, after] {
         assert_eq!(state.upload(upload.id, state.now()), Some(upload));
     }
@@ -558,6 +600,8 @@ fn a_node_that_is_behind_gets_no_pre_vote() {
 #[test]
 fn a_leader_without_a_majority_gives_up_and_the_repeat_counts_once() {
     let mut cluster = Cluster::started(RARELY);
+    // From here on, the leader knows that its clock is right.
+    cluster.open_upload(2);
     let leader = cluster.leader();
     let others = NODES.into_iter().filter(|number| *number != leader);
     let others: Vec<_> = others.collect();
@@ -578,7 +622,7 @@ fn a_leader_without_a_majority_gives_up_and_the_repeat_counts_once() {
     let upload = cluster.open_upload(1);
     assert_eq!(cluster.open_upload(1), upload);
     let state = serde_json::to_value(cluster.settle()).unwrap();
-    assert_eq!(state["uploads"].as_object().unwrap().len(), 1);
+    assert_eq!(state["uploads"].as_object().unwrap().len(), 2);
 }
 
 #[test]

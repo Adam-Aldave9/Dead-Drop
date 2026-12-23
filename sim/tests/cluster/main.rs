@@ -9,6 +9,7 @@
 mod clients;
 mod faults;
 mod history;
+mod membership;
 mod nodes;
 mod rules;
 
@@ -98,7 +99,7 @@ fn symptom(mistake: Mistake) -> &'static str {
     match mistake {
         Mistake::ForgetVote => "must be greater than the leader id of last_log_id",
         Mistake::AcknowledgeUnsynced => "follower log reversion is not allowed",
-        Mistake::TrustOwnAbsence | Mistake::ApplyRepeats => "rule 5",
+        Mistake::TrustOwnAbsence | Mistake::ApplyRepeats | Mistake::TrustOwnClock => "rule 5",
     }
 }
 

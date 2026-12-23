@@ -5,7 +5,10 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use reel_env::Env;
-use reel_types::{Change, Metadata, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId};
+use reel_types::{
+    Change, CheckIn, CheckInAnswer, Metadata, Outcome, Reply, RequestId, Upload, UploadId, Video,
+    VideoId,
+};
 use tonic::{Request, Response, Status};
 
 use crate::{
@@ -13,11 +16,17 @@ use crate::{
     convert::{bytes, request_id, upload_id, video_id},
     link::Link,
     proto::{
-        self, GetUploadReply, GetUploadRequest, GetVideoReply, GetVideoRequest, ListVideosRequest,
-        ProposeReply, ProposeRequest, metadata_client::MetadataClient, metadata_server,
+        self, CheckInReply, CheckInRequest, GetUploadReply, GetUploadRequest, GetVideoReply,
+        GetVideoRequest, ListVideosRequest, ProposeReply, ProposeRequest,
+        metadata_client::MetadataClient, metadata_server,
     },
     server::failure,
 };
+
+/// Answers the check-ins of other nodes. Only the leader of the metadata group can.
+pub trait CheckIns: Send + Sync {
+    fn check_in(&self, check_in: CheckIn) -> Reply<'_, CheckInAnswer>;
+}
 
 /// The metadata of one other node.
 pub struct RemoteMetadata {
@@ -81,6 +90,17 @@ impl RemoteMetadata {
             })
             .await
     }
+
+    async fn check_in(&self, check_in: CheckIn) -> Result<CheckInAnswer, RpcError> {
+        let request = CheckInRequest::from(check_in);
+        self.link
+            .call(request, |channel, request| async move {
+                let reply = MetadataClient::new(channel).check_in(request).await?;
+                let answer = reply.into_inner().answer;
+                Ok(answer.ok_or(Malformed::Missing("answer"))?.try_into()?)
+            })
+            .await
+    }
 }
 
 impl Metadata for RemoteMetadata {
@@ -101,7 +121,16 @@ impl Metadata for RemoteMetadata {
     }
 }
 
-pub(crate) struct MetadataService(pub(crate) Arc<dyn Metadata>);
+impl CheckIns for RemoteMetadata {
+    fn check_in(&self, check_in: CheckIn) -> Reply<'_, CheckInAnswer> {
+        Box::pin(async move { Ok(self.check_in(check_in).await?) })
+    }
+}
+
+pub(crate) struct MetadataService {
+    pub(crate) metadata: Arc<dyn Metadata>,
+    pub(crate) check_ins: Arc<dyn CheckIns>,
+}
 
 #[tonic::async_trait]
 impl metadata_server::Metadata for MetadataService {
@@ -114,7 +143,7 @@ impl metadata_server::Metadata for MetadataService {
         let request = request.into_inner();
         let id = request_id(&request.request_id)?;
         let change = request.change.ok_or(Malformed::Missing("change"))?;
-        let outcome = self.0.propose(id, change.try_into()?).await;
+        let outcome = self.metadata.propose(id, change.try_into()?).await;
         Ok(Response::new(ProposeReply {
             outcome: Some(outcome.map_err(|error| failure(&error))?.into()),
         }))
@@ -125,7 +154,11 @@ impl metadata_server::Metadata for MetadataService {
         request: Request<GetVideoRequest>,
     ) -> Result<Response<GetVideoReply>, Status> {
         let id = video_id(&request.into_inner().id)?;
-        let video = self.0.video(id).await.map_err(|error| failure(&error))?;
+        let video = self
+            .metadata
+            .video(id)
+            .await
+            .map_err(|error| failure(&error))?;
         Ok(Response::new(GetVideoReply {
             video: video.map(|video| (&*video).into()),
         }))
@@ -135,7 +168,11 @@ impl metadata_server::Metadata for MetadataService {
         &self,
         _: Request<ListVideosRequest>,
     ) -> Result<Response<Self::ListVideosStream>, Status> {
-        let videos = self.0.videos().await.map_err(|error| failure(&error))?;
+        let videos = self
+            .metadata
+            .videos()
+            .await
+            .map_err(|error| failure(&error))?;
         let videos = videos.into_iter().map(|video| Ok((&*video).into()));
         Ok(Response::new(stream::iter(videos).boxed()))
     }
@@ -145,9 +182,24 @@ impl metadata_server::Metadata for MetadataService {
         request: Request<GetUploadRequest>,
     ) -> Result<Response<GetUploadReply>, Status> {
         let id = upload_id(&request.into_inner().id)?;
-        let upload = self.0.upload(id).await.map_err(|error| failure(&error))?;
+        let upload = self
+            .metadata
+            .upload(id)
+            .await
+            .map_err(|error| failure(&error))?;
         Ok(Response::new(GetUploadReply {
             upload: upload.map(Into::into),
+        }))
+    }
+
+    async fn check_in(
+        &self,
+        request: Request<CheckInRequest>,
+    ) -> Result<Response<CheckInReply>, Status> {
+        let check_in = request.into_inner().try_into()?;
+        let answer = self.check_ins.check_in(check_in).await;
+        Ok(Response::new(CheckInReply {
+            answer: Some(answer.map_err(|error| failure(&error))?.into()),
         }))
     }
 }

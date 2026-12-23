@@ -14,8 +14,8 @@ use super::{RaftMetadata, RaftMetadataError};
 /// Other nodes must get their answers from [`RaftMetadata`] instead. Otherwise two nodes that
 /// each take the other for the leader would pass a request back and forth.
 pub struct GroupMetadata {
-    local: Arc<RaftMetadata>,
-    others: BTreeMap<NodeId, RemoteMetadata>,
+    pub(super) local: Arc<RaftMetadata>,
+    pub(super) others: BTreeMap<NodeId, RemoteMetadata>,
 }
 
 impl GroupMetadata {
@@ -32,7 +32,7 @@ impl GroupMetadata {
         Ok(Self { local, others })
     }
 
-    async fn or_ask_leader<'a, T>(
+    pub(super) async fn or_ask_leader<'a, T>(
         &'a self,
         answer: Result<T, RaftMetadataError>,
         ask: impl FnOnce(&'a RemoteMetadata) -> Reply<'a, T>,

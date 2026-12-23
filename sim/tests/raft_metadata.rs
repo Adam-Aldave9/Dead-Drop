@@ -26,8 +26,10 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings};
-use reel_rpc::Services;
-use reel_types::{Change, ChunkId, Chunks, Metadata, NodeId, Outcome, Reply, RequestId};
+use reel_rpc::{KnownMap, Services};
+use reel_types::{
+    Change, ChunkId, Chunks, Metadata, NodeId, Outcome, Reply, RequestId, StoreError,
+};
 
 const ROOT: &str = "/data";
 const REQUESTS: u8 = 4;
@@ -69,20 +71,21 @@ async fn start(env: &Env) -> Arc<RaftMetadata> {
     let services = Services {
         chunks: Arc::new(NoChunks),
         metadata: Arc::clone(&metadata) as Arc<_>,
+        check_ins: Arc::clone(&metadata) as Arc<_>,
         raft: Arc::clone(&metadata) as Arc<_>,
+        map: Arc::new(KnownMap::new(env.clone())),
     };
     tokio::spawn(reel_rpc::serve(accept(env).await, services, pending()));
     metadata.create_group().await.unwrap();
-    while open_upload(&metadata, 0).await.is_none() {
+    while open_upload(&metadata, 0).await.is_err() {
         env.clock.sleep(Duration::from_millis(10)).await;
     }
     metadata
 }
 
-async fn open_upload(metadata: &RaftMetadata, request: u8) -> Option<Outcome> {
+async fn open_upload(metadata: &RaftMetadata, request: u8) -> Result<Outcome, StoreError> {
     let request_id = RequestId::from_bytes([request; 16]);
-    let outcome = Metadata::propose(metadata, request_id, Change::OpenUpload);
-    outcome.await.ok()
+    Metadata::propose(metadata, request_id, Change::OpenUpload).await
 }
 
 /// Returns whether the disk failed before all requests were done.
@@ -107,7 +110,7 @@ fn survives(calls: u64, fault: Fault) -> bool {
             if ended.get() {
                 let metadata = start(&env).await;
                 for (request, outcome) in (1..).zip(acknowledged.take()) {
-                    assert_eq!(open_upload(&metadata, request).await, Some(outcome));
+                    assert_eq!(open_upload(&metadata, request).await.unwrap(), outcome);
                 }
                 done.set(true);
                 return Ok(());
@@ -117,10 +120,12 @@ fn survives(calls: u64, fault: Fault) -> bool {
             let metadata = start(&env).await;
             disk.break_after(calls, fault);
             for request in 1..=REQUESTS {
-                let Some(outcome) = open_upload(&metadata, request).await else {
-                    break;
-                };
-                acknowledged.borrow_mut().push(outcome);
+                match open_upload(&metadata, request).await {
+                    Ok(outcome) => acknowledged.borrow_mut().push(outcome),
+                    // The client can repeat the request at another node.
+                    Err(StoreError::Unavailable(_)) => break,
+                    Err(error) => panic!("{error:?}"),
+                }
             }
             if disk.fault_reached() {
                 reached.set(true);

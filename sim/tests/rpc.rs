@@ -29,13 +29,14 @@ use reel_env::{
 };
 use reel_meta::LocalMetadata;
 use reel_rpc::{
-    Identity, Json, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata, RemoteRaft, RpcError,
-    Services,
+    CheckIns, Identity, Json, KnownMap, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata,
+    RemoteRaft, RpcError, Services,
 };
 use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
-    Change, ChunkId, Chunks, InstanceId, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, NodeId, Object,
-    Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, MAX_CHUNK_SIZE,
+    MAX_CHUNKS, Metadata, NodeId, Object, Outcome, Reply, RequestId, StoreError, Timestamp, Upload,
+    UploadId, Video, VideoId,
 };
 use tokio::sync::Notify;
 use turmoil::Sim;
@@ -77,7 +78,9 @@ fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64) {
             let services = Services {
                 chunks,
                 metadata,
+                check_ins: Arc::new(Silent),
                 raft: Arc::new(Echo),
+                map: no_map(),
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
         }
@@ -88,11 +91,16 @@ fn caller() -> Env {
     Env::simulated(2, SimDisk::new())
 }
 
+fn no_map() -> Arc<KnownMap> {
+    Arc::new(KnownMap::new(caller()))
+}
+
 fn identity() -> Identity {
     Identity {
         node_id: NodeId::new(3),
         instance_id: INSTANCE,
         in_group: true,
+        time: Timestamp::from_millis(5),
     }
 }
 
@@ -166,6 +174,12 @@ impl Metadata for Silent {
     }
 
     fn upload(&self, _: UploadId) -> Reply<'_, Option<Upload>> {
+        Box::pin(pending())
+    }
+}
+
+impl CheckIns for Silent {
+    fn check_in(&self, _: CheckIn) -> Reply<'_, CheckInAnswer> {
         Box::pin(pending())
     }
 }
@@ -248,7 +262,7 @@ fn chunks_answer_as_if_they_were_local() {
     start_node(&mut sim, disk.clone(), capacity);
     let env = caller();
     sim.client("caller", async move {
-        let chunks = RemoteChunks::new(env, NODE)?;
+        let chunks = RemoteChunks::new(env, NODE, no_map())?;
         let (full, full_data) = data(MAX_CHUNK_SIZE as usize, 1);
         let (small, small_data) = data(100, 2);
         let (empty, _) = data(0, 0);
@@ -312,13 +326,15 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
         let services = Services {
             chunks: Arc::new(Damaged(data(10, 2).1)),
             metadata: Arc::new(Silent),
+            check_ins: Arc::new(Silent),
             raft: Arc::new(Silent),
+            map: no_map(),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
         Ok(reel_rpc::serve(connections, services, pending()).await?)
     });
     sim.client("caller", async move {
-        let chunks = RemoteChunks::new(caller(), NODE)?;
+        let chunks = RemoteChunks::new(caller(), NODE, no_map())?;
         let got = chunks.get(expected).await;
         assert!(matches!(got, Err(StoreError::WrongHash(id)) if id == expected));
         let too_few = rpc_error(chunks.confirm(vec![expected]).await);
@@ -326,6 +342,121 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
         Ok(())
     });
     sim.run().unwrap();
+}
+
+fn map_of(epoch: u64) -> ClusterMap {
+    ClusterMap {
+        epoch: Epoch::new(epoch),
+        ..ClusterMap::default()
+    }
+}
+
+/// Starts a node with this map, and runs the test on another machine.
+fn call_with_maps(node: Arc<KnownMap>, test: impl AsyncFnOnce(Env) + 'static) {
+    let mut sim = reel_sim::builder(1).build();
+    let env = Env::simulated(1, SimDisk::new());
+    sim.host("node", move || {
+        let (env, map) = (env.clone(), Arc::clone(&node));
+        async move {
+            let (chunks, metadata) = open_stores(&env, NO_LIMIT).await;
+            let services = Services {
+                chunks,
+                metadata,
+                check_ins: Arc::new(Silent),
+                raft: Arc::new(Silent),
+                map,
+            };
+            Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
+        }
+    });
+    sim.client("caller", async move {
+        test(caller()).await;
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+#[test]
+fn a_caller_with_an_old_map_gets_the_new_one_in_one_round_trip() {
+    let nodes = no_map();
+    nodes.learn(map_of(2));
+    call_with_maps(nodes, async |env| {
+        for size in [100, MAX_CHUNK_SIZE as usize] {
+            let map = no_map();
+            map.learn(map_of(1));
+            let chunks = RemoteChunks::new(env.clone(), NODE, Arc::clone(&map)).unwrap();
+            let (id, data) = data(size, 1);
+            let refused = rpc_error(chunks.put(id, data.clone()).await);
+            assert!(matches!(refused, RpcError::OldMap), "{refused:?}");
+            assert_eq!(*map.current(), map_of(2));
+            assert_eq!(chunks.confirm(vec![id]).await.unwrap(), [None]);
+            chunks.put(id, data).await.unwrap();
+
+            let map = no_map();
+            let chunks = RemoteChunks::new(env.clone(), NODE, Arc::clone(&map)).unwrap();
+            let refused = rpc_error(chunks.confirm(vec![id]).await);
+            assert!(matches!(refused, RpcError::OldMap), "{refused:?}");
+            assert_eq!(*map.current(), map_of(2));
+            let stored = chunks.confirm(vec![id]).await.unwrap();
+            assert_eq!(stored, [Some(size as u32)]);
+        }
+    });
+}
+
+#[test]
+fn a_node_with_an_old_map_fetches_the_new_one_before_it_answers() {
+    let nodes = no_map();
+    nodes.learn(map_of(1));
+    let fetched = Arc::clone(&nodes);
+    call_with_maps(nodes, async move |env| {
+        let map = no_map();
+        map.learn(map_of(2));
+        let chunks = RemoteChunks::new(env.clone(), NODE, map).unwrap();
+        let (id, data) = data(100, 1);
+
+        // Nobody fetches the map, as if there were no leader.
+        let start = env.clock.instant();
+        let refused = chunks.put(id, data.clone()).await;
+        assert!(
+            matches!(refused, Err(StoreError::Unavailable(_))),
+            "{refused:?}"
+        );
+        let waited = env.clock.instant() - start;
+        assert!(waited < Duration::from_secs(4), "{waited:?}");
+
+        // The node still remembers that somebody named a newer map.
+        let fetch = async {
+            fetched.outdated().await;
+            env.clock.sleep(Duration::from_millis(500)).await;
+            fetched.learn(map_of(2));
+        };
+        let start = env.clock.instant();
+        let (put, ()) = tokio::join!(chunks.put(id, data), fetch);
+        put.unwrap();
+        assert!(env.clock.instant() - start >= Duration::from_millis(500));
+        assert_eq!(chunks.confirm(vec![id]).await.unwrap(), [Some(100)]);
+    });
+}
+
+#[test]
+fn a_read_is_answered_whatever_map_either_side_has() {
+    for (nodes_epoch, callers_epoch) in [(1, 2), (2, 1), (2, 2)] {
+        let nodes = no_map();
+        nodes.learn(map_of(nodes_epoch));
+        let shared = Arc::clone(&nodes);
+        call_with_maps(nodes, async move |env| {
+            let (id, data) = data(100, 1);
+            let writer = RemoteChunks::new(env.clone(), NODE, shared).unwrap();
+            writer.put(id, data.clone()).await.unwrap();
+
+            let map = no_map();
+            map.learn(map_of(callers_epoch));
+            let chunks = RemoteChunks::new(env.clone(), NODE, Arc::clone(&map)).unwrap();
+            assert_eq!(chunks.get(id).await.unwrap(), data);
+            let told = env.timeout(Duration::from_millis(1), map.outdated()).await;
+            assert_eq!(told.is_ok(), nodes_epoch > callers_epoch);
+        });
+    }
 }
 
 #[test]
@@ -472,7 +603,9 @@ fn a_raft_message_for_another_instance_is_refused() {
         let services = Services {
             chunks: Arc::new(Silent),
             metadata: Arc::new(Silent),
+            check_ins: Arc::new(Silent),
             raft: Arc::new(Unreached),
+            map: no_map(),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
         Ok(reel_rpc::serve(connections, services, pending()).await?)
@@ -524,7 +657,9 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
             let services = Services {
                 chunks,
                 metadata,
+                check_ins: Arc::new(Silent),
                 raft: Arc::new(Silent),
+                map: no_map(),
             };
             let connections = accept(&env).await;
             reel_rpc::serve(connections, services, stopping.notified()).await?;
@@ -539,7 +674,7 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
     sim.host("caller", move || {
         let (started, chunk) = (Rc::clone(&started), chunk.clone());
         async move {
-            let chunks = RemoteChunks::new(caller(), NODE)?;
+            let chunks = RemoteChunks::new(caller(), NODE, no_map())?;
             chunks.confirm(Vec::new()).await?;
             started.set(true);
             // This fails if only the network is gone.
@@ -563,7 +698,7 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
     let found = Rc::clone(&stored);
     sim.client("other", async move {
         let env = Env::simulated(3, SimDisk::new());
-        let chunks = RemoteChunks::new(env.clone(), NODE)?;
+        let chunks = RemoteChunks::new(env.clone(), NODE, no_map())?;
         let (small, small_data) = data(100, 2);
         chunks.put(small, small_data.clone()).await?;
         assert_eq!(chunks.get(small).await?, small_data);
@@ -605,14 +740,16 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
         let services = Services {
             chunks: Arc::new(Silent),
             metadata: Arc::new(Silent),
+            check_ins: Arc::new(Silent),
             raft: Arc::new(Silent),
+            map: no_map(),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
         Ok(reel_rpc::serve(connections, services, pending()).await?)
     });
     sim.client("caller", async {
         let env = caller();
-        let chunks = RemoteChunks::new(env.clone(), NODE)?;
+        let chunks = RemoteChunks::new(env.clone(), NODE, no_map())?;
         let metadata = RemoteMetadata::new(env.clone(), NODE)?;
         let raft = RemoteRaft::new(env.clone(), NODE)?;
         let (id, chunk) = data(1_000_000, 1);
@@ -670,7 +807,7 @@ fn a_node_that_went_silent_is_noticed_in_5_seconds() {
     sim.client("caller", async {
         let env = caller();
         let raft = RemoteRaft::new(env.clone(), NODE)?;
-        let chunks = RemoteChunks::new(env.clone(), NODE)?;
+        let chunks = RemoteChunks::new(env.clone(), NODE, no_map())?;
         let message = Json::of(&"a")?;
         raft.append(INSTANCE, message.clone(), CALL_TIME).await?;
         chunks.confirm(Vec::new()).await?;
@@ -745,7 +882,9 @@ fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
             let services = Services {
                 chunks,
                 metadata: Arc::new(LosesAnAnswer { metadata, commits }),
+                check_ins: Arc::new(Silent),
                 raft: Arc::new(Silent),
+                map: no_map(),
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
         }
@@ -791,7 +930,7 @@ fn a_call_is_tried_twice_and_a_raft_message_once() {
         }
     });
     sim.client("caller", async move {
-        let chunks = RemoteChunks::new(caller(), NODE)?;
+        let chunks = RemoteChunks::new(caller(), NODE, no_map())?;
         let cut = rpc_error(chunks.confirm(Vec::new()).await);
         assert!(matches!(cut, RpcError::Connection(_)), "{cut:?}");
         assert_eq!(accepted.swap(0, Ordering::Relaxed), 2);

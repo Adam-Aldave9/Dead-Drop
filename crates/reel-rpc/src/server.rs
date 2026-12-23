@@ -18,7 +18,7 @@ use tonic::{
 use tracing::{debug, error};
 
 use crate::{
-    Raft,
+    CheckIns, KnownMap, Raft,
     chunks::ChunksService,
     link::{PING_AFTER, PING_TIME},
     metadata::MetadataService,
@@ -32,7 +32,9 @@ use crate::{
 pub struct Services {
     pub chunks: Arc<dyn Chunks>,
     pub metadata: Arc<dyn Metadata>,
+    pub check_ins: Arc<dyn CheckIns>,
     pub raft: Arc<dyn Raft>,
+    pub map: Arc<KnownMap>,
 }
 
 /// Answers other nodes until `shutdown` completes, then waits for the calls that are still
@@ -43,13 +45,21 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), transport::Error> {
     let raft = RaftServer::new(RaftService(services.raft));
+    let metadata = MetadataService {
+        metadata: services.metadata,
+        check_ins: services.check_ins,
+    };
+    let chunks = ChunksService {
+        chunks: services.chunks,
+        map: services.map,
+    };
     // Without the pings, a caller that vanished would hold its half-sent chunk forever.
     Server::builder()
         .http2_keepalive_interval(Some(PING_AFTER))
         .http2_keepalive_timeout(Some(PING_TIME))
         .add_service(raft.max_decoding_message_size(MAX_MESSAGE_SIZE))
-        .add_service(MetadataServer::new(MetadataService(services.metadata)))
-        .add_service(ChunksServer::new(ChunksService(services.chunks)))
+        .add_service(MetadataServer::new(metadata))
+        .add_service(ChunksServer::new(chunks))
         .serve_with_incoming_shutdown(
             connections.map(|connection| Ok::<_, Infallible>(Accepted(connection))),
             shutdown,

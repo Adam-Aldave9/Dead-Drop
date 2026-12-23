@@ -3,7 +3,7 @@ use std::{iter, sync::Arc, time::Duration};
 use bytes::Bytes;
 use futures_util::stream;
 use reel_env::{BoxFuture, Env};
-use reel_types::{InstanceId, NodeId};
+use reel_types::{InstanceId, NodeId, Timestamp};
 use serde::{Serialize, de::DeserializeOwned};
 use tonic::{Request, Response, Status, Streaming};
 use tracing::error;
@@ -50,6 +50,8 @@ pub struct Identity {
     pub instance_id: InstanceId,
     /// Stays true for good, also while the group has no leader.
     pub in_group: bool,
+    /// The time by the node's own clock.
+    pub time: Timestamp,
 }
 
 pub type RaftReply<'a> = BoxFuture<'a, Result<Json, RaftError>>;

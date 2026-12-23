@@ -5,7 +5,8 @@ use std::{
 
 use reel_env::Env;
 use reel_types::{
-    Change, Metadata, Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video, VideoId,
+    Change, Entry, Metadata, Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video,
+    VideoId,
 };
 use tokio::sync::watch;
 use tracing::{error, info};
@@ -81,7 +82,12 @@ impl Shared {
         // Put back only after it worked, so an error or a panic ends the log for good.
         let open = slot.take().ok_or(LogError::Stopped)?;
 
-        let entry = propose::entry(&self.env, self.state().now(), request_id, change);
+        let now = self.env.clock.now().max(self.state().now());
+        let entry = Entry {
+            request_id,
+            proposed_at: now,
+            command: propose::command(&self.env, now, change),
+        };
         if let Err(error) = open.log.append(&entry) {
             error!(%error, "the metadata log failed");
             return Err(error.into());

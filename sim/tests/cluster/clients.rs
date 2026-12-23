@@ -1,0 +1,188 @@
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use reel_env::{Env, sim::SimDisk};
+use reel_meta::State;
+use reel_sim::dice::Dice;
+use reel_types::{
+    Change, ChunkId, Metadata, Object, Outcome, RequestId, StoreError, UploadId, VideoId,
+};
+use tokio::task::JoinSet;
+
+use crate::{
+    history::{Answer, History, Question},
+    nodes::{Node, Running},
+};
+
+const CLIENTS: u64 = 4;
+/// Out of a hundred requests that failed.
+const GIVES_UP: u64 = 5;
+
+pub struct Clients {
+    nodes: Vec<Rc<Node>>,
+    env: Env,
+    pub history: History,
+    /// The uploads and videos that clients know of, so that they work on the same ones.
+    uploads: RefCell<Vec<UploadId>>,
+    videos: RefCell<Vec<VideoId>>,
+}
+
+pub fn title(upload: UploadId) -> String {
+    format!("Video of {upload}")
+}
+
+pub fn object(upload: UploadId) -> Object {
+    Object::new(1, 1, vec![ChunkId::of(upload.as_bytes())]).unwrap()
+}
+
+impl Clients {
+    pub fn new(nodes: Vec<Rc<Node>>) -> Self {
+        Self {
+            nodes,
+            env: Env::simulated(0, SimDisk::new()),
+            history: History::default(),
+            uploads: RefCell::default(),
+            videos: RefCell::default(),
+        }
+    }
+
+    /// Asks for one thing after another until then, and finishes what was started.
+    pub async fn work(self: &Rc<Self>, seed: u64, until: Duration) {
+        let mut working = JoinSet::new();
+        for number in 0..CLIENTS {
+            let dice = Dice::new(!seed.rotate_left(8) ^ number);
+            let clients = Rc::clone(self);
+            working.spawn_local(async move {
+                while turmoil::sim_elapsed().unwrap() < until {
+                    clients.env.clock.sleep(dice.millis(0..300)).await;
+                    clients.do_something(&dice).await;
+                }
+            });
+        }
+        working.join_all().await;
+    }
+
+    async fn do_something(&self, dice: &Dice) {
+        match dice.number(0..100) {
+            0..35 => {
+                let opened = self.call(dice, Question::Open).await;
+                let Some(Answer::Changed(Outcome::UploadOpened(upload))) = opened else {
+                    return;
+                };
+                self.uploads.borrow_mut().push(upload.id);
+                self.commit(dice, upload.id).await;
+            }
+            35..45 => {
+                if let Some(upload) = recent(dice, &self.uploads) {
+                    self.commit(dice, upload).await;
+                }
+            }
+            45..55 => {
+                if let Some(upload) = recent(dice, &self.uploads) {
+                    self.call(dice, Question::FindUpload(upload)).await;
+                }
+            }
+            55..70 => {
+                if let Some(video) = recent(dice, &self.videos) {
+                    self.call(dice, Question::Delete(video)).await;
+                }
+            }
+            _ => {
+                if let Some(video) = recent(dice, &self.videos) {
+                    self.call(dice, Question::FindVideo(video)).await;
+                }
+            }
+        }
+    }
+
+    async fn commit(&self, dice: &Dice, upload: UploadId) {
+        let committed = self.call(dice, Question::Commit(upload)).await;
+        if let Some(Answer::Changed(Outcome::VideoCommitted(video))) = committed
+            && !self.videos.borrow().contains(&video)
+        {
+            self.videos.borrow_mut().push(video);
+        }
+    }
+
+    /// Repeats the request at one node after another, with the same ID.
+    async fn call(&self, dice: &Dice, question: Question) -> Option<Answer> {
+        let call = self.history.start(question.clone());
+        let request_id = RequestId::from_bytes(dice.bytes());
+        loop {
+            let (node, question) = (dice.pick(&self.nodes), question.clone());
+            let asked = node.ask(async move |node| ask(node, request_id, question).await);
+            let patience = dice.millis(1_000..12_000);
+            let disk_faults = self.disk_jobs_cut_short();
+            match self.env.timeout(patience, asked).await {
+                Ok(Some(Ok(answer))) => {
+                    self.history.end(call, answer.clone());
+                    return Some(answer);
+                }
+                Ok(Some(Err(error))) => {
+                    let excused = matches!(error, StoreError::Unavailable(_))
+                        || self.disk_jobs_cut_short() > disk_faults;
+                    if !excused {
+                        self.history.fail(format!("{error:?}"));
+                    }
+                }
+                Ok(None) | Err(_) => {}
+            }
+            if dice.percent(GIVES_UP) {
+                return None;
+            }
+            self.env.clock.sleep(dice.millis(50..500)).await;
+        }
+    }
+
+    pub fn disk_jobs_cut_short(&self) -> usize {
+        self.nodes
+            .iter()
+            .map(|node| node.disk_jobs_cut_short())
+            .sum()
+    }
+
+    /// Waits until every node has the same state.
+    pub async fn settle(&self) -> State {
+        loop {
+            let mut states = Vec::new();
+            for node in &self.nodes {
+                states.push(node.ask(async |node| node.metadata.state()).await);
+            }
+            if let [Some(first), others @ ..] = states.as_slice()
+                && others.iter().all(|state| state.as_ref() == Some(first))
+            {
+                return first.clone();
+            }
+            self.env.clock.sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// Mostly one of the last, because a mistake shows best in what has just changed.
+fn recent<T: Copy>(dice: &Dice, known: &RefCell<Vec<T>>) -> Option<T> {
+    let known = known.borrow();
+    let last = known.len().checked_sub(1)?;
+    let ages = [last as u64 + 1, 3].map(|ages| dice.number(0..ages));
+    let age = ages.into_iter().min()? as usize;
+    Some(known[last - age.min(last)])
+}
+
+async fn ask(
+    node: &Running,
+    request_id: RequestId,
+    question: Question,
+) -> Result<Answer, StoreError> {
+    let change = match question {
+        Question::Open => Change::OpenUpload,
+        Question::Commit(upload_id) => Change::CommitVideo {
+            upload_id,
+            title: title(upload_id),
+            media_type: "video/mp4".into(),
+            object: object(upload_id),
+        },
+        Question::Delete(video_id) => Change::DeleteVideo { video_id },
+        Question::FindVideo(id) => return node.group.video(id).await.map(Answer::Video),
+        Question::FindUpload(id) => return node.group.upload(id).await.map(Answer::Upload),
+    };
+    let outcome = node.group.propose(request_id, change).await;
+    outcome.map(Answer::Changed)
+}

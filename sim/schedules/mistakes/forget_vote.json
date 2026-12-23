@@ -1,0 +1,41 @@
+{
+  "seed": 1,
+  "faults": [
+    {
+      "at": 5336,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 482
+          }
+        }
+      }
+    },
+    {
+      "at": 5336,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 990
+          }
+        }
+      }
+    },
+    {
+      "at": 5742,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "kill",
+            "down": 1759
+          }
+        }
+      }
+    }
+  ]
+}

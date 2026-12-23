@@ -46,8 +46,18 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 turmoil = { version = "=0.7.2", features = ["unstable-fs"] }
 
-# Unoptimized, these two make the simulations several times slower.
+# Unoptimized, these crates make the simulations several times slower. Most of openraft is generic,
+# so it is compiled as part of reel-meta.
+[profile.dev.package.openraft]
+opt-level = 3
+
 [profile.dev.package.redb]
+opt-level = 3
+
+[profile.dev.package.reel-meta]
+opt-level = 3
+
+[profile.dev.package.tokio]
 opt-level = 3
 
 [profile.dev.package.turmoil]

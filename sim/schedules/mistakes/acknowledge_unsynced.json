@@ -1,0 +1,44 @@
+{
+  "seed": 1,
+  "faults": [
+    {
+      "at": 4388,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 112,
+          "crash": {
+            "kind": "kill",
+            "down": 385
+          }
+        }
+      }
+    },
+    {
+      "at": 12131,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 2,
+          "calls": 127,
+          "crash": {
+            "kind": "kill",
+            "down": 579
+          }
+        }
+      }
+    },
+    {
+      "at": 19419,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 2,
+          "calls": 336,
+          "crash": {
+            "kind": "kill",
+            "down": 1448
+          }
+        }
+      }
+    }
+  ]
+}

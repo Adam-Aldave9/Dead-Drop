@@ -12,6 +12,8 @@ use openraft::{
 };
 use reel_types::Outcome;
 
+#[cfg(feature = "sim")]
+use super::Mistake;
 use super::{
     LogEntry, LogId, Snapshot, SnapshotMeta, StoreHandle, TypeConfig,
     store::{decode, encode},
@@ -21,7 +23,7 @@ use crate::{State, apply};
 /// The state in memory. Only its snapshots are on disk.
 #[derive(Clone)]
 pub struct StateMachine {
-    disk: StoreHandle,
+    pub(super) disk: StoreHandle,
     applied: Arc<RwLock<Applied>>,
 }
 
@@ -85,6 +87,12 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         S: Stream<Item = io::Result<EntryResponder<TypeConfig>>> + Unpin + OptionalSend,
     {
         while let Some((entry, responder)) = entries.try_next().await? {
+            #[cfg(feature = "sim")]
+            if self.disk.mistake == Some(Mistake::ApplyRepeats)
+                && let EntryPayload::Normal(entry) = &entry.payload
+            {
+                self.applied_mut().state.forget_answer(entry.request_id);
+            }
             let outcome = self.applied_mut().apply(entry);
             if let Some(responder) = responder {
                 responder.send(outcome);

@@ -1,0 +1,148 @@
+{
+  "seed": 78,
+  "faults": [
+    {
+      "at": 4246,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 1,
+          "calls": 347,
+          "crash": {
+            "kind": "power_cut",
+            "down": 2106
+          }
+        }
+      }
+    },
+    {
+      "at": 7765,
+      "event": {
+        "delay": {
+          "nodes": [
+            3,
+            1
+          ],
+          "up_to": 2635,
+          "lasts": 5633
+        }
+      }
+    },
+    {
+      "at": 11447,
+      "event": {
+        "split": {
+          "links": [
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              2
+            ]
+          ],
+          "lasts": 2427
+        }
+      }
+    },
+    {
+      "at": 13458,
+      "event": {
+        "split": {
+          "links": [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              3
+            ],
+            [
+              3,
+              1
+            ]
+          ],
+          "lasts": 3712
+        }
+      }
+    },
+    {
+      "at": 15317,
+      "event": {
+        "delay": {
+          "nodes": [
+            2,
+            3
+          ],
+          "up_to": 586,
+          "lasts": 3451
+        }
+      }
+    },
+    {
+      "at": 18320,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 182,
+          "crash": {
+            "kind": "kill",
+            "down": 1751
+          }
+        }
+      }
+    },
+    {
+      "at": 18370,
+      "event": {
+        "split": {
+          "links": [
+            [
+              3,
+              1
+            ],
+            [
+              1,
+              3
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          "lasts": 2755
+        }
+      }
+    },
+    {
+      "at": 19831,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 86,
+          "crash": {
+            "kind": "power_cut",
+            "down": 1973
+          }
+        }
+      }
+    }
+  ]
+}

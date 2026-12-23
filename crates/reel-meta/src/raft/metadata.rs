@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
 
 use openraft::{
-    Config, ConfigError, Raft, ReadPolicy, SnapshotPolicy, TryAsRef,
+    Config, ConfigError, Raft, ReadPolicy, SnapshotPolicy,
     async_runtime::WatchReceiver,
-    errors::{Fatal, ForwardToLeader, RaftError},
+    errors::{ClientWriteError, Fatal, ForwardToLeader, LinearizableReadError, RaftError},
 };
 use reel_env::{Env, TimedOut};
 use reel_rpc::InvalidAddress;
@@ -13,7 +13,9 @@ use reel_types::{
 };
 use tracing::info;
 
-use super::{RaftStorage, RaftStorageError, StateMachine, TypeConfig, network::Network};
+#[cfg(feature = "sim")]
+use super::Mistake;
+use super::{RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, network::Network};
 use crate::{State, propose};
 
 /// Other nodes wait 10 s for an answer. A leader that has reached no majority for half of that
@@ -63,25 +65,47 @@ pub enum RaftMetadataError {
     /// The same holds here.
     #[error("the metadata group did not answer in time")]
     TooSlow(#[from] TimedOut),
+    #[error("this node leads the metadata group, but it reaches no majority")]
+    NoMajority,
     #[error("the metadata group refused the request")]
     Refused(#[source] Box<dyn Error + Send + Sync>),
     #[error("the change has no outcome")]
     NoOutcome,
 }
 
-impl<E> From<RaftError<TypeConfig, E>> for RaftMetadataError
-where
-    E: Error + TryAsRef<ForwardToLeader<TypeConfig>> + Send + Sync + 'static,
-{
+impl<E: Into<Self>> From<RaftError<TypeConfig, E>> for RaftMetadataError {
     fn from(error: RaftError<TypeConfig, E>) -> Self {
         match error {
             RaftError::Fatal(error) => Self::Stopped(error),
-            RaftError::APIError(error) => match error.try_as_ref() {
-                Some(ForwardToLeader { leader_node, .. }) => Self::NotLeader {
-                    leader: leader_node.as_ref().map(|leader| leader.node_id),
-                },
-                None => Self::Refused(error.into()),
-            },
+            RaftError::APIError(error) => error.into(),
+        }
+    }
+}
+
+impl From<ForwardToLeader<TypeConfig>> for RaftMetadataError {
+    fn from(error: ForwardToLeader<TypeConfig>) -> Self {
+        Self::NotLeader {
+            leader: error.leader_node.map(|leader| leader.node_id),
+        }
+    }
+}
+
+impl From<ClientWriteError<TypeConfig>> for RaftMetadataError {
+    fn from(error: ClientWriteError<TypeConfig>) -> Self {
+        match error {
+            ClientWriteError::ForwardToLeader(error)
+            | ClientWriteError::LogEntryDiscarded(error) => error.into(),
+            ClientWriteError::ChangeMembershipError(_)
+            | ClientWriteError::PreconditionFailed(_) => Self::Refused(error.into()),
+        }
+    }
+}
+
+impl From<LinearizableReadError<TypeConfig>> for RaftMetadataError {
+    fn from(error: LinearizableReadError<TypeConfig>) -> Self {
+        match error {
+            LinearizableReadError::ForwardToLeader(error) => error.into(),
+            LinearizableReadError::QuorumNotEnough(_) => Self::NoMajority,
         }
     }
 }
@@ -89,9 +113,9 @@ where
 impl From<RaftMetadataError> for StoreError {
     fn from(error: RaftMetadataError) -> Self {
         match error {
-            RaftMetadataError::NotLeader { .. } | RaftMetadataError::TooSlow(_) => {
-                Self::Unavailable(error.into())
-            }
+            RaftMetadataError::NotLeader { .. }
+            | RaftMetadataError::TooSlow(_)
+            | RaftMetadataError::NoMajority => Self::Unavailable(error.into()),
             RaftMetadataError::Storage(_)
             | RaftMetadataError::Settings(_)
             | RaftMetadataError::Address(_)
@@ -123,18 +147,30 @@ impl RaftMetadata {
         folder: PathBuf,
         settings: RaftSettings,
     ) -> Result<Self, RaftMetadataError> {
+        let storage = RaftStorage::open(env.clone(), folder).await?;
+        Self::start(env, settings, storage).await
+    }
+
+    pub(super) async fn start(
+        env: Env,
+        settings: RaftSettings,
+        storage: RaftStorage,
+    ) -> Result<Self, RaftMetadataError> {
         let config = Arc::new(settings.config()?);
         let RaftStorage {
             instance_id,
             log,
             state_machine: state,
-        } = RaftStorage::open(env.clone(), folder).await?;
+        } = storage;
         let network = Network::new(env.clone());
+        let seed = u64::from_le_bytes(env.random_bytes());
         let raft = Raft::new(instance_id, config, network, log, state.clone());
-        let raft = raft.await.map_err(|error| match error {
-            RaftError::Fatal(error) => RaftMetadataError::Stopped(error),
-            RaftError::APIError(error) => RaftMetadataError::Settings(error),
-        })?;
+        let raft = Runtime::scope(seed, raft)
+            .await
+            .map_err(|error| match error {
+                RaftError::Fatal(error) => RaftMetadataError::Stopped(error),
+                RaftError::APIError(error) => RaftMetadataError::Settings(error),
+            })?;
         let RaftSettings { node_id, nodes, .. } = settings;
         info!(%node_id, %instance_id, "metadata opened");
         Ok(Self {
@@ -192,6 +228,10 @@ impl RaftMetadata {
     ) -> Result<Option<T>, RaftMetadataError> {
         if let Some(found) = self.state.read(&look) {
             return Ok(Some(found));
+        }
+        #[cfg(feature = "sim")]
+        if self.state.disk.mistake == Some(Mistake::TrustOwnAbsence) {
+            return Ok(None);
         }
         let confirmed = self.raft.ensure_linearizable(ReadPolicy::ReadIndex);
         self.env.timeout(ANSWER_TIME, confirmed).await??;

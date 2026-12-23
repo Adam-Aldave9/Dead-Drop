@@ -1,0 +1,17 @@
+{
+  "seed": 1,
+  "faults": [
+    {
+      "at": 17793,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 2079
+          }
+        }
+      }
+    }
+  ]
+}

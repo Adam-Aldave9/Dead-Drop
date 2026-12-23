@@ -20,8 +20,8 @@ jobs:
       - run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
-      - run: cargo test --locked -p reel-sim --test node --no-run
-      - name: Crash one node with seeds that were never tried
+      - run: cargo test --locked -p reel-sim --test node --test cluster --no-run
+      - name: Break one node and three nodes with seeds that were never tried
         run: |
           first=$((GITHUB_RUN_NUMBER * 1000000))
           end=$((SECONDS + SECONDS_TO_TRY))
@@ -29,12 +29,18 @@ jobs:
           while ((SECONDS < end)); do
             seeds="$first..$((first + 500))"
             echo "seeds $seeds"
-            if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --test node \
-              crashes::an_upload -- --nocapture > run.log 2>&1; then
+            if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --no-fail-fast \
+              --test node --test cluster -- --nocapture \
+              crashes::an_upload nothing_is_lost > run.log 2>&1; then
               failed=1
               cat run.log
-              grep '^failed seeds' run.log >> "$GITHUB_STEP_SUMMARY" || true
             fi
             first=$((first + 500))
           done
           exit $failed
+      - name: Show the runs to save in sim/schedules
+        if: failure()
+        run: |
+          git ls-files --others sim/schedules | while read -r run; do
+            printf '`%s`\n```json\n%s\n```\n' "$run" "$(cat "$run")" >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -9,6 +9,8 @@ mod state;
 
 pub use local::LocalMetadata;
 pub use log::LogError;
+#[cfg(feature = "sim")]
+pub use raft::Mistake;
 pub use raft::{
     GroupMetadata, LogStore, Member, RaftMetadata, RaftMetadataError, RaftSettings, RaftStorage,
     RaftStorageError, StateMachine, TypeConfig,

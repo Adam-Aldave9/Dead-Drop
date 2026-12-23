@@ -83,6 +83,11 @@ impl State {
         &self.cluster_map
     }
 
+    #[cfg(feature = "sim")]
+    pub(crate) fn forget_answer(&mut self, request_id: RequestId) {
+        self.answers.remove(&request_id);
+    }
+
     fn advance(&mut self, proposed_at: Timestamp) {
         let now = self.now.max(proposed_at);
         self.now = now;

@@ -41,6 +41,9 @@ pub enum Change {
         media_type: String,
         object: Object,
     },
+    DeleteVideo {
+        video_id: VideoId,
+    },
 }
 
 /// The answer to a change. A repeated request gets the same one again.

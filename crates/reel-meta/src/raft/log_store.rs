@@ -5,13 +5,15 @@ use openraft::{
     storage::{IOFlushed, RaftLogStorage},
 };
 
+#[cfg(feature = "sim")]
+use super::Mistake;
 use super::{LogEntry, LogId, StoreHandle, TypeConfig, Vote};
 
 /// The log and the vote. openraft waits for each write before it asks for the next one, so
 /// they reach the disk in that order.
 #[derive(Clone)]
 pub struct LogStore {
-    disk: StoreHandle,
+    pub(super) disk: StoreHandle,
 }
 
 impl LogStore {
@@ -46,6 +48,10 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     }
 
     async fn save_vote(&mut self, vote: &Vote) -> io::Result<()> {
+        #[cfg(feature = "sim")]
+        if self.disk.mistake == Some(Mistake::ForgetVote) {
+            return Ok(());
+        }
         let vote = *vote;
         self.disk.run(move |store| store.save_vote(&vote)).await
     }
@@ -66,6 +72,14 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         I::IntoIter: OptionalSend,
     {
         let entries: Vec<_> = entries.into_iter().collect();
+        #[cfg(feature = "sim")]
+        if self.disk.mistake == Some(Mistake::AcknowledgeUnsynced) {
+            self.disk
+                .run(move |store| store.append_unsynced(&entries))
+                .await?;
+            callback.io_completed(Ok(()));
+            return Ok(());
+        }
         self.disk.run(move |store| store.append(&entries)).await?;
         callback.io_completed(Ok(()));
         Ok(())

@@ -9,6 +9,11 @@ description = "Runs Reel on a simulated network, disk and clock"
 workspace = true
 
 [dependencies]
+reel-env = { workspace = true, features = ["sim"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 turmoil.workspace = true
 
 [dev-dependencies]
@@ -20,13 +25,10 @@ hyper-util.workspace = true
 openraft.workspace = true
 proptest.workspace = true
 reel-cli.workspace = true
-reel-env = { workspace = true, features = ["sim"] }
-reel-meta.workspace = true
+reel-meta = { workspace = true, features = ["sim"] }
 reel-rpc.workspace = true
 reel-storage.workspace = true
 reel-types.workspace = true
 reeld.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

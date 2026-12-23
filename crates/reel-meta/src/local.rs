@@ -1,21 +1,16 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
-    time::Duration,
 };
 
 use reel_env::Env;
 use reel_types::{
-    Change, Command, Entry, Metadata, Outcome, Reply, RequestId, StoreError, Timestamp, Upload,
-    UploadId, Video, VideoId,
+    Change, Metadata, Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video, VideoId,
 };
 use tokio::sync::watch;
 use tracing::{error, info};
 
-use crate::{LogError, State, apply, log::Log};
-
-/// Garbage collection relies on this. Never change it without checking its other two limits.
-const UPLOAD_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+use crate::{LogError, State, apply, log::Log, propose};
 
 /// The metadata of a single node, kept in memory and in a log on its own disk.
 pub struct LocalMetadata {
@@ -86,13 +81,7 @@ impl Shared {
         // Put back only after it worked, so an error or a panic ends the log for good.
         let open = slot.take().ok_or(LogError::Stopped)?;
 
-        // A clock that was set back must not shorten the life of a new upload.
-        let now = self.env.clock.now().max(self.state().now());
-        let entry = Entry {
-            request_id,
-            proposed_at: now,
-            command: self.command(change, now),
-        };
+        let entry = propose::entry(&self.env, self.state().now(), request_id, change);
         if let Err(error) = open.log.append(&entry) {
             error!(%error, "the metadata log failed");
             return Err(error.into());
@@ -101,27 +90,6 @@ impl Shared {
 
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         Ok(apply(&mut state, entry))
-    }
-
-    fn command(&self, change: Change, now: Timestamp) -> Command {
-        match change {
-            Change::OpenUpload => Command::OpenUpload {
-                upload_id: UploadId::from_bytes(self.env.random_bytes()),
-                deadline: now.saturating_add(UPLOAD_LIFETIME),
-            },
-            Change::CommitVideo {
-                upload_id,
-                title,
-                media_type,
-                object,
-            } => Command::CommitVideo {
-                upload_id,
-                video_id: VideoId::from_bytes(self.env.random_bytes()),
-                title,
-                media_type,
-                object,
-            },
-        }
     }
 }
 

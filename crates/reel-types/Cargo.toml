@@ -7,6 +7,10 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Numbers instances, as openraft's storage suites do. Changes nothing else.
+testing = []
+
 [dependencies]
 blake3.workspace = true
 bytes.workspace = true

@@ -3,8 +3,14 @@
 mod backend;
 mod local;
 mod log;
+mod propose;
+mod raft;
 mod state;
 
 pub use local::LocalMetadata;
 pub use log::LogError;
+pub use raft::{
+    GroupMetadata, LogStore, Member, RaftMetadata, RaftMetadataError, RaftSettings, RaftStorage,
+    RaftStorageError, StateMachine, TypeConfig,
+};
 pub use state::{State, apply};

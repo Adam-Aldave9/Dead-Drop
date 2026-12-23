@@ -2,6 +2,7 @@
 //! state that it leads to is in memory.
 
 mod group;
+mod group_metadata;
 mod log_store;
 mod metadata;
 mod network;
@@ -21,6 +22,7 @@ use reel_env::Env;
 use reel_types::{Entry, InstanceId, NodeId, Outcome};
 use serde::{Deserialize, Serialize};
 
+pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
 pub use state_machine::StateMachine;

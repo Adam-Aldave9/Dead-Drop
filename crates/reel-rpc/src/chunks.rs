@@ -18,7 +18,7 @@ use crate::{
         ConfirmReply, ConfirmRequest, GetPart, GetRequest, PutHeader, PutPart, PutReply, PutResult,
         StoredSize, chunks_client::ChunksClient, chunks_server, get_part, put_part,
     },
-    server::internal,
+    server::failure,
 };
 
 /// The chunks of one other node.
@@ -159,8 +159,12 @@ impl chunks_server::Chunks for ChunksService {
             Ok(()) => PutResult::Stored,
             Err(StoreError::WrongHash(_)) => PutResult::WrongHash,
             Err(StoreError::Full) => PutResult::Full,
-            Err(error @ (StoreError::NotFound(_) | StoreError::Failed(_))) => {
-                return Err(internal(&error));
+            Err(
+                error @ (StoreError::NotFound(_)
+                | StoreError::Unavailable(_)
+                | StoreError::Failed(_)),
+            ) => {
+                return Err(failure(&error));
             }
         };
         Ok(Response::new(PutReply {
@@ -173,8 +177,13 @@ impl chunks_server::Chunks for ChunksService {
         let data = match self.0.get(id).await {
             Ok(data) => Some(data),
             Err(StoreError::NotFound(_)) => None,
-            Err(error @ (StoreError::WrongHash(_) | StoreError::Full | StoreError::Failed(_))) => {
-                return Err(internal(&error));
+            Err(
+                error @ (StoreError::WrongHash(_)
+                | StoreError::Full
+                | StoreError::Unavailable(_)
+                | StoreError::Failed(_)),
+            ) => {
+                return Err(failure(&error));
             }
         };
         let size = match &data {
@@ -193,11 +202,7 @@ impl chunks_server::Chunks for ChunksService {
     ) -> Result<Response<ConfirmReply>, Status> {
         let ids = request.into_inner().ids;
         let ids = ids.iter().map(chunk_id).collect::<Result<_, _>>()?;
-        let sizes = self
-            .0
-            .confirm(ids)
-            .await
-            .map_err(|error| internal(&error))?;
+        let sizes = self.0.confirm(ids).await.map_err(|error| failure(&error))?;
         Ok(Response::new(ConfirmReply {
             sizes: sizes.into_iter().map(|size| StoredSize { size }).collect(),
         }))

@@ -82,6 +82,9 @@ pub enum StoreError {
     WrongHash(ChunkId),
     #[error("no room is left for chunks")]
     Full,
+    /// Worth repeating, with the same request ID. A change may have happened all the same.
+    #[error("the store cannot answer right now")]
+    Unavailable(#[source] Box<dyn Error + Send + Sync>),
     #[error("the store failed")]
     Failed(#[source] Box<dyn Error + Send + Sync>),
 }

@@ -84,7 +84,9 @@ impl ApiError {
                 StoreError::NotFound(_) | StoreError::WrongHash(_) | StoreError::Failed(_),
             )
             | Self::JobLost(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Stopping(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Store(StoreError::Unavailable(_)) | Self::Stopping(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         }
     }
 }

@@ -22,16 +22,17 @@ use openraft::{
     raft::VoteRequest,
 };
 use reel_env::{Connection, Env, Listener};
-use reel_rpc::{Json, RemoteRaft, RpcError, Services};
+use reel_rpc::{Json, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
     Change, ChunkId, Chunks, InstanceId, MAX_CHUNKS, Metadata, NodeId, Object, Outcome, Reply,
-    RequestId, StoreError, Upload, VideoId,
+    RequestId, StoreError, Upload, UploadId, VideoId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
 
 use super::{
-    Member, RaftMetadata, RaftMetadataError, RaftSettings, TypeConfig, Vote, network::Network,
+    GroupMetadata, Member, RaftMetadata, RaftMetadataError, RaftSettings, TypeConfig, Vote,
+    network::Network,
 };
 use crate::State;
 
@@ -41,6 +42,10 @@ const RARELY: u64 = 5_000;
 const NODES: [u64; 3] = [1, 2, 3];
 
 type Addresses = BTreeMap<NodeId, String>;
+
+fn request_id(number: u8) -> RequestId {
+    RequestId::from_bytes([number; 16])
+}
 
 struct NoChunks;
 
@@ -81,6 +86,8 @@ async fn free_address(env: &Env) -> String {
 
 struct Node {
     metadata: Arc<RaftMetadata>,
+    /// What its clients see.
+    group: Arc<GroupMetadata>,
     runtime: Runtime,
 }
 
@@ -98,7 +105,7 @@ impl Node {
         };
         let listen: SocketAddr = listen.parse().unwrap();
         let folder = folder.path().to_owned();
-        let metadata = runtime.block_on(async {
+        let (metadata, group) = runtime.block_on(async {
             let env = Env::real();
             let listener = env.network.listen(listen).await.unwrap();
             let metadata = RaftMetadata::open(env, folder, settings).await.unwrap();
@@ -111,14 +118,18 @@ impl Node {
             tokio::spawn(reel_rpc::serve(accept(listener), services, pending()));
             let creator = Arc::clone(&metadata);
             tokio::spawn(async move { creator.create_group().await.unwrap() });
-            metadata
+            let group = GroupMetadata::new(Arc::clone(&metadata)).unwrap();
+            (metadata, Arc::new(group))
         });
-        Self { metadata, runtime }
+        Self {
+            metadata,
+            group,
+            runtime,
+        }
     }
 
     fn propose(&self, request: u8, change: Change) -> Result<Outcome, RaftMetadataError> {
-        let request_id = RequestId::from_bytes([request; 16]);
-        let proposed = self.metadata.propose(request_id, change);
+        let proposed = self.metadata.propose(request_id(request), change);
         self.runtime.block_on(proposed)
     }
 
@@ -224,8 +235,12 @@ impl Cluster {
     }
 
     fn kill(&mut self, number: u64) {
-        let Node { metadata, runtime } = self.running.remove(&number).unwrap();
-        drop(metadata);
+        let Node {
+            metadata,
+            group,
+            runtime,
+        } = self.running.remove(&number).unwrap();
+        drop((metadata, group));
         runtime.shutdown_timeout(PATIENCE);
     }
 
@@ -267,6 +282,17 @@ impl Cluster {
         self.wait("a change is accepted", |cluster| {
             let mut nodes = cluster.running.values();
             nodes.find_map(|node| node.propose(request, change.clone()).ok())
+        })
+    }
+
+    /// Asks one node, and repeats the request until there is an answer, as a client does.
+    fn ask<T>(&self, number: u64, ask: impl Fn(&GroupMetadata) -> Reply<'_, T>) -> T {
+        let node = &self.running[&number];
+        self.wait("the node answers", |_| {
+            match node.runtime.block_on(ask(&node.group)) {
+                Err(StoreError::Unavailable(_)) => None,
+                answer => Some(answer.unwrap()),
+            }
         })
     }
 
@@ -568,15 +594,135 @@ fn only_the_leader_says_that_a_video_does_not_exist() {
         assert_eq!(find(video).unwrap().unwrap().id, video);
         match find(unknown) {
             Ok(None) => assert_eq!(*number, leader),
-            Err(StoreError::Failed(error)) => {
-                let error = error.downcast::<RaftMetadataError>().unwrap();
-                let RaftMetadataError::NotLeader { leader: named } = *error else {
-                    panic!("{error:?}");
-                };
+            Err(RaftMetadataError::NotLeader { leader: named }) => {
                 assert_eq!(named, Some(NodeId::new(leader)));
                 assert_ne!(*number, leader);
             }
             other => panic!("{other:?}"),
         }
     }
+}
+
+#[test]
+fn a_client_can_use_any_node() {
+    let cluster = Cluster::started(RARELY);
+    let unknown = [9; 16];
+    for (request, [first, second, third]) in [(10, [1, 2, 3]), (20, [2, 3, 1]), (30, [3, 1, 2])] {
+        let opened = cluster.ask(first, |node| {
+            node.propose(request_id(request), Change::OpenUpload)
+        });
+        let Outcome::UploadOpened(upload) = opened else {
+            panic!("{opened:?}");
+        };
+        let found = cluster.ask(second, |node| node.upload(upload.id));
+        assert_eq!(found.as_ref(), Some(&upload));
+
+        let commit = |node: u64| {
+            cluster.ask(node, |node| {
+                let change = Change::CommitVideo {
+                    upload_id: upload.id,
+                    title: "Talk".into(),
+                    media_type: "video/mp4".into(),
+                    object: Object::new(1, 1, vec![ChunkId::of(b"chunk")]).unwrap(),
+                };
+                node.propose(request_id(request + 1), change)
+            })
+        };
+        let committed = commit(second);
+        let Outcome::VideoCommitted(id) = committed else {
+            panic!("{committed:?}");
+        };
+        assert_eq!(commit(third), committed);
+        let video = cluster.ask(first, |node| node.video(id));
+        assert_eq!(video.unwrap().id, id);
+
+        let video = cluster.ask(first, |node| node.video(VideoId::from_bytes(unknown)));
+        assert_eq!(video, None);
+        let upload = cluster.ask(first, |node| node.upload(UploadId::from_bytes(unknown)));
+        assert_eq!(upload, None);
+    }
+    assert_eq!(cluster.settle().videos().len(), 3);
+}
+
+#[test]
+fn a_node_that_does_not_lead_refuses_what_other_nodes_ask() {
+    let cluster = Cluster::started(RARELY);
+    cluster.wait("a follower refuses a change", |cluster| {
+        let refused = cluster.runtime.block_on(async {
+            let address = cluster.address(cluster.follower());
+            let follower = RemoteMetadata::new(cluster.env.clone(), address).unwrap();
+            Metadata::propose(&follower, request_id(1), Change::OpenUpload).await
+        });
+        matches!(refused, Err(StoreError::Unavailable(_))).then_some(())
+    });
+}
+
+#[test]
+fn a_node_that_is_alone_shows_what_it_has_and_refuses_the_rest() {
+    let mut cluster = Cluster::started(RARELY);
+    let upload = cluster.open_upload(1);
+    let video = cluster.commit_video(2, &upload, 1);
+    cluster.settle();
+    let alone = cluster.follower();
+    for number in NODES.into_iter().filter(|number| *number != alone) {
+        cluster.kill(number);
+    }
+
+    let Node { group, runtime, .. } = &cluster.running[&alone];
+    let found = runtime.block_on(group.video(video)).unwrap();
+    assert_eq!(found.unwrap().id, video);
+    assert_eq!(runtime.block_on(group.videos()).unwrap().len(), 1);
+
+    let missing = runtime.block_on(group.video(VideoId::from_bytes([9; 16])));
+    assert!(
+        matches!(missing, Err(StoreError::Unavailable(_))),
+        "{missing:?}"
+    );
+    let refused = runtime.block_on(group.propose(request_id(3), Change::OpenUpload));
+    assert!(
+        matches!(refused, Err(StoreError::Unavailable(_))),
+        "{refused:?}"
+    );
+}
+
+/// On a laptop, the leader dies before it has the change, twice between the commit and its
+/// answer, and once after both.
+#[test]
+fn a_change_that_was_passed_on_to_a_dying_leader_counts_once() {
+    thread::scope(|scope| {
+        for delay in [0, 20, 60, 150].map(Duration::from_millis) {
+            scope.spawn(move || lose_the_leader_after(delay));
+        }
+    });
+}
+
+fn lose_the_leader_after(delay: Duration) {
+    let mut cluster = Cluster::started(RARELY);
+    cluster.open_upload(1);
+    cluster.settle();
+    let leader = cluster.leader();
+    let survivors: Vec<_> = NODES.into_iter().filter(|n| *n != leader).collect();
+
+    let node = &cluster.running[&survivors[0]];
+    let group = Arc::clone(&node.group);
+    let first = node
+        .runtime
+        .spawn(async move { group.propose(request_id(2), Change::OpenUpload).await });
+    cluster.pause(delay);
+    cluster.kill(leader);
+    let first = cluster.runtime.block_on(first).unwrap();
+
+    let repeat = |number| {
+        cluster.ask(number, |node| {
+            node.propose(request_id(2), Change::OpenUpload)
+        })
+    };
+    let outcome = repeat(survivors[1]);
+    assert_eq!(repeat(survivors[0]), outcome);
+    match first {
+        Ok(first) => assert_eq!(first, outcome),
+        Err(error) => assert!(matches!(error, StoreError::Unavailable(_)), "{error:?}"),
+    }
+    let state = serde_json::to_value(cluster.settle()).unwrap();
+    assert_eq!(state["uploads"].as_object().unwrap().len(), 2);
 }

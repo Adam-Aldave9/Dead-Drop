@@ -233,7 +233,9 @@ async fn open_upload(metadata: &dyn Metadata, request_id: RequestId) -> Upload {
 #[track_caller]
 fn rpc_error<T: std::fmt::Debug>(result: Result<T, StoreError>) -> RpcError {
     match result {
-        Err(StoreError::Failed(source)) => *source.downcast().unwrap(),
+        Err(StoreError::Unavailable(source) | StoreError::Failed(source)) => {
+            *source.downcast().unwrap()
+        }
         other => panic!("{other:?}"),
     }
 }

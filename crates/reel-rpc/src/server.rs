@@ -15,7 +15,7 @@ use tonic::{
     Status,
     transport::{self, Server, server::Connected},
 };
-use tracing::error;
+use tracing::{debug, error};
 
 use crate::{
     Raft,
@@ -58,9 +58,15 @@ pub async fn serve(
 }
 
 /// The caller only learns that it failed. The reason stays in this node's log.
-pub(crate) fn internal(error: &StoreError) -> Status {
-    error!(error = error as &dyn Error, "cannot answer another node");
-    Status::internal(error.to_string())
+pub(crate) fn failure(error: &StoreError) -> Status {
+    let reason = error as &dyn Error;
+    if let StoreError::Unavailable(_) = error {
+        debug!(error = reason, "cannot answer another node right now");
+        Status::unavailable(error.to_string())
+    } else {
+        error!(error = reason, "cannot answer another node");
+        Status::internal(error.to_string())
+    }
 }
 
 /// A connection in the form that tonic accepts.

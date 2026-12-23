@@ -88,14 +88,25 @@ where
 
 impl From<RaftMetadataError> for StoreError {
     fn from(error: RaftMetadataError) -> Self {
-        Self::Failed(error.into())
+        match error {
+            RaftMetadataError::NotLeader { .. } | RaftMetadataError::TooSlow(_) => {
+                Self::Unavailable(error.into())
+            }
+            RaftMetadataError::Storage(_)
+            | RaftMetadataError::Settings(_)
+            | RaftMetadataError::Address(_)
+            | RaftMetadataError::Stopped(_)
+            | RaftMetadataError::Refused(_)
+            | RaftMetadataError::NoOutcome => Self::Failed(error.into()),
+        }
     }
 }
 
 /// The metadata that this node shares with the rest of its Raft group.
 ///
 /// Only the leader accepts changes, and only the leader can say that something does not exist.
-/// Every node can show what it has.
+/// Every node can show what it has. [`GroupMetadata`](super::GroupMetadata) asks the leader for
+/// the rest.
 pub struct RaftMetadata {
     pub(super) env: Env,
     pub(super) node_id: NodeId,
@@ -165,6 +176,15 @@ impl RaftMetadata {
         written.await??.data.ok_or(RaftMetadataError::NoOutcome)
     }
 
+    pub(super) async fn video(&self, id: VideoId) -> Result<Option<Arc<Video>>, RaftMetadataError> {
+        self.find(|state| state.video(id)).await
+    }
+
+    pub(super) async fn upload(&self, id: UploadId) -> Result<Option<Upload>, RaftMetadataError> {
+        self.find(|state| state.upload(id, self.env.clock.now()))
+            .await
+    }
+
     /// Looks again as the leader before it answers `None`, because this node may be behind.
     async fn find<T>(
         &self,
@@ -185,7 +205,7 @@ impl Metadata for RaftMetadata {
     }
 
     fn video(&self, id: VideoId) -> Reply<'_, Option<Arc<Video>>> {
-        Box::pin(async move { Ok(self.find(|state| state.video(id)).await?) })
+        Box::pin(async move { Ok(self.video(id).await?) })
     }
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
@@ -193,9 +213,6 @@ impl Metadata for RaftMetadata {
     }
 
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {
-        Box::pin(async move {
-            let find = self.find(|state| state.upload(id, self.env.clock.now()));
-            Ok(find.await?)
-        })
+        Box::pin(async move { Ok(self.upload(id).await?) })
     }
 }

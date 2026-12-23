@@ -2,7 +2,7 @@ use std::error::Error;
 
 use reel_env::{JobLost, TimedOut};
 use reel_types::{InvalidObject, StoreError};
-use tonic::Status;
+use tonic::{Code, Status};
 
 /// Why a call to another node brought no usable answer.
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +58,15 @@ impl From<Status> for RpcError {
 
 impl From<RpcError> for StoreError {
     fn from(error: RpcError) -> Self {
-        Self::Failed(error.into())
+        match &error {
+            RpcError::Connection(_) | RpcError::TooSlow(_) => Self::Unavailable(error.into()),
+            RpcError::Failed(status) if status.code() == Code::Unavailable => {
+                Self::Unavailable(error.into())
+            }
+            RpcError::Failed(_) | RpcError::Malformed(_) | RpcError::JobLost(_) => {
+                Self::Failed(error.into())
+            }
+        }
     }
 }
 

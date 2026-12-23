@@ -11,12 +11,11 @@ use reel_types::{
 use tokio::{sync::Notify, task::JoinSet};
 
 use crate::{
-    LARGE_PART, LARGE_VIDEO, PART, chunk_path,
+    LARGE_PART, LARGE_VIDEO, NO_LIMIT, PART, chunk_path,
     client::{Client, commit, mp4, original, part, request, with},
     config, create_data_dir, file, start_node,
 };
 
-const NO_LIMIT: u64 = u64::MAX;
 const TWELVE_HOURS: u64 = 12 * 60 * 60;
 
 /// Runs a client against a node with parts of [`PART`] bytes.

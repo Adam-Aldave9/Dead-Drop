@@ -103,6 +103,41 @@ fn a_power_cut_loses_whatever_was_not_synced() {
 }
 
 #[test]
+fn syncing_a_folder_does_not_save_its_own_name() {
+    let folder = Path::new("/folder");
+    let fill = |env: &Env, name: &str| {
+        env.disk.create_dir(folder).unwrap();
+        env.disk.create_dir(&folder.join("inner")).unwrap();
+        let file = env.disk.create_new(&folder.join(name)).unwrap();
+        file.write_at(0, b"data").unwrap();
+        file.sync().unwrap();
+        env.disk.sync_dir(folder).unwrap();
+    };
+    across_a_power_cut(
+        1,
+        move |env| fill(env, "first"),
+        move |env| {
+            assert!(names(env).is_empty());
+            let missing = env.disk.open(&folder.join("first")).unwrap_err();
+            assert_eq!(missing.kind(), ErrorKind::NotFound);
+            // A new folder does not bring the old files back.
+            fill(env, "second");
+            let entries = env.disk.read_dir(folder).unwrap();
+            let paths: Vec<_> = entries.iter().map(|entry| &entry.path).collect();
+            assert_eq!(paths, [&folder.join("inner"), &folder.join("second")]);
+        },
+    );
+    across_a_power_cut(
+        1,
+        move |env| {
+            fill(env, "first");
+            env.disk.sync_dir(Path::new("/")).unwrap();
+        },
+        move |env| assert_eq!(env.disk.read_dir(folder).unwrap().len(), 2),
+    );
+}
+
+#[test]
 fn an_unsynced_write_can_survive_in_part() {
     let survived: BTreeSet<usize> = (0..30)
         .map(|seed| {

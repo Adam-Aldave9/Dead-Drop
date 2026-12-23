@@ -9,18 +9,41 @@ use std::{
 use reel_env::{BoxFuture, Connection, Listener, Network};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// The first line of each request, for a client that uses a new connection every time.
-pub type Requests = Arc<Mutex<Vec<String>>>;
+/// What a client sent and got back, if it uses a new connection for every request.
+pub type Exchanges = Arc<Mutex<Vec<Arc<Mutex<Exchange>>>>>;
 
-/// Notes what really goes out, whatever the client says about it.
+#[derive(Default)]
+pub struct Exchange {
+    /// The first line of the request.
+    pub request: String,
+    answer: Vec<u8>,
+}
+
+impl Exchange {
+    /// The status and the body, once all of it has arrived.
+    pub fn answer(&self) -> Option<(u16, &[u8])> {
+        let end = self
+            .answer
+            .windows(4)
+            .position(|four| four == b"\r\n\r\n")?;
+        let (head, body) = (str::from_utf8(&self.answer[..end]).unwrap(), end + 4);
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        let (_, length) = head.split_once("content-length: ").unwrap();
+        let length: usize = length.lines().next().unwrap().parse().unwrap();
+        Some((status, self.answer.get(body..body + length)?))
+    }
+}
+
+/// Notes what really goes out and comes back, whatever the client says about it.
 pub struct WatchedNetwork {
     pub network: Arc<dyn Network>,
-    pub requests: Requests,
+    pub exchanges: Exchanges,
 }
 
 struct WatchedStream {
     stream: Connection,
-    requests: Requests,
+    exchanges: Exchanges,
+    exchange: Arc<Mutex<Exchange>>,
     started: bool,
 }
 
@@ -33,7 +56,8 @@ impl Network for WatchedNetwork {
         Box::pin(async move {
             Ok(Box::new(WatchedStream {
                 stream: self.network.connect(host, port).await?,
-                requests: Arc::clone(&self.requests),
+                exchanges: Arc::clone(&self.exchanges),
+                exchange: Arc::default(),
                 started: false,
             }) as Connection)
         })
@@ -46,7 +70,11 @@ impl AsyncRead for WatchedStream {
         context: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(context, buffer)
+        let before = buffer.filled().len();
+        let result = Pin::new(&mut self.stream).poll_read(context, buffer);
+        let received = &buffer.filled()[before..];
+        self.exchange.lock().unwrap().answer.extend(received);
+        result
     }
 }
 
@@ -60,7 +88,9 @@ impl AsyncWrite for WatchedStream {
             self.started = true;
             let line = data.split(|byte| *byte == b'\r').next().unwrap();
             let line = String::from_utf8(line.to_vec()).unwrap();
-            self.requests.lock().unwrap().push(line);
+            self.exchange.lock().unwrap().request = line;
+            let exchange = Arc::clone(&self.exchange);
+            self.exchanges.lock().unwrap().push(exchange);
         }
         Pin::new(&mut self.stream).poll_write(context, data)
     }

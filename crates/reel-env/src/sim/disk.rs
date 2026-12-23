@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    io,
+    io, mem,
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -9,6 +9,10 @@ use std::{
 use turmoil::fs::shim::std::fs;
 
 use crate::{DirEntry, Disk, EntryKind, File, Lock};
+
+/// Never synced, so it is gone after a power cut.
+const POWER: &str = "/.sim/power";
+const HIDDEN: &str = "/.sim";
 
 /// The disk of the turmoil host that uses it. Unsynced data is lost when the host crashes.
 #[derive(Debug, Clone, Default)]
@@ -28,6 +32,9 @@ pub enum Fault {
 #[derive(Debug, Default)]
 struct State {
     locked: BTreeSet<PathBuf>,
+    /// Folders whose names a power cut would take. turmoil already saves such a name when
+    /// the folder itself is synced, but a real disk promises it only for the folder above.
+    unsaved: BTreeSet<PathBuf>,
     plan: Option<Plan>,
 }
 
@@ -61,6 +68,10 @@ impl SimDisk {
         });
     }
 
+    pub fn fault_reached(&self) -> bool {
+        self.state().plan.as_ref().is_some_and(|plan| plan.reached)
+    }
+
     /// Ends the fault, and returns whether any call reached it.
     pub fn repair(&self) -> bool {
         self.state().plan.take().is_some_and(|plan| plan.reached)
@@ -71,7 +82,16 @@ impl SimDisk {
     }
 
     fn call(&self) -> io::Result<()> {
+        // A node that is still open when its simulation ends has no disk any more.
+        if !turmoil::in_simulation() {
+            return Err(io::Error::other("the simulation is over"));
+        }
         let mut state = self.state();
+        if !state.unsaved.is_empty() && !fs::exists(POWER) {
+            for folder in mem::take(&mut state.unsaved) {
+                remove_folder(&folder)?;
+            }
+        }
         let Some(plan) = &mut state.plan else {
             return Ok(());
         };
@@ -117,6 +137,11 @@ fn used(folder: &Path) -> io::Result<u64> {
 
 fn entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
     let mut entries = fs::read_dir(folder)?
+        .filter(|entry| {
+            !entry
+                .as_ref()
+                .is_ok_and(|entry| entry.path() == Path::new(HIDDEN))
+        })
         .map(|entry| {
             let path = entry?.path();
             let metadata = fs::symlink_metadata(&path)?;
@@ -135,6 +160,22 @@ fn entries(folder: &Path) -> io::Result<Vec<DirEntry>> {
     // turmoil lists them in a different order in every run.
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+/// Does this for good, and only right after a power cut, when nothing else is unsynced.
+fn remove_folder(folder: &Path) -> io::Result<()> {
+    if !fs::exists(folder) {
+        return Ok(());
+    }
+    for entry in entries(folder)? {
+        match entry.kind {
+            EntryKind::Folder => remove_folder(&entry.path)?,
+            EntryKind::File { .. } | EntryKind::Other => fs::remove_file(&entry.path)?,
+        }
+    }
+    fs::sync_dir(folder)?;
+    fs::remove_dir(folder)?;
+    folder.parent().map_or(Ok(()), fs::sync_dir)
 }
 
 /// turmoil reports most errors without a kind, unlike a real disk.
@@ -174,7 +215,15 @@ impl Disk for SimDisk {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         path.parent().map_or(Ok(()), require)?;
-        fs::create_dir(path)
+        fs::create_dir(path)?;
+        self.state().unsaved.insert(path.to_owned());
+        if !fs::exists(POWER) {
+            if !fs::exists(HIDDEN) {
+                fs::create_dir(HIDDEN)?;
+            }
+            read_and_write().create(true).open(POWER)?;
+        }
+        Ok(())
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
@@ -197,7 +246,10 @@ impl Disk for SimDisk {
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.call()?;
         require(path)?;
-        fs::sync_dir(path)
+        fs::sync_dir(path)?;
+        let mut state = self.state();
+        state.unsaved.retain(|folder| folder.parent() != Some(path));
+        Ok(())
     }
 
     fn lock(&self, path: &Path) -> io::Result<Lock> {

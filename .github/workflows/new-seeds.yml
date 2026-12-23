@@ -1,0 +1,40 @@
+name: New seeds
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crashes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUST_VERSION: 1.100.1 # Same as in Dockerfile
+      SECONDS_TO_TRY: 1800
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - run: cargo test --locked -p reel-sim --test node --no-run
+      - name: Crash one node with seeds that were never tried
+        run: |
+          first=$((GITHUB_RUN_NUMBER * 1000000))
+          end=$((SECONDS + SECONDS_TO_TRY))
+          failed=0
+          while ((SECONDS < end)); do
+            seeds="$first..$((first + 500))"
+            echo "seeds $seeds"
+            if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --test node \
+              crashes::an_upload -- --nocapture > run.log 2>&1; then
+              failed=1
+              cat run.log
+              grep '^failed seeds' run.log >> "$GITHUB_STEP_SUMMARY" || true
+            fi
+            first=$((first + 500))
+          done
+          exit $failed

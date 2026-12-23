@@ -1,4 +1,5 @@
-//! A whole node in the simulator: its HTTP API, how it stops and comes back, and `reel put`.
+//! A whole node in the simulator: its HTTP API, how it stops and comes back, `reel put`,
+//! and crashes at random moments.
 
 #![allow(
     clippy::unwrap_used,
@@ -8,6 +9,7 @@
 
 mod api;
 mod client;
+mod crashes;
 mod lifecycle;
 mod put;
 mod watched;
@@ -25,6 +27,7 @@ use reeld::Config;
 use turmoil::Sim;
 
 const DATA_DIR: &str = "/data";
+const NO_LIMIT: u64 = u64::MAX;
 const PART: u32 = 1_000;
 /// For videos that do not fit into the buffers between the node and its client.
 const LARGE_PART: u32 = 100_000;

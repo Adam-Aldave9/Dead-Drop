@@ -18,12 +18,10 @@ use reel_types::{
 use tokio::sync::Notify;
 
 use crate::{
-    LARGE_PART, LARGE_VIDEO, PART,
+    LARGE_PART, LARGE_VIDEO, NO_LIMIT, PART,
     client::{Client, commit, mp4, original, request},
     config, create_data_dir, file, start_node,
 };
-
-const NO_LIMIT: u64 = u64::MAX;
 
 #[test]
 fn a_power_cut_loses_nothing_that_was_acknowledged() {

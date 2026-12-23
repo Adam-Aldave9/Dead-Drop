@@ -24,14 +24,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use turmoil::{Sim, hold, release, sim_elapsed};
 
 use crate::{
-    PART,
+    NO_LIMIT, PART,
     client::{Client, commit, mp4, original},
     file, start_node, start_node_in,
-    watched::{Requests, WatchedNetwork},
+    watched::{Exchanges, WatchedNetwork},
 };
 
-const NO_LIMIT: u64 = u64::MAX;
-const VIDEO: &str = "/Talk.mp4";
+pub const VIDEO: &str = "/Talk.mp4";
 /// Twelve different parts, the last of them short.
 const SIZE: usize = 11_500;
 const PARTS: usize = 12;
@@ -40,20 +39,24 @@ const MINUTES_10: Duration = Duration::from_secs(600);
 const MOMENTS: u32 = 60;
 
 /// A machine that runs `reel put`.
-struct Cli {
-    env: Env,
-    requests: Requests,
+pub struct Cli {
+    pub env: Env,
+    pub exchanges: Exchanges,
 }
 
 impl Cli {
     fn new() -> Self {
-        let mut env = Env::simulated(3, SimDisk::new());
-        let requests = Requests::default();
+        Self::seeded(3)
+    }
+
+    pub fn seeded(seed: u64) -> Self {
+        let mut env = Env::simulated(seed, SimDisk::new());
+        let exchanges = Exchanges::default();
         env.network = Arc::new(WatchedNetwork {
             network: env.network,
-            requests: Arc::clone(&requests),
+            exchanges: Arc::clone(&exchanges),
         });
-        Self { env, requests }
+        Self { env, exchanges }
     }
 
     fn with_file(data: &[u8]) -> Self {
@@ -62,11 +65,11 @@ impl Cli {
         cli
     }
 
-    fn edit(&self, offset: usize, data: &[u8]) {
+    pub fn edit(&self, offset: usize, data: &[u8]) {
         edit(&self.env, offset, data);
     }
 
-    async fn put(&self) -> Result<VideoInfo, PutError> {
+    pub async fn put(&self) -> Result<VideoInfo, PutError> {
         self.put_and(|_| {}).await
     }
 
@@ -79,24 +82,29 @@ impl Cli {
     }
 
     fn count(&self, start: &str) -> usize {
-        let requests = self.requests.lock().unwrap();
-        requests
+        let exchanges = self.exchanges.lock().unwrap();
+        exchanges
             .iter()
-            .filter(|line| line.starts_with(start))
+            .filter(|exchange| exchange.lock().unwrap().request.starts_with(start))
             .count()
     }
 
     /// The parts sent since the last call, in order of their number.
     fn sent(&self) -> Vec<usize> {
-        let requests = mem::take(&mut *self.requests.lock().unwrap());
-        let part = |line: &String| {
-            let (_, rest) = line.strip_prefix("PUT ")?.split_once("/parts/")?;
-            Some(rest.split_once(' ')?.0.parse().unwrap())
-        };
-        let mut parts: Vec<_> = requests.iter().filter_map(part).collect();
+        let exchanges = mem::take(&mut *self.exchanges.lock().unwrap());
+        let mut parts: Vec<_> = exchanges
+            .iter()
+            .filter_map(|exchange| part_number(&exchange.lock().unwrap().request))
+            .collect();
         parts.sort_unstable();
         parts
     }
+}
+
+/// Which part a request sends, if it sends one.
+pub fn part_number(request: &str) -> Option<usize> {
+    let (_, rest) = request.strip_prefix("PUT ")?.split_once("/parts/")?;
+    Some(rest.split_once(' ')?.0.parse().unwrap())
 }
 
 fn edit(env: &Env, offset: usize, data: &[u8]) {
@@ -236,7 +244,7 @@ fn a_file_that_cannot_be_a_video_is_never_sent() {
         cli.edit(0, b"");
         let result = cli.put().await;
         assert!(matches!(result, Err(PutError::Empty)), "{result:?}");
-        assert!(cli.requests.lock().unwrap().is_empty());
+        assert!(cli.exchanges.lock().unwrap().is_empty());
 
         let file = cli.env.disk.open_or_create(Path::new(VIDEO)).unwrap();
         file.set_len(MAX_CHUNKS as u64 * u64::from(PART) + 1)

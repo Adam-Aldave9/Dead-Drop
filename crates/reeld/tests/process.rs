@@ -2,17 +2,18 @@
 
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
 use std::{
     io::{self, BufRead, BufReader, Read},
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicU16, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
     },
     time::Duration,
 };
@@ -25,18 +26,30 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use reel_cli::Progress;
-use reel_env::{BoxFuture, Connection, Env, Listener, Network};
+use reel_env::{BoxFuture, Connection, Env, File, Listener, Network};
 use reel_types::{
-    ChunkId, MAX_CHUNK_SIZE,
+    ChunkId, MAX_CHUNK_SIZE, NodeId,
     api::{ClusterStatus, CommitUpload, MissingParts, OpenedUpload, StoredPart, VideoInfo},
 };
 use tempfile::TempDir;
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, watch},
+    task::JoinHandle,
+};
 
 const LIMIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 const NODES: usize = 3;
 const MIB: usize = 1024 * 1024;
+/// How fast a viewer plays, which makes 40 Mbit/s.
+const BYTES_PER_SECOND: u32 = 5_000_000;
+/// A viewer gives up a connection after this long without data, as the web page's proxy does.
+const LONGEST_SILENCE: Duration = Duration::from_secs(3);
+/// The outline's player buffer. A video that gets no data for longer than this stops.
+const PLAYER_BUFFER: Duration = Duration::from_secs(12);
+const TIME_TO_ELECT: Duration = Duration::from_secs(3);
+/// How long a killed node stays away once the others have a leader.
+const TIME_AWAY: Duration = Duration::from_secs(3);
 
 /// Killed without warning when it is dropped.
 struct Node {
@@ -138,6 +151,12 @@ impl Node {
         env.timeout(LIMIT, waiting).await.unwrap()
     }
 
+    /// Returns once the process is gone, and with it the lock on its folder.
+    fn kill(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+
     /// Asks the node to stop. Returns how it ended and what it logged until then.
     fn stop(mut self) -> (ExitStatus, String) {
         let id = self.process.id().to_string();
@@ -148,21 +167,29 @@ impl Node {
         (self.process.wait().unwrap(), log)
     }
 
+    /// Asks again while the node cannot answer yet, as every client has to. A node hears of a new
+    /// cluster map up to a second after the leader.
     async fn send(
         &self,
         method: Method,
         path: &str,
         body: impl Into<Bytes>,
     ) -> (StatusCode, Bytes) {
-        let env = Env::real();
-        let exchange = async {
-            let (response, connection) = self.exchange(method, path, body).await;
-            let (head, body) = response.into_parts();
-            let body = body.collect().await.unwrap().to_bytes();
-            connection.await.unwrap().unwrap();
-            (head.status, body)
+        let (env, sent) = (Env::real(), body.into());
+        let asking = async {
+            loop {
+                let exchange = self.exchange(method.clone(), path, sent.clone());
+                let (response, connection) = exchange.await;
+                let (head, body) = response.into_parts();
+                let body = body.collect().await.unwrap().to_bytes();
+                connection.await.unwrap().unwrap();
+                if head.status != StatusCode::SERVICE_UNAVAILABLE {
+                    return (head.status, body);
+                }
+                env.clock.sleep(POLL).await;
+            }
         };
-        env.timeout(LIMIT, exchange).await.unwrap()
+        env.timeout(LIMIT, asking).await.unwrap()
     }
 
     async fn exchange(
@@ -188,8 +215,7 @@ impl Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
+        self.kill();
     }
 }
 
@@ -237,7 +263,9 @@ async fn an_upload_and_its_video_survive_kills_of_all_nodes() {
     drop(nodes);
 
     let path = format!("/v1/videos/{}/original", video.id);
-    for node in cluster.start_all().await {
+    // All three have to live until the end, because some chunks may have only two copies.
+    let nodes = cluster.start_all().await;
+    for node in &nodes {
         let (status, body) = node.send(Method::GET, &path, "").await;
         assert_eq!(status, StatusCode::OK);
         assert!(body == data);
@@ -281,11 +309,31 @@ fn a_wrong_list_of_nodes_is_refused() {
 }
 
 /// Leads to the nodes that run now, because each start gets a new port.
+#[derive(Clone)]
 struct ToNodes {
     network: Arc<dyn Network>,
     /// The hosts `0`, `1` and `2` stand for these.
     ports: Arc<[AtomicU16; NODES]>,
-    last_used: Arc<AtomicUsize>,
+    /// The last node that somebody wanted to connect to.
+    wanted: watch::Sender<usize>,
+    /// While somebody holds this, connections have to wait.
+    gate: Arc<Mutex<()>>,
+}
+
+impl ToNodes {
+    fn new(nodes: &[Node]) -> Self {
+        let ports = [0, 1, 2].map(|node: usize| AtomicU16::new(nodes[node].port));
+        Self {
+            network: Env::real().network,
+            ports: Arc::new(ports),
+            wanted: watch::Sender::default(),
+            gate: Arc::default(),
+        }
+    }
+
+    fn move_to(&self, node: usize, port: u16) {
+        self.ports[node].store(port, Ordering::Relaxed);
+    }
 }
 
 impl Network for ToNodes {
@@ -294,12 +342,18 @@ impl Network for ToNodes {
     }
 
     fn connect<'a>(&'a self, host: &'a str, _: u16) -> BoxFuture<'a, io::Result<Connection>> {
-        let node: usize = host.parse().unwrap();
-        self.last_used.store(node, Ordering::Relaxed);
-        let port = self.ports[node].load(Ordering::Relaxed);
-        self.network.connect("127.0.0.1", port)
+        Box::pin(async move {
+            let node: usize = host.parse().unwrap();
+            self.wanted.send_replace(node);
+            drop(self.gate.lock().await);
+            let port = self.ports[node].load(Ordering::Relaxed);
+            self.network.connect("127.0.0.1", port).await
+        })
     }
 }
+
+/// How [`ToNodes`] knows the three nodes.
+const GATEWAYS: &str = "http://0,http://1,http://2";
 
 #[derive(Default)]
 struct Seen {
@@ -315,28 +369,27 @@ fn block(number: usize) -> Vec<u8> {
         .collect()
 }
 
-async fn put_through_kills(mebibytes: usize) {
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("talk.mp4");
-    let mut env = Env::real();
-    let file = env.disk.create_new(&path).unwrap();
+fn create_file(folder: &Path, mebibytes: usize) -> (PathBuf, Box<dyn File>) {
+    let path = folder.join("talk.mp4");
+    let file = Env::real().disk.create_new(&path).unwrap();
     for number in 0..mebibytes {
         let offset = (number * MIB) as u64;
         file.write_at(offset, &block(number)).unwrap();
     }
+    (path, file)
+}
 
+async fn put_through_kills(mebibytes: usize) {
+    let folder = tempfile::tempdir().unwrap();
+    let (path, file) = create_file(folder.path(), mebibytes);
     let cluster = Cluster::new().await;
     let mut nodes = cluster.start_all().await;
-    let ports = [0, 1, 2].map(|node: usize| AtomicU16::new(nodes[node].port));
-    let (ports, last_used) = (Arc::new(ports), Arc::new(AtomicUsize::new(0)));
+    let network = ToNodes::new(&nodes);
     let (report, mut seen) = watch::channel(Seen::default());
-    env.network = Arc::new(ToNodes {
-        network: env.network,
-        ports: Arc::clone(&ports),
-        last_used: Arc::clone(&last_used),
-    });
+    let mut env = Env::real();
+    env.network = Arc::new(network.clone());
     let uploading = tokio::spawn(async move {
-        let gateways = "http://0,http://1,http://2".parse().unwrap();
+        let gateways = GATEWAYS.parse().unwrap();
         let note = move |progress: Progress<'_>| {
             report.send_modify(|seen| match progress {
                 Progress::Read { .. } => {}
@@ -351,15 +404,21 @@ async fn put_through_kills(mebibytes: usize) {
     for kill in 1..=4 {
         let sent = |seen: &Seen| seen.parts_sent >= parts * kill / 6;
         seen.wait_for(sent).await.unwrap();
+        let mut wanted = network.wanted.subscribe();
+        // Otherwise the upload could be over before its gateway dies, or before that is back.
+        let closed = network.gate.lock().await;
+        wanted.changed().await.unwrap();
+        let node = *wanted.borrow();
         let failures = seen.borrow().failures;
-        let node = last_used.load(Ordering::Relaxed);
-        nodes[node].process.kill().unwrap();
-        // This fails if the upload was already over.
+        nodes[node].kill();
+        drop(closed);
         seen.wait_for(|seen| seen.failures > failures)
             .await
             .unwrap();
+        let closed = network.gate.lock().await;
         nodes[node] = cluster.start(node);
-        ports[node].store(nodes[node].port, Ordering::Relaxed);
+        network.move_to(node, nodes[node].port);
+        drop(closed);
     }
     let video = uploading.await.unwrap().unwrap().video;
     assert_eq!(video.size, (mebibytes * MIB) as u64);
@@ -391,4 +450,126 @@ async fn one_put_survives_several_kills() {
 #[ignore = "writes 4 GiB. Run it by hand, with --release"]
 async fn one_put_of_a_gibibyte_survives_several_kills() {
     put_through_kills(1024).await;
+}
+
+/// Plays a video again and again at video speed. If it breaks off, the next node has to send the
+/// rest.
+struct Viewer {
+    /// Each time the video begins, the viewer asks this node first.
+    node: usize,
+    network: ToNodes,
+    path: String,
+    file: Box<dyn File>,
+    is_over: Arc<AtomicBool>,
+}
+
+impl Viewer {
+    /// Returns the longest time without data.
+    async fn watch(self) -> Duration {
+        let env = Env::real();
+        let size = self.file.size().unwrap();
+        let (mut node, mut offset, mut expected) = (self.node, 0, Vec::new());
+        let (mut longest, mut waiting_since) = (Duration::ZERO, env.clock.instant());
+        let is_over = || self.is_over.load(Ordering::Relaxed);
+        while !is_over() {
+            let mut answer = self.ask(&env, node, offset).await;
+            while let Some(body) = &mut answer
+                && !is_over()
+                && let Ok(Some(Ok(frame))) = env.timeout(LONGEST_SILENCE, body.frame()).await
+            {
+                longest = longest.max(waiting_since.elapsed());
+                let data = frame.into_data().unwrap();
+                expected.resize(data.len(), 0);
+                self.file.read_at(offset, &mut expected).unwrap();
+                assert!(data == expected, "wrong bytes from node {node}");
+                offset += data.len() as u64;
+                let time = Duration::from_secs(1) * data.len() as u32 / BYTES_PER_SECOND;
+                env.clock.sleep(time).await;
+                waiting_since = env.clock.instant();
+            }
+            if offset == size {
+                (node, offset) = (self.node, 0);
+            } else {
+                node = (node + 1) % NODES;
+                env.clock.sleep(POLL).await;
+            }
+        }
+        longest.max(waiting_since.elapsed())
+    }
+
+    async fn ask(&self, env: &Env, node: usize, from: u64) -> Option<Incoming> {
+        let host = node.to_string();
+        let connecting = self.network.connect(&host, 0);
+        let stream = env.timeout(LONGEST_SILENCE, connecting).await.ok()?.ok()?;
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.ok()?;
+        tokio::spawn(connection);
+        let request = Request::get(&self.path)
+            .header("host", "node")
+            .header("range", format!("bytes={from}-"))
+            .body(Full::<Bytes>::default())
+            .unwrap();
+        let answering = sender.send_request(request);
+        let answer = env.timeout(LONGEST_SILENCE, answering).await.ok()?.ok()?;
+        match answer.status() {
+            StatusCode::PARTIAL_CONTENT => Some(answer.into_body()),
+            StatusCode::SERVICE_UNAVAILABLE => None,
+            status => panic!("{status} from node {node}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_plays_on_while_each_node_is_killed_in_turn() {
+    let folder = tempfile::tempdir().unwrap();
+    let (path, _) = create_file(folder.path(), 64);
+    let cluster = Cluster::new().await;
+    let mut nodes = cluster.start_all().await;
+    let network = ToNodes::new(&nodes);
+    let mut env = Env::real();
+    env.network = Arc::new(network.clone());
+    let gateways = GATEWAYS.parse().unwrap();
+    let video = reel_cli::put(env.clone(), gateways, &path, |_| {}).await;
+    let video = video.unwrap().video;
+
+    let is_over = Arc::new(AtomicBool::new(false));
+    let viewers = [0, 1, 2].map(|node| {
+        let viewer = Viewer {
+            node,
+            network: network.clone(),
+            path: format!("/v1/videos/{}/original", video.id),
+            file: env.disk.open(&path).unwrap(),
+            is_over: Arc::clone(&is_over),
+        };
+        tokio::spawn(viewer.watch())
+    });
+
+    let mut elections = Vec::new();
+    // It starts with the leader, so that at least one of the kills causes an election.
+    let first = nodes[0].wait_for_cluster().await.leader.unwrap();
+    for kill in 0..NODES {
+        let victim = (first.get() as usize - 1 + kill) % NODES;
+        let survivor = (victim + 1) % NODES;
+        let leader = nodes[survivor].wait_for_cluster().await.leader;
+        let start = env.clock.instant();
+        nodes[victim].kill();
+        // Only a leader that is alive can answer.
+        let next = nodes[survivor].wait_for_cluster().await.leader;
+        if leader == Some(NodeId::new(victim as u64 + 1)) {
+            assert_ne!(next, leader);
+            elections.push(start.elapsed());
+        }
+        env.clock.sleep(TIME_AWAY).await;
+        nodes[victim] = cluster.start(victim);
+        network.move_to(victim, nodes[victim].port);
+        nodes[victim].wait_for_cluster().await;
+    }
+    is_over.store(true, Ordering::Relaxed);
+    let mut longest_gap = Duration::ZERO;
+    for viewer in viewers {
+        longest_gap = longest_gap.max(viewer.await.unwrap());
+    }
+    println!("the longest gap was {longest_gap:?}, and a new leader took {elections:?}");
+    assert!(longest_gap < PLAYER_BUFFER, "{longest_gap:?}");
+    let longest_election = elections.iter().max().unwrap();
+    assert!(*longest_election < TIME_TO_ELECT, "{elections:?}");
 }

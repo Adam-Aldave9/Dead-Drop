@@ -1,5 +1,5 @@
 //! Three whole nodes in the simulator: their HTTP API, how they stop and come back, `reel put`,
-//! and crashes at random moments.
+//! crashes at random moments, and videos that play while one node after another is lost.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,6 +12,7 @@ mod client;
 mod clock;
 mod crashes;
 mod lifecycle;
+mod losses;
 mod put;
 mod watched;
 
@@ -24,9 +25,14 @@ use std::{
     time::Duration,
 };
 
-use reel_env::{Env, sim::SimDisk};
+use reel_env::{
+    Env,
+    sim::{Fault, SimDisk},
+};
+use reel_sim::CrashKind;
 use reel_types::{ChunkId, NodeId};
 use reeld::Config;
+use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use clock::SettableClock;
@@ -112,6 +118,43 @@ fn start_nodes(sim: &mut Sim<'_>, capacity: u64, part_size: u32) -> [Machine; 3]
         });
     }
     machines
+}
+
+/// Ends a node, which then starts again at once.
+///
+/// tokio drops the open connections of a dead node in an order that no seed controls. The other
+/// nodes hear nothing of it until they send something. A client hears of all of them at once, so
+/// it makes no difference to it. After that, messages to it take up to `delay` again.
+fn crash(
+    sim: &mut Sim<'_>,
+    host: &str,
+    disk: &SimDisk,
+    kind: CrashKind,
+    clients: &[&str],
+    delay: Duration,
+) {
+    // redb would otherwise save its state while the node is dropped.
+    disk.break_after(0, Fault::Stop);
+    let others = NODES.into_iter().filter(|other| *other != host);
+    for other in others.clone() {
+        sim.partition(host, other);
+    }
+    for client in clients {
+        sim.set_link_latency(*client, host, Duration::ZERO);
+    }
+    with_default(NoSubscriber::default(), || {
+        if kind == CrashKind::PowerCut {
+            sim.crash(host);
+        }
+        sim.bounce(host);
+    });
+    for client in clients {
+        sim.set_link_max_message_latency(*client, host, delay);
+    }
+    for other in others {
+        sim.repair(host, other);
+    }
+    disk.repair();
 }
 
 fn chunk_path(id: ChunkId) -> PathBuf {

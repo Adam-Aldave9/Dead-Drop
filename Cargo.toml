@@ -49,6 +49,9 @@ turmoil = { version = "=0.7.2", features = ["unstable-fs"] }
 
 # Unoptimized, these crates make the simulations several times slower. Most of openraft is generic,
 # so it is compiled as part of reel-meta.
+[profile.dev.package.blake3]
+opt-level = 3
+
 [profile.dev.package.openraft]
 opt-level = 3
 

@@ -31,7 +31,7 @@ jobs:
             echo "seeds $seeds"
             if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --no-fail-fast \
               --test node --test cluster -- --nocapture \
-              crashes::an_upload nothing_is_lost uploads_survive > run.log 2>&1; then
+              crashes::an_upload losses::no_video nothing_is_lost uploads_survive > run.log 2>&1; then
               failed=1
               cat run.log
             fi

@@ -1,0 +1,28 @@
+{
+  "seed": 5850,
+  "faults": [
+    {
+      "node": 0,
+      "after": 2601,
+      "moment": "after_upload",
+      "kind": "kill",
+      "down": 3355
+    },
+    {
+      "node": 1,
+      "after": 68,
+      "moment": "after_upload",
+      "kind": "kill",
+      "down": 2634
+    },
+    {
+      "node": 2,
+      "after": 1971,
+      "moment": {
+        "in_disk_job": 33
+      },
+      "kind": "kill",
+      "down": 483
+    }
+  ]
+}

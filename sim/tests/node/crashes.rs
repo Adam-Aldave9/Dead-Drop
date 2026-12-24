@@ -23,13 +23,12 @@ use reel_types::{
     api::{MissingParts, VideoInfo},
 };
 use serde::{Deserialize, Serialize};
-use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use crate::{
     Machine, NO_LIMIT, NODES, builder, chunk_path,
     client::{Client, original},
-    config, create_data_dir, file,
+    config, crash, create_data_dir, file,
     put::{Cli, part_number},
     watched::Exchanges,
 };
@@ -237,32 +236,12 @@ impl Cluster {
         disk.fault_reached()
     }
 
-    /// tokio drops the open connections of a dead node in an order that no seed controls. The
-    /// other nodes hear nothing of it until they send something. The CLI hears of all of them at
-    /// once, so it makes no difference to it.
     fn crash(&self, node: &Node, kind: CrashKind, down: Duration, sim: &mut Sim<'_>) {
         node.started.set(false);
         node.down.set(down);
         node.lost_power.set(kind == CrashKind::PowerCut);
-        // redb would otherwise save its state while the node is dropped.
-        node.machine.disk.break_after(0, Fault::Stop);
-        let host = NODES[node.number];
-        let others = NODES.into_iter().filter(|other| *other != host);
-        for other in others.clone() {
-            sim.partition(host, other);
-        }
-        sim.set_link_latency("cli", host, Duration::ZERO);
-        with_default(NoSubscriber::default(), || {
-            if kind == CrashKind::PowerCut {
-                sim.crash(host);
-            }
-            sim.bounce(host);
-        });
-        sim.set_link_max_message_latency("cli", host, SLOW_LINK);
-        for other in others {
-            sim.repair(host, other);
-        }
-        node.machine.disk.repair();
+        let disk = &node.machine.disk;
+        crash(sim, NODES[node.number], disk, kind, &["cli"], SLOW_LINK);
     }
 
     /// Leaves only what is synced, and checks that it holds every promise.

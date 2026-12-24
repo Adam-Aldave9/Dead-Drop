@@ -241,7 +241,7 @@ async fn json<T: DeserializeOwned>(answer: Response<Incoming>) -> T {
 
 async fn knows(node: &Node, upload: UploadId) -> bool {
     let knows = async move |node: &Running| {
-        let state = node.metadata.state();
+        let state = node.metadata().state();
         state.upload(upload, state.now()).is_some()
     };
     node.ask(knows).await.unwrap()
@@ -258,7 +258,7 @@ fn a_gateway_that_is_behind_still_takes_the_first_part_of_an_upload() {
         play(*seed, async move |nodes, mut putter, _| {
             let mut leader = None;
             for node in &nodes {
-                if node.ask(async |node| node.metadata.leads()).await == Some(true) {
+                if node.ask(async |node| node.leads()).await == Some(true) {
                     leader = Some(node.id);
                 }
             }

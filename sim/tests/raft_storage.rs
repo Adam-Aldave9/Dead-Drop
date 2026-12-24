@@ -30,7 +30,8 @@ use reel_env::{
 };
 use reel_meta::{Member, RaftStorage, State, TypeConfig, apply};
 use reel_types::{
-    ChunkId, Command, Entry, InstanceId, NodeId, Object, RequestId, Timestamp, UploadId, VideoId,
+    ChunkId, Command, Entry, InstanceId, LogPosition, NodeId, Object, RequestId, Timestamp,
+    UploadId, VideoId,
 };
 
 type LogEntry = EntryOf<TypeConfig>;
@@ -156,8 +157,9 @@ fn state_at(last: Option<LogId>) -> State {
     let mut state = State::default();
     let entries = last.map_or(vec![], |last| entries(0..=last.index()));
     for entry in entries {
+        let position = LogPosition::new(entry.log_id.index());
         if let EntryPayload::Normal(entry) = entry.payload {
-            apply(&mut state, entry);
+            apply(&mut state, position, entry);
         }
     }
     state

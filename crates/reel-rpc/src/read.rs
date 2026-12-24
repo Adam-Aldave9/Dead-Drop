@@ -19,23 +19,36 @@ const PATIENCE: Duration = Duration::from_millis(150);
 pub(crate) struct Candidate<C> {
     pub(crate) node: NodeId,
     pub(crate) client: C,
-    pub(crate) is_home: bool,
-    pub(crate) has_failed_lately: bool,
+    pub(crate) place: Place,
+    /// It has just failed here, or the leader has not heard from it for a while.
+    pub(crate) is_doubtful: bool,
     pub(crate) running_calls: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Home,
+    /// Further down in the ranking. It can have a copy from when the cluster map was another.
+    Other,
+    /// Marked Down on the cluster map. It may only be the leader that cannot reach it.
+    Down,
 }
 
 /// Puts the nodes, which come in the order of their rank, in the order in which to ask them.
 ///
 /// Two random homes come first, and the less busy one leads. Then come the other homes and the
-/// rest of the ranking, and last the nodes that have just failed.
+/// rest of the ranking, after them the doubtful nodes, and last those that are Down.
 pub(crate) fn line_up<C>(nodes: &mut [Candidate<C>], mut draw: impl FnMut() -> u64) {
     nodes.sort_by_cached_key(|node| {
-        let lot = if node.is_home { draw() } else { 0 };
-        (node.has_failed_lately, !node.is_home, lot)
+        let (is_home, lot) = match node.place {
+            Place::Home => (true, draw()),
+            Place::Other | Place::Down => (false, 0),
+        };
+        (node.place == Place::Down, node.is_doubtful, !is_home, lot)
     });
-    let busyness = |node: &Candidate<C>| (node.has_failed_lately, node.running_calls);
+    let busyness = |node: &Candidate<C>| (node.is_doubtful, node.running_calls);
     if let [first, second, ..] = nodes
-        && second.is_home
+        && second.place == Place::Home
         && busyness(second) < busyness(first)
     {
         mem::swap(first, second);
@@ -111,22 +124,29 @@ mod tests {
         Candidate {
             node: NodeId::new(node),
             client: (),
-            is_home: true,
-            has_failed_lately: false,
+            place: Place::Home,
+            is_doubtful: false,
             running_calls,
         }
     }
 
     fn other(node: u64) -> Candidate<()> {
         Candidate {
-            is_home: false,
+            place: Place::Other,
             ..home(node, 0)
         }
     }
 
-    fn failed(candidate: Candidate<()>) -> Candidate<()> {
+    fn down(node: u64) -> Candidate<()> {
         Candidate {
-            has_failed_lately: true,
+            place: Place::Down,
+            ..home(node, 0)
+        }
+    }
+
+    fn doubtful(candidate: Candidate<()>) -> Candidate<()> {
+        Candidate {
+            is_doubtful: true,
             ..candidate
         }
     }
@@ -153,22 +173,25 @@ mod tests {
     }
 
     #[test]
-    fn nodes_that_have_just_failed_come_last() {
-        let nodes = || vec![failed(home(1, 0)), home(2, 9), home(3, 8), other(4)];
+    fn doubtful_nodes_come_after_all_that_are_up() {
+        let nodes = || vec![doubtful(home(1, 0)), home(2, 9), home(3, 8), other(4)];
         assert_eq!(line(nodes(), [1, 2, 3]), [3, 2, 4, 1]);
         let nodes = || {
             vec![
-                failed(home(1, 0)),
+                doubtful(home(1, 0)),
                 home(2, 9),
-                failed(home(3, 0)),
-                failed(other(4)),
+                doubtful(home(3, 0)),
+                doubtful(other(4)),
                 other(5),
+                down(6),
             ]
         };
-        assert_eq!(line(nodes(), [2, 9, 1]), [2, 5, 3, 1, 4]);
+        assert_eq!(line(nodes(), [2, 9, 1]), [2, 5, 3, 1, 4, 6]);
         // With all of them in trouble, the order is the usual one.
-        let nodes = vec![failed(home(1, 5)), failed(home(2, 4)), failed(home(3, 0))];
-        assert_eq!(line(nodes, [1, 2, 3]), [2, 1, 3]);
+        let nodes = [home(1, 5), home(2, 4), home(3, 0)].map(doubtful);
+        assert_eq!(line(nodes.into(), [1, 2, 3]), [2, 1, 3]);
+        let nodes = vec![down(1), doubtful(other(2))];
+        assert_eq!(line(nodes, [1, 2, 3]), [2, 1]);
     }
 
     #[test]

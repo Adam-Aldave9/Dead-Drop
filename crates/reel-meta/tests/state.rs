@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use reel_meta::{State, apply};
+use reel_meta::State;
 use reel_types::{
-    ChunkId, Command, Entry, Epoch, FailureDomain, InstanceId, MapChange, Node, NodeId, Object,
-    Outcome, RequestId, Timestamp, Upload, UploadId, VideoId,
+    ChunkId, Command, Entry, Epoch, FailureDomain, InstanceId, LogPosition, MapChange, Node,
+    NodeId, NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId, VideoId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -76,6 +76,7 @@ fn node(instance: u64) -> Node {
         address: format!("reeld-{instance}:7000"),
         capacity: 1_000,
         failure_domain: FailureDomain::new("rack-1"),
+        state: NodeState::Up,
     }
 }
 
@@ -108,11 +109,19 @@ fn logs() -> impl Strategy<Value = Vec<Entry>> {
     prop::collection::vec(entry, 0..60)
 }
 
+/// For a test where the position in the log makes no difference.
+fn apply(state: &mut State, entry: Entry) -> Outcome {
+    reel_meta::apply(state, LogPosition::default(), entry)
+}
+
+fn positions(log: &[Entry]) -> impl Iterator<Item = (LogPosition, Entry)> {
+    (1..).map(LogPosition::new).zip(log.iter().cloned())
+}
+
 fn replay(log: &[Entry]) -> (State, Vec<Outcome>) {
     let mut state = State::default();
-    let outcomes = log
-        .iter()
-        .map(|entry| apply(&mut state, entry.clone()))
+    let outcomes = positions(log)
+        .map(|(position, entry)| reel_meta::apply(&mut state, position, entry))
         .collect();
     (state, outcomes)
 }
@@ -127,11 +136,25 @@ proptest! {
     #[test]
     fn applying_an_entry_twice_changes_nothing(log in logs()) {
         let mut state = State::default();
-        for entry in log {
-            let outcome = apply(&mut state, entry.clone());
+        for (position, entry) in positions(&log) {
+            let outcome = reel_meta::apply(&mut state, position, entry.clone());
             let before = state.clone();
-            prop_assert_eq!(apply(&mut state, entry), outcome);
+            let later = LogPosition::new(position.get() + 1);
+            prop_assert_eq!(reel_meta::apply(&mut state, later, entry), outcome);
             prop_assert_eq!(&state, &before);
+        }
+    }
+
+    #[test]
+    fn the_state_knows_where_a_video_last_changed(log in logs()) {
+        let (mut state, mut last_change) = (State::default(), LogPosition::default());
+        for (position, entry) in positions(&log) {
+            let before = state.videos();
+            reel_meta::apply(&mut state, position, entry);
+            if state.videos() != before {
+                last_change = position;
+            }
+            prop_assert_eq!(state.last_video_change(), last_change);
         }
     }
 
@@ -154,11 +177,11 @@ proptest! {
         log in logs(),
         split in any::<prop::sample::Index>(),
     ) {
-        let (before, after) = log.split_at(split.index(log.len() + 1));
-        let snapshot = serde_json::to_vec(&replay(before).0).unwrap();
+        let split = split.index(log.len() + 1);
+        let snapshot = serde_json::to_vec(&replay(&log[..split]).0).unwrap();
         let mut state = serde_json::from_slice::<State>(&snapshot).unwrap();
-        for entry in after {
-            apply(&mut state, entry.clone());
+        for (position, entry) in positions(&log).skip(split) {
+            reel_meta::apply(&mut state, position, entry);
         }
         prop_assert_eq!(state, replay(&log).0);
     }

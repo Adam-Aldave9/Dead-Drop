@@ -1,4 +1,4 @@
-//! Three nodes share their metadata while they crash and lose each other.
+//! Three nodes share their metadata while they crash and lose each other. Two more can use it.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,9 +10,11 @@ mod clients;
 mod faults;
 mod gateway;
 mod history;
+mod lost_nodes;
 mod membership;
 mod nodes;
 mod playback;
+mod remote_reads;
 mod rules;
 mod uploads;
 
@@ -22,17 +24,23 @@ use std::{
     ops::Range,
     process::Command,
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::Duration,
 };
 
-use reel_meta::Mistake;
+use reel_meta::{Mistake, SilenceLimits, State};
 use reel_sim::{
     runs::{self, Run},
     trace,
 };
 
-use crate::{clients::Clients, faults::Fault, nodes::Cluster};
+use turmoil::Sim;
+
+use crate::{
+    clients::Clients,
+    faults::Fault,
+    nodes::{Cluster, FIVE},
+};
 
 const BLOCK: u64 = 512;
 /// The nodes must agree again this long after the last fault.
@@ -40,11 +48,34 @@ const RECOVERY: Duration = Duration::from_secs(60);
 
 /// Returns how many disk jobs were cut short.
 fn run(run: &Run<Fault>, mistake: Option<Mistake>) -> usize {
+    let start = |sim: &mut Sim<'_>| Cluster::start(sim, run.seed, mistake);
+    let (cut_short, _) = play(run, start);
+    cut_short
+}
+
+/// Returns how often a node was marked Down.
+fn run_five(run: &Run<Fault>) -> u64 {
+    let (_, state) = play(run, |sim| {
+        Cluster::start_five(sim, run.seed, short_silence())
+    });
+    // Every node joins once. After that, only a node that is marked Down can return.
+    let changes = state.cluster_map().epoch.get() - FIVE.len() as u64;
+    assert_eq!(changes % 2, 0, "a change to the map was made twice");
+    changes / 2
+}
+
+/// Short enough for the faults of a run to go beyond both limits.
+pub fn short_silence() -> SilenceLimits {
+    SilenceLimits::new(Duration::from_secs(2), Duration::from_secs(4)).unwrap()
+}
+
+/// Returns how many disk jobs were cut short, and what all nodes know in the end.
+fn play(run: &Run<Fault>, start: impl FnOnce(&mut Sim<'_>) -> Cluster) -> (usize, State) {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(Duration::MAX);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
-    let mut cluster = Cluster::start(&mut sim, run.seed, mistake);
+    let mut cluster = start(&mut sim);
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
     let clients = Rc::new(Clients::new(cluster.nodes.clone()));
@@ -79,7 +110,7 @@ fn run(run: &Run<Fault>, mistake: Option<Mistake>) -> usize {
     let failures = clients.history.failures();
     assert!(failures.is_empty(), "no disk had failed: {failures:#?}");
     rules::check(&calls, &state);
-    clients.disk_jobs_cut_short()
+    (clients.disk_jobs_cut_short(), state)
 }
 
 const MAIN_TEST: &str = "nothing_is_lost_when_nodes_fail_at_random_moments";
@@ -96,6 +127,18 @@ fn nothing_is_lost_when_nodes_fail_at_random_moments() {
     let cut_short = disk_jobs_cut_short.into_inner();
     println!("{runs} runs cut {cut_short} disk jobs short");
     assert!(runs < 50 || cut_short > runs, "{cut_short}");
+}
+
+/// Clients also use the two nodes that keep no metadata.
+#[test]
+fn nothing_is_lost_when_five_nodes_fail_at_random_moments() {
+    let times_down = AtomicU64::new(0);
+    let runs = runs::check("five", 0..60, faults::draw_for_five, |drawn| {
+        times_down.fetch_add(run_five(drawn), Ordering::Relaxed);
+    });
+    let times_down = times_down.into_inner();
+    println!("{runs} runs marked a node Down {times_down} times");
+    assert!(runs < 50 || times_down > runs as u64, "{times_down}");
 }
 
 /// What gives a mistake away. openraft itself notices some of them.
@@ -133,15 +176,22 @@ fn every_planted_mistake_is_caught() {
 
 #[test]
 fn a_seed_always_gives_the_same_run() {
-    check_replays(0..10, |drawn| trace::of(|| run(drawn, None)));
+    check_replays(0..10, faults::draw, |drawn| trace::of(|| run(drawn, None)));
+    check_replays(0..5, faults::draw_for_five, |drawn| {
+        trace::of(|| run_five(drawn))
+    });
 }
 
-fn check_replays(seeds: Range<u64>, trace: impl Fn(&Run<Fault>) -> Vec<String> + Sync) {
+fn check_replays(
+    seeds: Range<u64>,
+    draw: impl Fn(u64) -> Vec<Fault> + Sync,
+    trace: impl Fn(&Run<Fault>) -> Vec<String> + Sync,
+) {
     let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(seeds).collect();
     runs::on_every_core(&seeds, |&seed| {
         let drawn = Run {
             seed,
-            faults: faults::draw(seed),
+            faults: draw(seed),
         };
         let json = serde_json::to_string(&drawn).unwrap();
         let read: Run<Fault> = serde_json::from_str(&json).unwrap();

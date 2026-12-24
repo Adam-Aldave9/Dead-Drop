@@ -23,6 +23,8 @@ x-environment: &environment
   # The same on every node.
   REEL_METADATA_NODES: 1=reeld-1:9000,2=reeld-2:9000,3=reeld-3:9000
   REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB for each node
+  # Outside of a demo, a lost node gets 10 minutes to return.
+  REEL_DOWN_AFTER: ${REEL_DOWN_AFTER:-20}
 
 services:
   reeld-1:
@@ -55,6 +57,29 @@ services:
     volumes:
       - data-3:/var/lib/reel
 
+  # These two keep no metadata, so they have to say where the others reach them.
+  reeld-4:
+    <<: *reeld
+    environment:
+      <<: *environment
+      REEL_NODE_ID: 4
+      REEL_ADDRESS: reeld-4:9000
+    ports:
+      - "127.0.0.1:8084:8080"
+    volumes:
+      - data-4:/var/lib/reel
+
+  reeld-5:
+    <<: *reeld
+    environment:
+      <<: *environment
+      REEL_NODE_ID: 5
+      REEL_ADDRESS: reeld-5:9000
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - data-5:/var/lib/reel
+
   web:
     build: web
     environment:
@@ -66,6 +91,8 @@ services:
         condition: service_healthy
       reeld-2: *healthy
       reeld-3: *healthy
+      reeld-4: *healthy
+      reeld-5: *healthy
     develop:
       watch:
         - action: rebuild
@@ -78,3 +105,5 @@ volumes:
   data-1:
   data-2:
   data-3:
+  data-4:
+  data-5:

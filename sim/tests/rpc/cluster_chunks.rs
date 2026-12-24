@@ -15,11 +15,11 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use reel_env::{Env, sim::SimDisk};
 use reel_placement::rank;
-use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
+use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
 use reel_storage::ChunkStore;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, Node as MapNode, NodeId, Reply,
-    StoreError,
+    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, Node as MapNode, NodeId,
+    NodeState, Reply, StoreError,
 };
 use turmoil::Sim;
 
@@ -126,7 +126,7 @@ impl Node {
 pub struct Script {
     pub env: Env,
     pub nodes: Rc<Vec<Node>>,
-    map: Arc<KnownMap>,
+    pub map: Arc<KnownMap>,
     pub chunks: ClusterChunks,
 }
 
@@ -142,6 +142,7 @@ fn map_of(epoch: u64, nodes: RangeInclusive<u64>) -> ClusterMap {
             address: format!("{}:9000", host(id)),
             capacity: 1,
             failure_domain: FailureDomain::new(host(id)),
+            state: NodeState::Up,
         };
         (id, node)
     };
@@ -179,9 +180,11 @@ pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
                 };
                 let services = Services {
                     chunks: Arc::new(chunks),
-                    metadata,
-                    check_ins: Arc::new(Silent),
-                    raft: Arc::new(Silent),
+                    metadata: Some(MetadataServices {
+                        metadata,
+                        check_ins: Arc::new(Silent),
+                        raft: Arc::new(Silent),
+                    }),
                     map,
                 };
                 Ok(reel_rpc::serve(connections, services, std::future::pending()).await?)
@@ -232,7 +235,7 @@ impl Script {
         self.nodes[node.get() as usize - 1].reads()
     }
 
-    fn tell_nodes(&self, map: &ClusterMap) {
+    pub fn tell_nodes(&self, map: &ClusterMap) {
         for node in &*self.nodes {
             node.map.learn(map.clone());
         }

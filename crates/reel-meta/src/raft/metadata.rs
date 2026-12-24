@@ -17,8 +17,11 @@ use tracing::info;
 #[cfg(feature = "sim")]
 use super::Mistake;
 use super::{
-    RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, attendance::Attendance,
-    clocks::Clocks, group::FOUNDER, network::Network,
+    RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig,
+    attendance::{Attendance, SilenceLimits},
+    clocks::Clocks,
+    group::FOUNDER,
+    network::Network,
 };
 use crate::{State, propose};
 
@@ -33,6 +36,7 @@ pub struct RaftSettings {
     pub nodes: BTreeMap<NodeId, String>,
     /// How many log entries go by between two snapshots.
     pub snapshot_every: u64,
+    pub silence: SilenceLimits,
 }
 
 impl RaftSettings {
@@ -200,7 +204,12 @@ impl RaftMetadata {
                 RaftError::Fatal(error) => RaftMetadataError::Stopped(error),
                 RaftError::APIError(error) => RaftMetadataError::Settings(error),
             })?;
-        let RaftSettings { node_id, nodes, .. } = settings;
+        let RaftSettings {
+            node_id,
+            nodes,
+            silence,
+            ..
+        } = settings;
         info!(%node_id, %instance_id, "metadata opened");
         Ok(Self {
             env,
@@ -211,7 +220,7 @@ impl RaftMetadata {
             state,
             others,
             clocks: Clocks::default(),
-            attendance: Attendance::default(),
+            attendance: Attendance::new(silence),
         })
     }
 

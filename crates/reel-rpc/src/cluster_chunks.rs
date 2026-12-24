@@ -9,13 +9,13 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use reel_env::Env;
 use reel_placement::rank;
-use reel_types::{ChunkId, Chunks, ClusterMap, NodeId, Reply, StoreError};
+use reel_types::{ChunkId, Chunks, ClusterMap, NodeId, NodeState, Reply, StoreError};
 use tokio::task::JoinSet;
 use tracing::warn;
 
 use crate::{
     KnownMap, RemoteChunks,
-    read::{Candidate, first_good_copy, line_up},
+    read::{Candidate, Place, first_good_copy, line_up},
 };
 
 const HOMES: usize = 3;
@@ -240,15 +240,19 @@ impl ClusterChunks {
     }
 
     async fn get_from(&self, nodes: &Nodes, id: ChunkId) -> Result<Bytes, StoreError> {
-        let now = self.env.clock.instant();
+        let (now, suspects) = (self.env.clock.instant(), self.map.suspects());
         let ranked = rank(id, &nodes.map.nodes).into_iter().enumerate();
-        let candidates = ranked.filter_map(|(place, node)| {
+        let ranked = ranked.map(|(rank, node)| {
+            let is_home = rank < HOMES;
+            (node, if is_home { Place::Home } else { Place::Other })
+        });
+        let candidates = ranked.chain(nodes.down()).filter_map(|(node, place)| {
             let client = &**nodes.clients.get(&node)?;
             Some(Candidate {
                 node,
                 client,
-                is_home: place < HOMES,
-                has_failed_lately: client.has_failed_lately(now),
+                place,
+                is_doubtful: suspects.contains(&node) || client.has_failed_lately(now),
                 running_calls: client.running_calls(),
             })
         });
@@ -286,6 +290,14 @@ impl Nodes {
     fn homes(&self, chunk: ChunkId) -> impl Iterator<Item = (NodeId, &Arc<RemoteChunks>)> {
         let homes = rank(chunk, &self.map.nodes).into_iter().take(HOMES);
         homes.filter_map(|node| Some((node, self.clients.get(&node)?)))
+    }
+
+    fn down(&self) -> impl Iterator<Item = (NodeId, Place)> {
+        let nodes = self.map.nodes.iter();
+        nodes.filter_map(|(id, node)| match node.state {
+            NodeState::Up => None,
+            NodeState::Down => Some((*id, Place::Down)),
+        })
     }
 
     /// Which chunks to ask each node about, and an empty record for each chunk.

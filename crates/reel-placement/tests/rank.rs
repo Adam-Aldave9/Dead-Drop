@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use reel_placement::rank;
-use reel_types::{ChunkId, FailureDomain, InstanceId, Node, NodeId};
+use reel_types::{ChunkId, FailureDomain, InstanceId, Node, NodeId, NodeState};
 
 type Nodes = BTreeMap<NodeId, Node>;
 
@@ -12,6 +12,7 @@ fn node(capacity: u64, failure_domain: impl Into<String>) -> Node {
         address: String::new(),
         capacity,
         failure_domain: FailureDomain::new(failure_domain),
+        state: NodeState::Up,
     }
 }
 
@@ -64,6 +65,19 @@ proptest! {
                 prop_assert!(without[..copies].contains(home), "{copies} copies");
             }
         }
+    }
+
+    #[test]
+    fn a_node_that_is_down_counts_as_if_it_had_left(
+        chunk in any_chunk(),
+        mut nodes in clusters(),
+        down in any::<prop::sample::Index>(),
+    ) {
+        let id = *down.get(&nodes.keys().copied().collect::<Vec<_>>());
+        nodes.get_mut(&id).unwrap().state = NodeState::Down;
+        let with = rank(chunk, &nodes);
+        nodes.remove(&id);
+        prop_assert_eq!(with, rank(chunk, &nodes));
     }
 
     #[test]

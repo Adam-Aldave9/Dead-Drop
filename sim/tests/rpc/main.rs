@@ -32,15 +32,15 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_rpc::{
-    CheckIns, Identity, Json, KnownMap, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata,
-    RemoteRaft, RpcError, Services,
+    CheckIns, Identity, Json, KnownMap, MetadataServices, Raft, RaftError, RaftReply, RemoteChunks,
+    RemoteMetadata, RemoteRaft, RpcError, Services,
 };
 use reel_sim::trace;
 use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, MAX_CHUNK_SIZE,
-    MAX_CHUNKS, Metadata, NodeId, Object, Outcome, Reply, RequestId, StoreError, Timestamp, Upload,
-    UploadId, Video, VideoId, api::ClusterStatus,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, LogPosition,
+    MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, News, NodeId, Object, Outcome, Reply, RequestId,
+    StoreError, Timestamp, Upload, UploadId, Video, VideoId, api::ClusterStatus,
 };
 use tokio::sync::Notify;
 use turmoil::Sim;
@@ -83,9 +83,11 @@ fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64) {
             let (chunks, metadata) = open_stores(&env, capacity).await;
             let services = Services {
                 chunks,
-                metadata,
-                check_ins: Arc::new(Silent),
-                raft: Arc::new(Echo),
+                metadata: Some(MetadataServices {
+                    metadata,
+                    check_ins: Arc::new(Silent),
+                    raft: Arc::new(Echo),
+                }),
                 map: no_map(),
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
@@ -116,6 +118,10 @@ struct Echo;
 impl Raft for Echo {
     fn instance_id(&self) -> InstanceId {
         INSTANCE
+    }
+
+    fn position(&self) -> LogPosition {
+        LogPosition::default()
     }
 
     fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {
@@ -189,6 +195,10 @@ impl CheckIns for Silent {
         Box::pin(pending())
     }
 
+    fn news(&self, _: Epoch) -> Reply<'_, News> {
+        Box::pin(pending())
+    }
+
     fn status(&self) -> Reply<'_, ClusterStatus> {
         Box::pin(pending())
     }
@@ -197,6 +207,10 @@ impl CheckIns for Silent {
 impl Raft for Silent {
     fn instance_id(&self) -> InstanceId {
         INSTANCE
+    }
+
+    fn position(&self) -> LogPosition {
+        LogPosition::default()
     }
 
     fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {
@@ -335,9 +349,11 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
     sim.host("node", || async {
         let services = Services {
             chunks: Arc::new(Damaged(data(10, 2).1)),
-            metadata: Arc::new(Silent),
-            check_ins: Arc::new(Silent),
-            raft: Arc::new(Silent),
+            metadata: Some(MetadataServices {
+                metadata: Arc::new(Silent),
+                check_ins: Arc::new(Silent),
+                raft: Arc::new(Silent),
+            }),
             map: no_map(),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
@@ -386,9 +402,11 @@ fn a_node_whose_disk_hangs_keeps_only_so_many_chunks_in_memory() {
         async move {
             let services = Services {
                 chunks,
-                metadata: Arc::new(Silent),
-                check_ins: Arc::new(Silent),
-                raft: Arc::new(Silent),
+                metadata: Some(MetadataServices {
+                    metadata: Arc::new(Silent),
+                    check_ins: Arc::new(Silent),
+                    raft: Arc::new(Silent),
+                }),
                 map: no_map(),
             };
             let connections = accept(&Env::simulated(1, SimDisk::new())).await;
@@ -440,9 +458,11 @@ fn call_with_maps(node: Arc<KnownMap>, test: impl AsyncFnOnce(Env) + 'static) {
             let (chunks, metadata) = open_stores(&env, NO_LIMIT).await;
             let services = Services {
                 chunks,
-                metadata,
-                check_ins: Arc::new(Silent),
-                raft: Arc::new(Silent),
+                metadata: Some(MetadataServices {
+                    metadata,
+                    check_ins: Arc::new(Silent),
+                    raft: Arc::new(Silent),
+                }),
                 map,
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
@@ -668,6 +688,10 @@ impl Raft for Unreached {
         INSTANCE
     }
 
+    fn position(&self) -> LogPosition {
+        LogPosition::default()
+    }
+
     fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {
         panic!("only messages are sent")
     }
@@ -699,9 +723,11 @@ fn a_raft_message_for_another_instance_is_refused() {
     sim.host("node", || async {
         let services = Services {
             chunks: Arc::new(Silent),
-            metadata: Arc::new(Silent),
-            check_ins: Arc::new(Silent),
-            raft: Arc::new(Unreached),
+            metadata: Some(MetadataServices {
+                metadata: Arc::new(Silent),
+                check_ins: Arc::new(Silent),
+                raft: Arc::new(Unreached),
+            }),
             map: no_map(),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
@@ -753,9 +779,11 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
             let (chunks, metadata) = open_stores(&env, NO_LIMIT).await;
             let services = Services {
                 chunks,
-                metadata,
-                check_ins: Arc::new(Silent),
-                raft: Arc::new(Silent),
+                metadata: Some(MetadataServices {
+                    metadata,
+                    check_ins: Arc::new(Silent),
+                    raft: Arc::new(Silent),
+                }),
                 map: no_map(),
             };
             let connections = accept(&env).await;
@@ -836,9 +864,11 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
     sim.host("node", || async {
         let services = Services {
             chunks: Arc::new(Silent),
-            metadata: Arc::new(Silent),
-            check_ins: Arc::new(Silent),
-            raft: Arc::new(Silent),
+            metadata: Some(MetadataServices {
+                metadata: Arc::new(Silent),
+                check_ins: Arc::new(Silent),
+                raft: Arc::new(Silent),
+            }),
             map: no_map(),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
@@ -978,9 +1008,11 @@ fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
             let (chunks, metadata) = open_stores(&env, NO_LIMIT).await;
             let services = Services {
                 chunks,
-                metadata: Arc::new(LosesAnAnswer { metadata, commits }),
-                check_ins: Arc::new(Silent),
-                raft: Arc::new(Silent),
+                metadata: Some(MetadataServices {
+                    metadata: Arc::new(LosesAnAnswer { metadata, commits }),
+                    check_ins: Arc::new(Silent),
+                    raft: Arc::new(Silent),
+                }),
                 map: no_map(),
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)

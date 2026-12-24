@@ -128,6 +128,12 @@ number!(
     Epoch
 );
 
+number!(
+    /// The index of an entry in the metadata log.
+    #[derive(Default)]
+    LogPosition
+);
+
 impl Epoch {
     pub const fn next(self) -> Self {
         Self(self.0.saturating_add(1))

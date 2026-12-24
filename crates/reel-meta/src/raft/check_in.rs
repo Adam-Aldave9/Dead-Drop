@@ -2,10 +2,11 @@ use std::{error::Error, time::Duration};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use openraft::ReadPolicy;
+use reel_env::Env;
 use reel_rpc::{CheckIns, KnownMap};
 use reel_types::{
-    CheckIn, CheckInAnswer, Cluster, Command, Counters, FailureDomain, MapChange, Node, Outcome,
-    Reply, RequestId, StoreError, api::ClusterStatus,
+    CheckIn, CheckInAnswer, Cluster, Command, Counters, Epoch, FailureDomain, MapChange, News,
+    Node, NodeState, Outcome, Reply, RequestId, StoreError, api::ClusterStatus,
 };
 use tracing::{debug, info, warn};
 
@@ -17,11 +18,12 @@ const AT_LEAST: Duration = Duration::from_millis(100);
 /// Short, so that a node soon turns to the next leader when one vanishes.
 const ANSWER_TIME: Duration = Duration::from_secs(2);
 /// The cluster panel asks once a second.
-const STATUS_TIME: Duration = Duration::from_secs(1);
+pub(super) const STATUS_TIME: Duration = Duration::from_secs(1);
 /// How often the leader tries to change the map while other changes come first.
 const ATTEMPTS: usize = 5;
 
 /// What a node says about itself when it checks in.
+#[derive(Clone)]
 pub struct Profile {
     /// Where the other nodes reach it, as a host and a port.
     pub address: String,
@@ -31,7 +33,8 @@ pub struct Profile {
 }
 
 impl RaftMetadata {
-    /// Puts a new node on the map, and a known one whose address or capacity has changed.
+    /// Puts a new node on the map, and a known one that was Down or has another address or
+    /// capacity than before.
     async fn register(&self, check_in: CheckIn) -> Result<CheckInAnswer, RaftMetadataError> {
         let term = self.leading_term()?;
         let (node_id, epoch) = (check_in.node_id, check_in.epoch);
@@ -48,12 +51,7 @@ impl RaftMetadata {
                 self.note(term, &check_in);
             }
             if known == Some(&check_in.node) {
-                let is_newer = map.epoch > epoch;
-                return Ok(if is_newer {
-                    CheckInAnswer::NewerMap(map)
-                } else {
-                    CheckInAnswer::UpToDate
-                });
+                return Ok(CheckInAnswer::Accepted(self.news(epoch).await?));
             }
             let node = check_in.node.clone();
             let update = |_| Command::UpdateClusterMap {
@@ -67,6 +65,22 @@ impl RaftMetadata {
             }
         }
         Err(RaftMetadataError::MapKeepsChanging)
+    }
+
+    /// Another node may lead by now and know of newer changes, so this needs a majority. `epoch` is
+    /// that of the newest map that the asking node has.
+    async fn news(&self, epoch: Epoch) -> Result<News, RaftMetadataError> {
+        self.raft.ensure_linearizable(ReadPolicy::LeaseRead).await?;
+        let term = self.leading_term()?;
+        let (map, last_video_change) = self
+            .state
+            .read(|state| (state.cluster_map().clone(), state.last_video_change()));
+        let clock = &*self.env.clock;
+        Ok(News {
+            suspects: self.attendance.suspects(term, self.node_id, &map, clock),
+            newer_map: (map.epoch > epoch).then_some(map),
+            last_video_change,
+        })
     }
 
     fn note(&self, term: u64, check_in: &CheckIn) {
@@ -110,6 +124,10 @@ impl CheckIns for RaftMetadata {
         Box::pin(async move { Ok(self.register(check_in).await?) })
     }
 
+    fn news(&self, epoch: Epoch) -> Reply<'_, News> {
+        Box::pin(async move { Ok(self.news(epoch).await?) })
+    }
+
     fn status(&self) -> Reply<'_, ClusterStatus> {
         Box::pin(async move { Ok(self.status().await?) })
     }
@@ -147,9 +165,10 @@ impl GroupMetadata {
             address: profile.address,
             capacity: profile.capacity,
             failure_domain: profile.failure_domain,
+            state: NodeState::Up,
         };
         let env = &self.local.env;
-        let mut last_trouble = None;
+        let mut last_trouble = Trouble::default();
         loop {
             map.learn(self.local.state.read(|state| state.cluster_map().clone()));
             let check_in = CheckIn {
@@ -159,35 +178,12 @@ impl GroupMetadata {
                 time: env.clock.now(),
                 counters: counters(),
             };
-            let mut trouble = None;
-            match env.timeout(ANSWER_TIME, self.check_in(check_in)).await {
-                Ok(Ok(CheckInAnswer::UpToDate)) => {}
-                Ok(Ok(CheckInAnswer::NewerMap(newer))) => map.learn(newer),
-                Ok(Ok(CheckInAnswer::NumberTaken(instance))) => {
-                    trouble = Some(format!("instance {instance} has this node's number"));
-                }
-                Ok(Err(error)) => trouble = Some(describe(&error)),
-                Err(error) => trouble = Some(describe(&error)),
-            }
+            let mut trouble = hear(env, self.check_in(check_in), map).await;
             if let Err(error) = self.local.hand_over_if_clock_is_wrong().await {
                 trouble = Some(describe(&error));
             }
-            if trouble != last_trouble {
-                match &trouble {
-                    Some(trouble) => {
-                        warn!(%trouble, "something is wrong between this node and the group")
-                    }
-                    None => info!(epoch = %map.current().epoch, "all is well with the group"),
-                }
-                last_trouble = trouble;
-            }
-            tokio::select! {
-                () = env.clock.sleep(EVERY) => {}
-                () = async {
-                    env.clock.sleep(AT_LEAST).await;
-                    map.outdated().await;
-                } => {}
-            }
+            last_trouble.note(trouble, map);
+            next_round(env, map).await;
         }
     }
 
@@ -221,6 +217,53 @@ impl GroupMetadata {
             self.local.attendance.leader_answered(leader, clock);
         }
         answer
+    }
+}
+
+/// Waits for an answer and tells the map. Returns what is wrong, if anything is.
+pub(super) async fn hear(
+    env: &Env,
+    asked: impl Future<Output = Result<CheckInAnswer, StoreError>>,
+    map: &KnownMap,
+) -> Option<String> {
+    match env.timeout(ANSWER_TIME, asked).await {
+        Ok(Ok(CheckInAnswer::Accepted(news))) => {
+            map.hear(news);
+            None
+        }
+        Ok(Ok(CheckInAnswer::NumberTaken(instance))) => {
+            Some(format!("instance {instance} has this node's number"))
+        }
+        Ok(Err(error)) => Some(describe(&error)),
+        Err(error) => Some(describe(&error)),
+    }
+}
+
+/// Comes back after a second, or sooner if another node mentions a newer map.
+pub(super) async fn next_round(env: &Env, map: &KnownMap) {
+    tokio::select! {
+        () = env.clock.sleep(EVERY) => {}
+        () = async {
+            env.clock.sleep(AT_LEAST).await;
+            map.outdated().await;
+        } => {}
+    }
+}
+
+/// What was wrong in the last round. It is logged only when it changes.
+#[derive(Default)]
+pub(super) struct Trouble(Option<String>);
+
+impl Trouble {
+    pub(super) fn note(&mut self, trouble: Option<String>, map: &KnownMap) {
+        if trouble == self.0 {
+            return;
+        }
+        match &trouble {
+            Some(trouble) => warn!(%trouble, "something is wrong between this node and the group"),
+            None => info!(epoch = %map.current().epoch, "all is well with the group"),
+        }
+        self.0 = trouble;
     }
 }
 

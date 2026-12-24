@@ -1,4 +1,4 @@
-//! The real `reel put` uploads videos through one node while any of the three can fail.
+//! The real `reel put` uploads videos through one node while any of them can fail.
 
 use std::{
     cell::{Cell, RefCell},
@@ -28,7 +28,7 @@ use turmoil::Sim;
 use crate::{
     faults::{self, Crash, Event, Fault},
     gateway::{HTTP_PORT, PART, Proposals},
-    nodes::{Cluster, NODES, Node, Running, host},
+    nodes::{Cluster, FIVE, NODES, Node, Running, host},
 };
 
 const VIDEO: &str = "/Talk.mp4";
@@ -90,11 +90,11 @@ pub fn file(number: u64, size: usize) -> Vec<u8> {
     parts.take(size).collect()
 }
 
-/// Waits until all three nodes know each other.
+/// Waits until all nodes know each other.
 pub async fn all_joined(nodes: &[Rc<Node>], env: &Env) {
     for node in nodes {
         let count = async |node: &Running| node.map.current().nodes.len();
-        while node.ask(count).await != Some(NODES.len()) {
+        while node.ask(count).await != Some(nodes.len()) {
             env.clock.sleep(POLL).await;
         }
     }
@@ -278,8 +278,9 @@ fn an_upload_completes_with_any_one_node_down() {
     });
 }
 
-/// Several clients upload one video after another until the faults end.
-fn run(run: &Run<Fault>) {
+/// Several clients upload one video after another until the faults end. The cluster has three or
+/// five nodes, and all of them are gateways.
+fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
@@ -288,7 +289,12 @@ fn run(run: &Run<Fault>) {
     let clients: Vec<_> = (1..=PUTTERS)
         .map(|number| format!("cli-{number}"))
         .collect();
-    let mut cluster = Cluster::start_with_gateways(&mut sim, run.seed, PART, &proposals);
+    let mut cluster = if gateways.len() == NODES.len() {
+        Cluster::start_with_gateways(&mut sim, run.seed, PART, &proposals)
+    } else {
+        let silence = crate::short_silence();
+        Cluster::start_five_with_gateways(&mut sim, run.seed, PART, &proposals, silence)
+    };
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
     let uploaded = Rc::new(RefCell::new(Vec::new()));
@@ -308,7 +314,7 @@ fn run(run: &Run<Fault>) {
                 if turmoil::sim_elapsed().unwrap() >= end {
                     break;
                 }
-                putter.gateway = *dice.pick(&NODES);
+                putter.gateway = *dice.pick(gateways);
                 let size = dice.number(1..u64::from(PART) * 6);
                 let data = file(number << 32 | round, size as usize);
                 let video = putter.put(&data).await;
@@ -321,7 +327,7 @@ fn run(run: &Run<Fault>) {
                 putter.env.clock.sleep(POLL).await;
             }
             for (video, data) in videos {
-                putter.gateway = *dice.pick(&NODES);
+                putter.gateway = *dice.pick(gateways);
                 assert!(putter.play(&video).await == data, "{video:?}");
             }
             Ok(())
@@ -373,11 +379,23 @@ fn run(run: &Run<Fault>) {
 
 #[test]
 fn uploads_survive_when_nodes_fail_at_random_moments() {
-    let runs = runs::check("uploads", 0..30, faults::draw, run);
+    let runs = runs::check("uploads", 0..30, faults::draw, |drawn| run(drawn, &NODES));
+    println!("{runs} runs");
+}
+
+/// Two of them keep no metadata, and any of them can be marked Down during an upload.
+#[test]
+fn uploads_survive_when_five_nodes_fail_at_random_moments() {
+    let runs = runs::check("uploads_to_five", 0..30, faults::draw_for_five, |drawn| {
+        run(drawn, &FIVE);
+    });
     println!("{runs} runs");
 }
 
 #[test]
 fn a_seed_always_gives_the_same_uploads() {
-    crate::check_replays(0..5, |drawn| trace::of(|| run(drawn)));
+    crate::check_replays(0..5, faults::draw, |drawn| trace::of(|| run(drawn, &NODES)));
+    crate::check_replays(0..3, faults::draw_for_five, |drawn| {
+        trace::of(|| run(drawn, &FIVE))
+    });
 }

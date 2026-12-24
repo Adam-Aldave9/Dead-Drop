@@ -22,7 +22,7 @@ use openraft::{
     raft::VoteRequest,
 };
 use reel_env::{Connection, Env, Listener};
-use reel_rpc::{Json, KnownMap, RemoteMetadata, RemoteRaft, RpcError, Services};
+use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
     InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeId, Object, Outcome, Reply, RequestId,
@@ -32,8 +32,8 @@ use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
 
 use super::{
-    GroupMetadata, Member, Profile, RaftMetadata, RaftMetadataError, RaftSettings, TypeConfig,
-    Vote, network::Network,
+    GroupMetadata, Member, Profile, RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits,
+    TypeConfig, Vote, network::Network,
 };
 use crate::State;
 
@@ -111,6 +111,7 @@ impl Node {
             node_id: NodeId::new(number),
             nodes,
             snapshot_every: every,
+            silence: SilenceLimits::default(),
         };
         let listen: SocketAddr = listen.parse().unwrap();
         let folder = folder.path().to_owned();
@@ -122,9 +123,7 @@ impl Node {
             let metadata = Arc::new(metadata);
             let services = Services {
                 chunks: Arc::new(NoChunks),
-                metadata: Arc::clone(&metadata) as Arc<_>,
-                check_ins: Arc::clone(&metadata) as Arc<_>,
-                raft: Arc::clone(&metadata) as Arc<_>,
+                metadata: Some(MetadataServices::of(&metadata)),
                 map: Arc::clone(&map),
             };
             tokio::spawn(reel_rpc::serve(accept(listener), services, pending()));
@@ -571,6 +570,7 @@ fn the_metadata_nodes_must_include_the_one_that_creates_the_group() {
             .map(|n| (NodeId::new(n), format!("reeld-{n}:9000")))
             .into(),
         snapshot_every: RARELY,
+        silence: SilenceLimits::default(),
     };
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let opening = RaftMetadata::open(Env::real(), folder.path().to_owned(), settings);

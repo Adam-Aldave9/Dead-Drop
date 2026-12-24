@@ -7,6 +7,7 @@
 )]
 
 use std::{
+    collections::BTreeMap,
     io::{self, BufRead, BufReader, Read},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -289,6 +290,70 @@ async fn a_leader_that_is_told_to_stop_hands_over_and_can_come_back() {
     assert_eq!(back.wait_for_cluster().await.leader, Some(next));
 }
 
+/// How long no upload has used each chunk, as a clean stop saves it.
+fn saved_ages(data_dir: &Path) -> Option<BTreeMap<ChunkId, u64>> {
+    let file = Env::real().disk.open(&data_dir.join("ages.json")).ok()?;
+    let mut json = vec![0; file.size().unwrap() as usize];
+    file.read_at(0, &mut json).unwrap();
+    Some(serde_json::from_slice(&json).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_clean_stop_carries_the_ages_of_chunks_to_the_next_start() {
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let folder = tempfile::tempdir().unwrap();
+    let (path, _) = create_file(folder.path(), 1);
+    let cluster = Cluster::new().await;
+    let mut nodes = cluster.start_all().await;
+    let gateways = format!("http://127.0.0.1:{}", nodes[1].port);
+    let uploaded = reel_cli::put(Env::real(), gateways.parse().unwrap(), &path, |_| {}).await;
+    uploaded.unwrap();
+    let env = Env::real();
+    // The last of the three copies can be written after the upload has finished.
+    let stored = async {
+        loop {
+            let status = nodes[1].wait_for_cluster().await;
+            if status.nodes[0]
+                .last_check_in
+                .is_some_and(|last| last.chunks == 1)
+            {
+                return;
+            }
+            env.clock.sleep(POLL).await;
+        }
+    };
+    env.timeout(LIMIT, stored).await.unwrap();
+
+    let data_dir = cluster.data_dir(0);
+    let (status, log) = nodes.remove(0).stop();
+    assert!(status.success(), "{log}");
+    let ages = saved_ages(&data_dir).unwrap();
+    assert_eq!(ages.len(), 1);
+    let older: BTreeMap<_, _> = ages.into_keys().map(|chunk| (chunk, DAY)).collect();
+    let path = data_dir.join("ages.json");
+    env.disk.remove_file(&path).unwrap();
+    let file = env.disk.create_new(&path).unwrap();
+    file.write_at(0, &serde_json::to_vec(&older).unwrap())
+        .unwrap();
+
+    let node = cluster.start(0);
+    node.wait_for_cluster().await;
+    assert_eq!(saved_ages(&data_dir), None);
+    let (status, log) = node.stop();
+    assert!(status.success(), "{log}");
+    assert!(
+        saved_ages(&data_dir)
+            .unwrap()
+            .into_values()
+            .all(|age| age >= DAY)
+    );
+
+    let mut node = cluster.start(0);
+    node.wait_for_cluster().await;
+    node.kill();
+    assert_eq!(saved_ages(&data_dir), None);
+}
+
 #[test]
 fn a_wrong_list_of_nodes_is_refused() {
     let folder = tempfile::tempdir().unwrap();
@@ -306,6 +371,75 @@ fn a_wrong_list_of_nodes_is_refused() {
         let message = String::from_utf8(output.stderr).unwrap();
         assert!(message.contains(reason), "{message}");
     }
+}
+
+#[test]
+fn settings_that_do_not_fit_together_are_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_str().unwrap();
+    let storage = ["--node-id", "1", "--data-dir", folder, "--capacity", "1000"];
+    let with = |more: &[&'static str]| [&storage, more].concat();
+    for (settings, reason) in [
+        (with(&["--address", "b:1"]), "node 1 is a:1 on the list"),
+        (with(&["--suspect-after", "1"]), "can be suspected after 2s"),
+        (with(&["--down-after", "5"]), "marked Down only after that"),
+        (vec!["--node-id", "1"], "--data-dir <DATA_DIR>"),
+        (vec!["--capacity", "1000"], "--node-id <NUMBER>"),
+        (vec!["--address", "a:1"], "--node-id <NUMBER>"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_reeld"));
+        command.args(["--listen", "127.0.0.1:0", "--grpc-listen", "127.0.0.1:0"]);
+        command.args(["--metadata-nodes", "1=a:1"]).args(settings);
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains(reason), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_node_without_metadata_and_a_gateway_join_a_cluster() {
+    let cluster = Cluster::new().await;
+    let nodes = cluster.start_all().await;
+    let addresses = (1..).zip(&cluster.grpc_addresses);
+    let listed: Vec<_> = addresses.map(|(id, to)| format!("{id}={to}")).collect();
+    let listed = listed.join(",");
+    let any = (Ipv4Addr::LOCALHOST, 0).into();
+    let free = Env::real().network.listen(any).await.unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+
+    let folder = tempfile::tempdir().unwrap();
+    let mut fourth = reeld("4", &listed);
+    fourth.args(["--grpc-listen", &address, "--address", &address]);
+    fourth.arg("--data-dir").arg(folder.path());
+    let mut gateway = Command::new(env!("CARGO_BIN_EXE_reeld"));
+    gateway.args(["--listen", "127.0.0.1:0", "--metadata-nodes", &listed]);
+    // The container image sets this for every node.
+    gateway.env("REEL_DATA_DIR", "/missing");
+    gateway.env_remove("RUST_LOG");
+    let (fourth, gateway) = (Node::start(fourth), Node::start(gateway));
+
+    let env = Env::real();
+    let joined = async {
+        loop {
+            let (_, body) = gateway.send(Method::GET, "/v1/cluster", "").await;
+            let status: ClusterStatus = serde_json::from_slice(&body).unwrap();
+            if let Some(last) = status.nodes.get(NODES) {
+                return (last.address.clone(), status.nodes.len());
+            }
+            env.clock.sleep(POLL).await;
+        }
+    };
+    let joined = env.timeout(LIMIT, joined).await.unwrap();
+    assert_eq!(joined, (address, NODES + 1));
+    let (created, _) = fourth.send(Method::POST, "/v1/uploads", "").await;
+    assert_eq!(created, StatusCode::CREATED);
+    for node in [gateway, fourth].into_iter().chain(nodes) {
+        let (status, log) = node.stop();
+        assert!(status.success(), "{log}");
+    }
+    assert_eq!(saved_ages(folder.path()), Some(BTreeMap::new()));
 }
 
 /// Leads to the nodes that run now, because each start gets a new port.

@@ -4,7 +4,7 @@ use anyhow::{Context, bail};
 use reel_env::Env;
 use reel_meta::{GroupMetadata, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup};
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
-use reel_storage::{ChunkStore, DataDir, Repair};
+use reel_storage::{ChunkStore, DataDir, DiskCheck, Repair};
 use reel_types::{
     Cluster, FailureDomain, GarbageLimits, LiveLists, Metadata, Node, NodeId, NodeState,
 };
@@ -149,6 +149,11 @@ impl Role {
             map: Arc::clone(map),
             limits,
         };
+        let disk_check = |store: &ChunkStore| DiskCheck {
+            env: env.clone(),
+            store: store.clone(),
+            period: DiskCheck::WEEK,
+        };
         match self {
             Self::Gateway { group } => group.keep_asking_for_news().await,
             Self::Storage {
@@ -160,8 +165,10 @@ impl Role {
             } => {
                 let counters = || store.counters();
                 let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>, *garbage);
+                let disk_check = disk_check(store);
                 tokio::select! {
                     never = repair.keep_repairing() => never,
+                    never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(*node_id, node.clone(), counters) => never,
                 }
             }
@@ -181,6 +188,7 @@ impl Role {
                 };
                 let counters = || store.counters();
                 let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>, *garbage);
+                let disk_check = disk_check(store);
                 tokio::select! {
                     error = create_group => {
                         anyhow::Error::new(error).context("cannot create the metadata group")
@@ -191,6 +199,7 @@ impl Role {
                     never = metadata.watch_nodes() => never,
                     never = metadata.replace_lost_disks() => never,
                     never = repair.keep_repairing() => never,
+                    never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,
                 }
             }

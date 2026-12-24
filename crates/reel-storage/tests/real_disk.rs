@@ -239,6 +239,7 @@ async fn the_counters_say_what_is_stored_and_was_read() {
         chunks: 2,
         bytes: 101,
         reads: 0,
+        missing: None,
     };
     assert_eq!(store.counters(), expected);
 
@@ -250,6 +251,7 @@ async fn the_counters_say_what_is_stored_and_was_read() {
         chunks: 1,
         bytes: 41,
         reads: 2,
+        missing: None,
     };
     assert_eq!(store.counters(), expected);
     drop(store);

@@ -45,6 +45,12 @@ export function Cluster() {
     <aside aria-labelledby="cluster">
       <h2 id="cluster">Cluster</h2>
       <p role="status">{summary(status, problem)}</p>
+      {status && status.missing.lost > 0 && (
+        <p role="alert" className="alert">
+          <span aria-hidden="true">✕</span> Some videos cannot be played in full. Missing copies that
+          no other node can supply: {formatNumber(status.missing.lost)}.
+        </p>
+      )}
       {status && status.nodes.length > 0 && (
         <div className={problem ? "nodes outdated" : "nodes"}>
           <table>
@@ -56,6 +62,7 @@ export function Cluster() {
                 <th className="number">Last check-in</th>
                 <th className="number">Chunks</th>
                 <th className="number">Stored</th>
+                <th className="number">Missing</th>
                 <th className="number">Clock</th>
                 <th>Reads in 10 seconds</th>
               </tr>
@@ -85,7 +92,7 @@ function summary(status: ClusterStatus | undefined, problem: string | undefined)
   }
   return status.leader === null
     ? `${map}. There is no leader, so this is only what one node knows by itself.`
-    : `${map}. Node ${status.leader} leads.`;
+    : `${map}. Node ${status.leader} leads. Missing copies: ${formatNumber(status.missing.copies)}.`;
 }
 
 function NodeRow({ node, status }: { node: NodeStatus; status: ClusterStatus }) {
@@ -105,6 +112,7 @@ function NodeRow({ node, status }: { node: NodeStatus; status: ClusterStatus }) 
       <td className="number">{last ? age(last.millis_ago) : "–"}</td>
       <td className="number">{last ? formatNumber(last.chunks) : "–"}</td>
       <td className="number">{last ? formatSize(last.bytes) : "–"}</td>
+      <td className="number">{last?.missing ? formatNumber(last.missing.copies) : "–"}</td>
       <td className="number">
         {last && !leads ? formatTime(last.clock_ahead_millis, "exceptZero") : "–"}
       </td>

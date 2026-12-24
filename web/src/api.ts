@@ -16,7 +16,11 @@ export type ClusterStatus = {
   epoch: number;
   leader: number | null;
   nodes: NodeStatus[];
+  missing: Missing;
 };
+
+/** `lost` is the part of the copies that no other node can supply. */
+export type Missing = { copies: number; lost: number };
 
 export type NodeStatus = {
   id: number;
@@ -28,6 +32,7 @@ export type NodeStatus = {
     bytes: number;
     recent_reads: number;
     clock_ahead_millis: number;
+    missing: Missing | null;
   } | null;
 };
 

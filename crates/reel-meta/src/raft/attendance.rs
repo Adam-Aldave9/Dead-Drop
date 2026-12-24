@@ -107,6 +107,7 @@ impl Record {
             chunks,
             bytes,
             reads,
+            missing,
         } = self.counters;
         CheckInStatus {
             millis_ago: u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
@@ -114,6 +115,7 @@ impl Record {
             bytes,
             recent_reads: before.map_or(0, |(_, before)| reads.saturating_sub(*before)),
             clock_ahead_millis: self.time.saturating_add(age).millis_after(clock.now()),
+            missing,
         }
     }
 }
@@ -195,11 +197,7 @@ impl Attendance {
                 last_check_in: record.map(|record| record.status(clock)),
             }
         });
-        ClusterStatus {
-            epoch: map.epoch,
-            leader: Some(leader),
-            nodes: nodes.collect(),
-        }
+        ClusterStatus::new(map.epoch, Some(leader), nodes.collect())
     }
 
     /// The nodes that gateways should try last. The arguments are those of [`status`](Self::status).
@@ -260,22 +258,19 @@ pub(super) fn without_leader(map: &ClusterMap) -> ClusterStatus {
         },
         last_check_in: None,
     });
-    ClusterStatus {
-        epoch: map.epoch,
-        leader: None,
-        nodes: nodes.collect(),
-    }
+    ClusterStatus::new(map.epoch, None, nodes.collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use reel_types::{Epoch, FailureDomain, InstanceId, Node};
+    use reel_types::{Epoch, FailureDomain, InstanceId, Missing, Node};
 
     use super::*;
 
     const LEADER: NodeId = NodeId::new(1);
     const OTHER: NodeId = NodeId::new(2);
     const THIRD: NodeId = NodeId::new(3);
+    const MISSING: Missing = Missing { copies: 7, lost: 2 };
 
     /// Milliseconds since the start of the test.
     struct Fixed(Instant, u64);
@@ -320,6 +315,7 @@ mod tests {
                 chunks: 5,
                 bytes: 50,
                 reads,
+                missing: Some(MISSING),
             },
         }
     }
@@ -551,6 +547,7 @@ mod tests {
                 bytes: 50,
                 recent_reads: 0,
                 clock_ahead_millis: ahead,
+                missing: Some(MISSING),
             };
             assert_eq!(last, Some(expected));
         }

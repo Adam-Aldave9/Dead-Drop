@@ -10,13 +10,16 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::{DirEntry, EntryKind};
-use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, NodeChunks, Reply, StoreError};
+use reel_types::{
+    ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, Missing, NodeChunks, Reply, StoreError,
+};
 use tracing::{debug, error, info, warn};
 
 use crate::{
     DataDir, OpenError, ages,
     data_dir::ensure_folder,
     decide::Decision,
+    disk_check::set_aside,
     index::{Index, LastUse},
 };
 
@@ -48,6 +51,8 @@ struct Files {
     /// Changes only while all folders are locked.
     closed: AtomicBool,
     reads: AtomicU64,
+    /// What the last round of repair has left to do.
+    missing: Mutex<Option<Missing>>,
 }
 
 /// Where a chunk comes from.
@@ -121,12 +126,33 @@ impl ChunkStore {
         self.run(move |files| files.delete_if(id, decide)).await
     }
 
+    pub(crate) fn next_after(&self, id: ChunkId) -> Option<ChunkId> {
+        self.files.index().next_after(id)
+    }
+
+    /// Reads the chunk for nobody, and returns its size.
+    pub(crate) async fn check(&self, id: ChunkId) -> Result<usize, StoreError> {
+        self.run(move |files| files.get(id).map(|data| data.len()))
+            .await
+    }
+
+    /// If the chunk still cannot be read, it no longer counts as stored. Its file stays, because
+    /// nothing proves that it is damaged. The next copy replaces it.
+    pub(crate) async fn forget_unreadable(&self, id: ChunkId) -> Result<(), StoreError> {
+        self.run(move |files| files.forget_unreadable(id)).await
+    }
+
+    pub(crate) fn report_missing(&self, missing: Missing) {
+        *lock(&self.files.missing) = Some(missing);
+    }
+
     pub fn counters(&self) -> Counters {
         let index = self.files.index();
         Counters {
             chunks: index.len() as u64,
             bytes: index.stored(),
             reads: self.files.reads.load(Ordering::Relaxed),
+            missing: *lock(&self.files.missing),
         }
     }
 
@@ -198,10 +224,16 @@ impl Files {
             }
         }
 
+        let bad_files = disk.read_dir(&data_dir.bad())?;
+        let damaged = bad_files.iter().filter_map(named_after);
+
         // Comes last, so that a start that fails before this leaves the ages to the next one.
         let ages = ages::take(&data_dir)?;
         let now = now(&data_dir);
         let mut index = Index::new(capacity);
+        for id in damaged {
+            index.remember_damaged(id, LastUse::at(now));
+        }
         for (id, size) in found {
             // Without a saved age, the chunk counts as just used.
             let age = ages.get(&id).copied().unwrap_or_default();
@@ -221,6 +253,7 @@ impl Files {
             folders: [const { Mutex::new(()) }; FOLDERS],
             closed: AtomicBool::new(false),
             reads: AtomicU64::new(0),
+            missing: Mutex::default(),
         })
     }
 
@@ -266,7 +299,7 @@ impl Files {
 
         let _folder = self.lock_folder(id)?;
         let last_use = self.index().last_use(id);
-        if last_use.is_some() {
+        if self.index().size(id).is_some() {
             match self.load(id) {
                 Ok(Some(_)) => {
                     match origin {
@@ -374,11 +407,28 @@ impl Files {
 
     /// The caller holds the folder's lock, so no good copy can have just arrived.
     fn forget_damaged(&self, id: ChunkId) {
-        let mut index = self.index();
-        if index.size(id).is_some() {
-            error!(chunk = %id, "a stored chunk is missing or damaged");
-            index.remove(id);
+        if !self.index().forget_damaged(id) {
+            return;
         }
+        error!(chunk = %id, "a stored chunk is missing or damaged");
+        let path = chunk_path(&self.data_dir.chunks(), id);
+        if let Err(error) = set_aside(&self.data_dir, &path) {
+            warn!(chunk = %id, %error, "cannot move a damaged chunk to bad/");
+        }
+    }
+
+    fn forget_unreadable(&self, id: ChunkId) -> Result<(), StoreError> {
+        let _folder = self.lock_folder(id)?;
+        match self.load(id) {
+            Ok(Some(_)) => {}
+            Ok(None) => self.forget_damaged(id),
+            Err(error) => {
+                if self.index().forget_damaged(id) {
+                    error!(chunk = %id, %error, "a stored chunk cannot be read");
+                }
+            }
+        }
+        Ok(())
     }
 
     fn index(&self) -> MutexGuard<'_, Index> {
@@ -420,8 +470,12 @@ fn chunk_file(chunks: &Path, entry: &DirEntry) -> Option<(ChunkId, u32)> {
     let EntryKind::File { size } = entry.kind else {
         return None;
     };
-    let id = entry.path.file_name()?.to_str()?.parse().ok()?;
+    let id = named_after(entry)?;
     (chunk_path(chunks, id) == entry.path).then_some((id, chunk_size(size)?))
+}
+
+fn named_after(file: &DirEntry) -> Option<ChunkId> {
+    file.path.file_name()?.to_str()?.parse().ok()
 }
 
 /// Returns `None` if a chunk cannot have that many bytes.

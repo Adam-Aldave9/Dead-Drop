@@ -199,7 +199,7 @@ async fn nobody_is_told_of_a_chunk_that_was_already_deleted() {
     }
 }
 
-/// Stops the next thread that opens a chunk, until it is told to go on.
+/// Stops the next thread that has opened a chunk, until it is told to go on.
 struct PausingDisk {
     disk: Arc<dyn Disk>,
     armed: AtomicBool,
@@ -220,11 +220,12 @@ impl PausingDisk {
 
 impl Disk for PausingDisk {
     fn open(&self, path: &Path) -> io::Result<Box<dyn File>> {
+        let file = self.disk.open(path);
         if path.ends_with(chunk().0.to_string()) && self.armed.swap(false, Ordering::SeqCst) {
             self.paused.wait();
             self.go_on.wait();
         }
-        self.disk.open(path)
+        file
     }
 
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn File>> {
@@ -357,5 +358,34 @@ async fn nothing_overtakes_the_deletion_of_a_chunk() {
         let is_stored = expected == Effect::Stores;
         assert_eq!(store.have(vec![id]).await.unwrap(), [is_stored]);
         assert_eq!(store.get(id).await.is_ok(), is_stored);
+    }
+}
+
+/// The reader still has the damaged file open when a good one takes its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_good_copy_is_not_moved_away_by_somebody_who_saw_the_damaged_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let disk = Arc::new(PausingDisk::new());
+    let mut env = Env::real();
+    env.disk = Arc::clone(&disk) as Arc<_>;
+    let store = open(env.clone(), folder.path()).await;
+    let (id, data) = chunk();
+    for _ in 0..5 {
+        make(&store, Call::Put).await;
+        let name = id.to_string();
+        let path = folder.path().join("chunks").join(&name[..2]).join(name);
+        let file = env.disk.open_or_create(&path).unwrap();
+        file.write_at(500, &[data[500] ^ 1]).unwrap();
+
+        disk.armed.store(true, Ordering::SeqCst);
+        let reader = store.clone();
+        let read = tokio::spawn(async move { reader.get(id).await });
+        let paused = Arc::clone(&disk);
+        env.blocking(move || paused.paused.wait()).await.unwrap();
+        make(&store, Call::Put).await;
+        disk.go_on.wait();
+        assert_eq!(read.await.unwrap().unwrap(), data);
+        assert_eq!(make(&store, Call::Have).await, Effect::FindsIt);
+        assert_eq!(make(&store, Call::Get).await, Effect::FindsIt);
     }
 }

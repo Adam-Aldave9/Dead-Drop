@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    ops::Bound,
     time::{Duration, Instant},
 };
 
@@ -8,6 +9,9 @@ use reel_types::ChunkId;
 /// The chunks that are safely stored, and how many bytes they take.
 pub(crate) struct Index {
     chunks: BTreeMap<ChunkId, Stored>,
+    /// The last use of chunks whose copy was damaged. An upload may still rely on the one that
+    /// takes its place.
+    damaged: BTreeMap<ChunkId, LastUse>,
     stored: u64,
     writing: u64,
     capacity: u64,
@@ -46,6 +50,7 @@ impl Index {
     pub(crate) fn new(capacity: u64) -> Self {
         Self {
             chunks: BTreeMap::new(),
+            damaged: BTreeMap::new(),
             stored: 0,
             writing: 0,
             capacity,
@@ -64,12 +69,21 @@ impl Index {
         self.chunks.get(&id).map(|chunk| chunk.size)
     }
 
+    /// Also knows the last use of a chunk that is no longer stored because it was damaged.
     pub(crate) fn last_use(&self, id: ChunkId) -> Option<LastUse> {
-        self.chunks.get(&id).map(|chunk| chunk.last_use)
+        let stored = self.chunks.get(&id).map(|chunk| chunk.last_use);
+        stored.or_else(|| self.damaged.get(&id).copied())
     }
 
     pub(crate) fn age(&self, id: ChunkId, now: Instant) -> Option<Duration> {
-        self.last_use(id).map(|last_use| last_use.age(now))
+        self.chunks.get(&id).map(|chunk| chunk.last_use.age(now))
+    }
+
+    /// The first chunk after this one, or the first of all if this is the last.
+    pub(crate) fn next_after(&self, id: ChunkId) -> Option<ChunkId> {
+        let mut later = self.chunks.range((Bound::Excluded(id), Bound::Unbounded));
+        let next = later.next().or_else(|| self.chunks.first_key_value());
+        next.map(|(id, _)| *id)
     }
 
     pub(crate) fn ages(&self, now: Instant) -> BTreeMap<ChunkId, Duration> {
@@ -93,7 +107,23 @@ impl Index {
         self.stored = self.stored.saturating_add(size.into());
     }
 
+    /// The chunk is no longer stored, but keeps its last use. Returns whether it was stored.
+    pub(crate) fn forget_damaged(&mut self, id: ChunkId) -> bool {
+        let last_use = self.chunks.get(&id).map(|chunk| chunk.last_use);
+        if let Some(last_use) = last_use {
+            self.remove(id);
+            self.damaged.insert(id, last_use);
+        }
+        last_use.is_some()
+    }
+
+    /// For a chunk that was damaged before this start.
+    pub(crate) fn remember_damaged(&mut self, id: ChunkId, last_use: LastUse) {
+        self.damaged.insert(id, last_use);
+    }
+
     pub(crate) fn remove(&mut self, id: ChunkId) {
+        self.damaged.remove(&id);
         if let Some(chunk) = self.chunks.remove(&id) {
             self.stored = self.stored.saturating_sub(chunk.size.into());
         }

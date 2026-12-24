@@ -41,6 +41,11 @@ pub enum Event {
         disk: u32,
         crash: Crash,
     },
+    /// A bit flips in one of the node's chunks. The number chooses the file and the bit.
+    Damage {
+        node: NodeId,
+        chosen: u64,
+    },
     /// Nothing that the first node of a pair sends reaches the second.
     Split {
         links: Vec<(NodeId, NodeId)>,
@@ -79,6 +84,7 @@ impl Fault {
                 Event::Crash { crash, .. }
                 | Event::CrashInDiskJob { crash, .. }
                 | Event::ChangeDisk { crash, .. } => crash.down,
+                Event::Damage { .. } => Duration::ZERO,
                 Event::Split { lasts, .. }
                 | Event::Delay { lasts, .. }
                 | Event::WrongClock { lasts, .. } => *lasts,
@@ -142,6 +148,43 @@ fn lose_disks(nodes: &[NodeId], away: u64, seed: u64, mut faults: Vec<Fault>) ->
         faults.sort_by_key(|fault| fault.at);
     }
     faults
+}
+
+/// Also damages chunks of one node in half of the runs. If a node loses its disk, it is that one, so
+/// the others keep good copies of everything.
+pub fn draw_with_damage(seed: u64) -> Vec<Fault> {
+    damage_chunks(&NODES, seed, draw_with_lost_disks(seed))
+}
+
+pub fn draw_for_five_with_damage(seed: u64) -> Vec<Fault> {
+    damage_chunks(&FIVE, seed, draw_for_five_with_lost_disks(seed))
+}
+
+fn damage_chunks(nodes: &[NodeId], seed: u64, mut faults: Vec<Fault>) -> Vec<Fault> {
+    let dice = Dice::new(!seed.rotate_left(24));
+    if dice.percent(50) {
+        let node = with_a_bad_disk(&faults).unwrap_or_else(|| *dice.pick(nodes));
+        for _ in 0..dice.number(1..9) {
+            let at = dice.millis(2_000..20_000);
+            let chosen = dice.number(0..1 << 40);
+            let event = Event::Damage { node, chosen };
+            faults.push(Fault { at, event });
+        }
+        faults.sort_by_key(|fault| fault.at);
+    }
+    faults
+}
+
+/// The node that loses its disk or some of its chunks, if there is one.
+pub fn with_a_bad_disk(faults: &[Fault]) -> Option<NodeId> {
+    faults.iter().find_map(|fault| match fault.event {
+        Event::ChangeDisk { node, .. } | Event::Damage { node, .. } => Some(node),
+        Event::Crash { .. }
+        | Event::CrashInDiskJob { .. }
+        | Event::Split { .. }
+        | Event::Delay { .. }
+        | Event::WrongClock { .. } => None,
+    })
 }
 
 fn draw_events(dice: &Dice, nodes: &[NodeId], away: u64, wrong_clock: NodeId) -> Vec<Event> {

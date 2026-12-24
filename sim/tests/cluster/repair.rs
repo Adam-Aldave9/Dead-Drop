@@ -8,7 +8,10 @@ use reel_env::{Env, sim::SimDisk};
 use reel_meta::SilenceLimits;
 use reel_placement::rank;
 use reel_sim::runs::on_every_core;
-use reel_types::{ChunkId, ClusterMap, NodeChunks, NodeId, api::VideoInfo};
+use reel_types::{
+    ChunkId, ClusterMap, Missing, NodeChunks, NodeId,
+    api::{ClusterStatus, Health, VideoInfo},
+};
 
 use crate::{
     gateway::{PART, Proposals},
@@ -23,6 +26,11 @@ const HOMES: usize = 3;
 pub const EVERY: Duration = Duration::from_secs(30);
 pub const SOON: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
+/// Every node reads all its chunks this often.
+const CHECK_PERIOD: Duration = Duration::from_secs(20);
+/// A node that has just stored its first chunk begins to check one period later. The first round
+/// after that can still ask a node that does not know of its own damage yet.
+const UNTIL_REPLACED: Duration = Duration::from_secs(2 * 20 + 2 * 30 + 5);
 
 /// Which of these chunks the node has. `None` if it is down.
 pub async fn stored_on(node: &Node, chunks: &BTreeSet<ChunkId>) -> Option<BTreeSet<ChunkId>> {
@@ -36,7 +44,8 @@ pub async fn stored_on(node: &Node, chunks: &BTreeSet<ChunkId>) -> Option<BTreeS
     Some(stored.map(|(id, _)| *id).collect())
 }
 
-/// Whether every home of these chunks has them, on the map that this node knows.
+/// Whether every home of these chunks has good copies and knows it, on the map that this node
+/// knows. No node reads a chunk for this.
 pub async fn all_homes_have(
     nodes: &[Rc<Node>],
     map: &ClusterMap,
@@ -48,7 +57,14 @@ pub async fn all_homes_have(
             homes.into_iter().any(|home| home == node.id)
         });
         let mine: BTreeSet<_> = mine.copied().collect();
-        if !mine.is_empty() && stored_on(node, &mine).await.as_ref() != Some(&mine) {
+        if mine.is_empty() {
+            continue;
+        }
+        if stored_on(node, &mine).await.as_ref() != Some(&mine) {
+            return false;
+        }
+        let intact = node.intact_chunks().await;
+        if !intact.is_some_and(|intact| intact.is_superset(&mine)) {
             return false;
         }
     }
@@ -102,6 +118,45 @@ impl Library {
         videos.flat_map(|(_, data)| chunks_of(data)).collect()
     }
 
+    /// The nodes that should have this chunk.
+    async fn homes(&self, chunk: ChunkId) -> Vec<NodeId> {
+        let map = self.script.known_map(FIVE[0]).await;
+        rank(chunk, &map.nodes).into_iter().take(HOMES).collect()
+    }
+
+    /// What the web page of this node shows, once every node that is not Down has counted.
+    async fn missing(&mut self, gateway: NodeId) -> Option<Missing> {
+        self.putter.gateway = gateway;
+        let answer = self.putter.send(Method::GET, "/v1/cluster", Bytes::new());
+        let body = answer.await.into_body().collect().await.unwrap().to_bytes();
+        let status: ClusterStatus = serde_json::from_slice(&body).unwrap();
+        let mut homes = status
+            .nodes
+            .iter()
+            .filter(|node| node.health != Health::Down);
+        let have_counted = homes.all(|node| {
+            let last = node.last_check_in;
+            last.is_some_and(|last| last.missing.is_some())
+        });
+        have_counted.then_some(status.missing)
+    }
+
+    async fn until_missing(&mut self, gateway: NodeId, expected: Missing) {
+        let start = self.putter.env.clock.instant();
+        loop {
+            let missing = self.missing(gateway).await;
+            if missing == Some(expected) {
+                return;
+            }
+            let waited = self.putter.env.clock.instant() - start;
+            assert!(
+                waited < UNTIL_REPLACED,
+                "{missing:?} instead of {expected:?}"
+            );
+            self.putter.env.clock.sleep(POLL * 10).await;
+        }
+    }
+
     /// Returns how long it took.
     pub async fn until_all_have_three_copies(&self, on: &[NodeId], limit: Duration) -> Duration {
         let clock = &self.putter.env.clock;
@@ -131,7 +186,9 @@ pub fn play(seed: u64, test: impl AsyncFnOnce(Library) + 'static) {
     let silence = SilenceLimits::new(SUSPECT, DOWN).unwrap();
     let start = |sim: &mut turmoil::Sim<'_>| {
         let proposals = Proposals::default();
-        Cluster::start_five_with_gateways(sim, seed, PART, &proposals, silence)
+        let cluster = Cluster::start_five_with_gateways(sim, seed, PART, &proposals, silence);
+        cluster.check_disks_within(CHECK_PERIOD);
+        cluster
     };
     play_with(seed, start, async move |script| {
         test(Library::new(script, seed, FIVE.len()).await).await;
@@ -167,6 +224,7 @@ fn a_lost_node_is_made_up_for_and_gets_what_it_missed_when_it_returns() {
             library.putter.env.clock.sleep(DOWN + ROUND * 6).await;
             script.until_down(&others, &[lost]).await;
             library.until_all_have_three_copies(&others, SOON).await;
+            library.until_missing(others[0], Missing::default()).await;
             library.play_all(&others).await;
 
             library.upload(others[0]).await;
@@ -182,6 +240,7 @@ fn a_lost_node_is_made_up_for_and_gets_what_it_missed_when_it_returns() {
             library.putter.env.clock.sleep(EVERY * 2).await;
             let fetched = stored_on(script.node(lost), &deleted).await.unwrap();
             assert_eq!(fetched, BTreeSet::new());
+            library.until_missing(lost, Missing::default()).await;
         });
     });
 }
@@ -201,6 +260,68 @@ fn a_copy_that_an_upload_left_out_is_made_within_a_round() {
             let limit = SUSPECT + EVERY + SOON;
             library.until_all_have_three_copies(&FIVE, limit).await;
             assert_eq!(script.known_map(away).await.epoch, epoch);
+        });
+    });
+}
+
+#[test]
+fn damaged_copies_are_replaced_although_nobody_plays_the_video() {
+    let runs: Vec<_> = (1..=2)
+        .flat_map(|damaged| (0..3).map(move |seed| (damaged, seed)))
+        .collect();
+    on_every_core(&runs, |&(damaged, seed)| {
+        play(seed, async move |mut library| {
+            for gateway in FIVE {
+                library.upload(gateway).await;
+            }
+            library
+                .until_all_have_three_copies(&FIVE, EVERY + SOON)
+                .await;
+            let chunks = library.chunks().into_iter();
+            for chunk in chunks.skip(seed as usize).step_by(10) {
+                for home in &library.homes(chunk).await[..damaged] {
+                    library.script.node(*home).damage(chunk).await;
+                }
+            }
+            let took = library
+                .until_all_have_three_copies(&FIVE, UNTIL_REPLACED)
+                .await;
+            assert!(took > Duration::ZERO, "nothing was damaged");
+            library.until_missing(FIVE[4], Missing::default()).await;
+            library.play_all(&FIVE).await;
+        });
+    });
+}
+
+/// Repair cannot help then, but the page says so, and the same file can be uploaded again.
+#[test]
+fn a_chunk_that_no_node_has_is_reported_until_somebody_uploads_it_again() {
+    on_every_core(&[1, 2, 3, 4], |&seed| {
+        play(seed, async move |mut library| {
+            for gateway in FIVE {
+                library.upload(gateway).await;
+            }
+            library
+                .until_all_have_three_copies(&FIVE, EVERY + SOON)
+                .await;
+            library.until_missing(FIVE[3], Missing::default()).await;
+
+            let (_, data) = library.videos[seed as usize].clone();
+            let chunk = chunks_of(&data).nth(seed as usize).unwrap();
+            for home in library.homes(chunk).await {
+                library.script.node(home).damage(chunk).await;
+            }
+            let lost = Missing { copies: 3, lost: 3 };
+            for gateway in [FIVE[3], FIVE[0]] {
+                library.until_missing(gateway, lost).await;
+            }
+            library.putter.env.clock.sleep(EVERY * 2).await;
+            assert_eq!(library.missing(FIVE[4]).await, Some(lost));
+
+            library.putter.put(&data).await;
+            library.until_all_have_three_copies(&FIVE, SOON).await;
+            library.until_missing(FIVE[4], Missing::default()).await;
+            library.play_all(&FIVE).await;
         });
     });
 }

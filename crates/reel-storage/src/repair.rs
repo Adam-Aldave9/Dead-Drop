@@ -6,9 +6,9 @@ use std::{collections::BTreeSet, error::Error, future::ready, sync::Arc, time::D
 use futures_util::{StreamExt, stream};
 use reel_env::Env;
 use reel_rpc::{ClusterChunks, KnownMap};
-use reel_types::{ChunkId, Epoch, GarbageLimits, LiveLists, NodeId, StoreError};
+use reel_types::{ChunkId, Epoch, GarbageLimits, LiveLists, Missing, NodeId, StoreError};
 use tokio::time::Instant;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::{ChunkStore, decide::Decision, known::Known};
 
@@ -96,17 +96,26 @@ impl Repair {
     }
 
     async fn fetch_missing(&self, known: &Known, round: &Round) {
-        let missing = self.missing(known).await;
+        let Some(missing) = self.missing(known).await else {
+            return;
+        };
+        let mut left = Missing {
+            copies: missing.len() as u64,
+            lost: 0,
+        };
         if missing.is_empty() {
+            self.store.report_missing(left);
             return;
         }
         let copies = self.chunks.copies(self.node_id, &missing).await;
         let (mut found, lost): (Vec<_>, Vec<_>) =
             copies.into_iter().partition(|(_, nodes)| !nodes.is_empty());
         found.sort_by_key(|(_, nodes)| nodes.len());
+        left.lost = lost.len() as u64;
+        self.store.report_missing(left);
         info!(missing = missing.len(), "this node lacks chunks");
         if !lost.is_empty() {
-            warn!(chunks = lost.len(), "no node that answers has these chunks");
+            error!(chunks = lost.len(), "no node that answers has these chunks");
         }
 
         let mut fetches = stream::iter(found)
@@ -116,7 +125,11 @@ impl Repair {
         let mut fetched = 0_usize;
         while let Some(result) = fetches.next().await {
             match result {
-                Ok(()) => fetched += 1,
+                Ok(()) => {
+                    fetched += 1;
+                    left.copies = left.copies.saturating_sub(1);
+                    self.store.report_missing(left);
+                }
                 Err(Failure::NoSource) => {}
                 // The next chunk would be sent for nothing as well.
                 Err(Failure::Disk(error)) => {
@@ -133,8 +146,8 @@ impl Repair {
         self.env.clock.instant() < round.ends_at && self.map.current().epoch == round.epoch
     }
 
-    /// The chunks that belong on this node and are not here.
-    async fn missing(&self, known: &Known) -> Vec<ChunkId> {
+    /// The chunks that belong on this node and are not here, unless the comparison fails.
+    async fn missing(&self, known: &Known) -> Option<Vec<ChunkId>> {
         let (store, known) = (self.store.clone(), known.clone());
         let comparing = self.env.blocking(move || {
             let is_missing = |id: &ChunkId| {
@@ -142,10 +155,10 @@ impl Repair {
             };
             known.list.chunks().filter(is_missing).collect()
         });
-        comparing.await.unwrap_or_else(|error| {
+        let compared = comparing.await.inspect_err(|error| {
             warn!(%error, "cannot compare the list of live chunks with the disk");
-            Vec::new()
-        })
+        });
+        compared.ok()
     }
 
     async fn fetch(&self, id: ChunkId, nodes: BTreeSet<NodeId>) -> Result<(), Failure> {

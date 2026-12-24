@@ -7,7 +7,9 @@
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
+mod counts;
 mod crashes;
+mod disk_checks;
 mod limits;
 mod rounds;
 
@@ -35,10 +37,11 @@ use reel_env::{
 use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
 use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, DataDir, Deletion, Repair};
+use reel_storage::{ChunkStore, DataDir, Deletion, DiskCheck, Repair};
 use reel_types::{
     ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, GarbageLimits, InstanceId, LiveList,
-    LiveLists, LogPosition, Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError,
+    LiveLists, LogPosition, Missing, Node as MapNode, NodeChunks, NodeId, NodeState, Reply,
+    StoreError,
 };
 use turmoil::Sim;
 
@@ -174,8 +177,14 @@ struct Node {
     leader: Arc<Leader>,
     log: Arc<Log>,
     is_down: Cell<bool>,
-    /// The chunk files that were whole when the node last started.
+    /// The time in which it checks all its chunks.
+    check_period: Duration,
+    /// The chunk files that were whole when the node last started or looked.
     intact: RefCell<BTreeSet<ChunkId>>,
+    /// The damaged files that it has moved away.
+    bad: RefCell<BTreeSet<ChunkId>>,
+    /// The node looks at its files as soon as it sees this.
+    is_asked: Cell<bool>,
     /// `None` while it is down.
     running: RefCell<Option<Running>>,
     /// The node breaks its copy of this chunk as soon as it sees this.
@@ -192,7 +201,7 @@ impl Node {
             created => created?,
         }
         self.env.disk.sync_dir(Path::new("/"))?;
-        self.intact.replace(self.look_for_chunks());
+        self.look();
         let data_dir = DataDir::open(self.env.clone(), ROOT.into()).await?;
         let store = ChunkStore::open(data_dir, self.capacity.get(), Deletion::Off).await?;
         for (id, data) in self.first_chunks.take() {
@@ -225,27 +234,48 @@ impl Node {
             map: Arc::clone(&map),
             limits: GarbageLimits::default(),
         };
+        let disk_check = DiskCheck {
+            env: self.env.clone(),
+            store: store.clone(),
+            period: self.check_period,
+        };
         self.running.replace(Some(Running { store, map }));
         tokio::select! {
             served = reel_rpc::serve(connections, services, pending()) => Ok(served?),
             never = repair.keep_repairing() => never,
-            never = self.keep_damaging() => never,
+            never = disk_check.keep_checking() => never,
+            never = self.keep_meddling() => never,
         }
     }
 
     /// Only the node itself can reach its disk.
-    async fn keep_damaging(&self) -> ! {
+    async fn keep_meddling(&self) -> ! {
         loop {
             self.env.clock.sleep(POLL).await;
             if let Some(id) = self.damage.take() {
                 let name = id.to_string();
                 let path = Path::new(ROOT).join("chunks").join(&name[..2]).join(name);
                 let file = self.env.disk.open_or_create(&path).unwrap();
-                file.write_at(0, b"damaged").unwrap();
+                let mut byte = [0];
+                file.read_at(7, &mut byte).unwrap();
+                file.write_at(7, &[byte[0] ^ 1]).unwrap();
                 // turmoil would otherwise write this into the file that replaces it.
                 file.sync().unwrap();
             }
+            if self.is_asked.take() {
+                self.look();
+            }
         }
+    }
+
+    fn look(&self) {
+        self.intact.replace(self.look_for_chunks());
+        let bad = self.env.disk.read_dir(&Path::new(ROOT).join("bad"));
+        let names = bad.iter().flatten().filter_map(|file| {
+            let name = file.path.file_name()?;
+            name.to_str()?.parse().ok()
+        });
+        self.bad.replace(names.collect());
     }
 
     /// Reads the files themselves, because the store goes by their names.
@@ -278,6 +308,10 @@ impl Node {
     fn has(&self, id: ChunkId) -> bool {
         self.unused_for(id).is_some()
     }
+
+    fn missing(&self) -> Option<Missing> {
+        self.running.borrow().as_ref()?.store.counters().missing
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -300,6 +334,7 @@ struct Script {
 struct Setup {
     seed: u64,
     longest_delay: Duration,
+    check_period: Duration,
     /// Which chunks each node has at the start.
     copies: BTreeMap<u64, BTreeMap<ChunkId, Bytes>>,
     map: ClusterMap,
@@ -310,6 +345,7 @@ impl Setup {
         Self {
             seed,
             longest_delay: LONGEST_DELAY,
+            check_period: DiskCheck::WEEK,
             copies: BTreeMap::new(),
             map,
         }
@@ -348,7 +384,10 @@ impl Setup {
                 leader: Arc::clone(&leader),
                 log: Arc::clone(&log),
                 is_down: Cell::default(),
+                check_period: self.check_period,
                 intact: RefCell::default(),
+                bad: RefCell::default(),
+                is_asked: Cell::default(),
                 running: RefCell::default(),
                 damage: Cell::default(),
             })
@@ -459,6 +498,31 @@ impl Script {
             .keys()
             .flat_map(|id| homes(map, *id).into_iter().map(|home| (home, *id)));
         homes.all(|(home, id)| self.node(home).has(id))
+    }
+
+    /// Which of these copies are whole on the disk. No node reads a chunk for this.
+    async fn whole_copies(&self, chunk: ChunkId, nodes: &[u64]) -> Vec<u64> {
+        for number in nodes {
+            self.node(*number).is_asked.set(true);
+        }
+        let have_looked = || nodes.iter().all(|node| !self.node(*node).is_asked.get());
+        self.until(SOON, "the nodes look", have_looked).await;
+        let nodes = nodes.iter().copied();
+        let whole = nodes.filter(|node| self.node(*node).intact.borrow().contains(&chunk));
+        whole.collect()
+    }
+
+    /// Damages the copies at the same moment, or as soon as each node runs.
+    async fn damage(&self, chunk: ChunkId, nodes: &[u64]) {
+        for number in nodes {
+            self.node(*number).damage.set(Some(chunk));
+        }
+        let is_done = || {
+            nodes
+                .iter()
+                .all(|node| self.node(*node).damage.get().is_none())
+        };
+        self.until(SOON, "the copies are damaged", is_done).await;
     }
 
     /// The chunks that the nodes were asked for so far, and which node was.

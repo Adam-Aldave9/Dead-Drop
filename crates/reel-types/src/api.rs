@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, Epoch, NodeId, Timestamp, UploadId, Video, VideoId};
+use crate::{ChunkId, Epoch, Missing, NodeId, Timestamp, UploadId, Video, VideoId};
 
 /// Answers `POST /v1/uploads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +58,24 @@ pub struct ClusterStatus {
     pub leader: Option<NodeId>,
     /// Every node on the map, in order of its number.
     pub nodes: Vec<NodeStatus>,
+    /// What all nodes together lack, as far as they have said so. A node that runs an older version
+    /// leaves it out.
+    #[serde(default)]
+    pub missing: Missing,
+}
+
+impl ClusterStatus {
+    pub fn new(epoch: Epoch, leader: Option<NodeId>, nodes: Vec<NodeStatus>) -> Self {
+        // Once a node is down, others have to hold its chunks, and they count what they lack.
+        let homes = nodes.iter().filter(|node| node.health != Health::Down);
+        let reports = homes.filter_map(|node| node.last_check_in?.missing);
+        Self {
+            epoch,
+            leader,
+            missing: reports.sum(),
+            nodes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +108,8 @@ pub struct CheckInStatus {
     pub recent_reads: u64,
     /// How far its clock is ahead of the leader's. Negative if it is behind.
     pub clock_ahead_millis: i64,
+    /// Empty until the node has found out what it lacks.
+    pub missing: Option<Missing>,
 }
 
 /// Answers every other request that fails.
@@ -131,23 +151,25 @@ mod tests {
             bytes: 3,
             recent_reads: 4,
             clock_ahead_millis: -5,
+            missing: Some(Missing { copies: 6, lost: 7 }),
         };
-        let status = ClusterStatus {
-            epoch: Epoch::new(3),
-            leader: Some(NodeId::new(1)),
-            nodes: vec![
+        let status = ClusterStatus::new(
+            Epoch::new(3),
+            Some(NodeId::new(1)),
+            vec![
                 node(1, Health::Responding, Some(last_check_in)),
                 node(2, Health::NotResponding, None),
                 node(3, Health::Unknown, None),
                 node(4, Health::Down, None),
             ],
-        };
+        );
         let last_check_in = json!({
             "millis_ago": 1,
             "chunks": 2,
             "bytes": 3,
             "recent_reads": 4,
             "clock_ahead_millis": -5,
+            "missing": {"copies": 6, "lost": 7},
         });
         let node = |id, health, last_check_in| {
             json!({
@@ -166,7 +188,39 @@ mod tests {
                 node(3, "unknown", json!(null)),
                 node(4, "down", json!(null)),
             ],
+            "missing": {"copies": 6, "lost": 7},
         });
         assert_eq!(serde_json::to_value(status).unwrap(), expected);
+    }
+
+    #[test]
+    fn what_a_lost_node_lacked_is_not_counted_any_more() {
+        let node = |health, missing: Option<(u64, u64)>| NodeStatus {
+            id: NodeId::new(1),
+            address: String::new(),
+            health,
+            last_check_in: Some(CheckInStatus {
+                millis_ago: 0,
+                chunks: 0,
+                bytes: 0,
+                recent_reads: 0,
+                clock_ahead_millis: 0,
+                missing: missing.map(|(copies, lost)| Missing { copies, lost }),
+            }),
+        };
+        let nodes = vec![
+            node(Health::Responding, Some((1, 0))),
+            node(Health::NotResponding, Some((20, 10))),
+            node(Health::Unknown, Some((300, 100))),
+            node(Health::Down, Some((4_000, 1_000))),
+            node(Health::Responding, None),
+        ];
+        let status = ClusterStatus::new(Epoch::new(1), None, nodes);
+        let expected = Missing {
+            copies: 321,
+            lost: 110,
+        };
+        assert_eq!(status.missing, expected);
+        assert_eq!(ClusterStatus::default().missing, Missing::default());
     }
 }

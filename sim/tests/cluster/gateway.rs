@@ -107,15 +107,22 @@ impl Gateway {
     }
 }
 
-fn intact_chunks(env: &Env, data_dir: &Path) -> io::Result<BTreeSet<ChunkId>> {
+pub fn chunk_path(data_dir: &Path, id: ChunkId) -> PathBuf {
+    let name = id.to_string();
+    data_dir.join("chunks").join(&name[..2]).join(name)
+}
+
+pub fn chunk_files(env: &Env, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     // The data directory is missing before the first start.
     find_files(env, Path::new("/"), &mut files)?;
+    files.retain(|path| path.starts_with(data_dir.join("chunks")));
+    Ok(files)
+}
+
+pub fn intact_chunks(env: &Env, data_dir: &Path) -> io::Result<BTreeSet<ChunkId>> {
     let mut intact = BTreeSet::new();
-    for path in files {
-        if !path.starts_with(data_dir.join("chunks")) {
-            continue;
-        }
+    for path in chunk_files(env, data_dir)? {
         let name = path.file_name().and_then(OsStr::to_str);
         let id = name.unwrap().parse().unwrap();
         let file = env.disk.open(&path)?;

@@ -162,6 +162,13 @@ message Counters {
   uint64 chunks = 1;
   uint64 bytes = 2;
   uint64 reads = 3;
+  // Not set until the node has found out what it lacks.
+  Missing missing = 4;
+}
+
+message Missing {
+  uint64 copies = 1;
+  uint64 lost = 2;
 }
 
 message CheckInReply {
@@ -238,6 +245,7 @@ message CheckInStatus {
   uint64 bytes = 3;
   uint64 recent_reads = 4;
   sint64 clock_ahead_millis = 5;
+  Missing missing = 6;
 }
 
 message ClusterMap {

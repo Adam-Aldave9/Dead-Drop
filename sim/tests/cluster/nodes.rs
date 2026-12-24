@@ -4,7 +4,7 @@ use std::{
     convert::Infallible,
     error::Error,
     future::pending,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     pin::Pin,
@@ -28,7 +28,7 @@ use reel_meta::{
 };
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, Repair};
+use reel_storage::{ChunkStore, DiskCheck, Repair};
 use reel_types::{
     ChunkId, Chunks, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists, Metadata,
     Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
@@ -42,7 +42,7 @@ use turmoil::Sim;
 
 use crate::{
     faults::{Crash, Event, Fault},
-    gateway::{Gateway, Proposals},
+    gateway::{Gateway, Proposals, chunk_files, chunk_path, intact_chunks},
     uploads::FOREVER,
 };
 
@@ -68,6 +68,7 @@ const SNAPSHOT_EVERY: u64 = 20;
 const USUAL_DELAY: Duration = Duration::from_millis(20);
 const QUESTIONS_AT_ONCE: usize = 16;
 const CAPACITY: u64 = 1_000;
+const POLL: Duration = Duration::from_millis(20);
 
 /// The only chunk that the nodes have if they do not store any.
 pub const CHUNK: &[u8] = b"chunk";
@@ -144,6 +145,10 @@ pub struct Node {
     /// Without one, the node only keeps metadata.
     pub gateway: Option<Gateway>,
     down: Cell<Duration>,
+    /// The time in which it checks all its chunks.
+    check_period: Cell<Duration>,
+    /// Bits that flip as soon as the node runs.
+    damage: RefCell<Vec<u64>>,
     /// Closed while the node is down.
     questions: RefCell<Option<mpsc::Sender<Question>>>,
     after_disk_job: Cell<Option<Crash>>,
@@ -172,6 +177,8 @@ impl Node {
             mistake: None,
             gateway: None,
             down: Cell::default(),
+            check_period: Cell::new(DiskCheck::WEEK),
+            damage: RefCell::default(),
             questions: RefCell::default(),
             after_disk_job: Cell::default(),
             disk_jobs_cut_short: Cell::default(),
@@ -205,6 +212,27 @@ impl Node {
 
     pub fn disk_jobs_cut_short(&self) -> usize {
         self.disk_jobs_cut_short.get() + usize::from(self.disk.fault_reached())
+    }
+
+    /// The chunks whose files are good. `None` if the node is down.
+    pub async fn intact_chunks(&self) -> Option<BTreeSet<ChunkId>> {
+        let (env, data_dir) = (self.env.clone(), self.data_dir());
+        let look = async move |_: &Running| intact_chunks(&env, &data_dir);
+        self.ask(look).await?.ok()
+    }
+
+    /// The damaged files that the node has moved away from its current disk.
+    pub async fn moved_files(&self) -> Option<usize> {
+        let (env, bad) = (self.env.clone(), self.data_dir().join("bad"));
+        let look = async move |_: &Running| env.disk.read_dir(&bad).map(|files| files.len());
+        self.ask(look).await?.ok()
+    }
+
+    /// Flips a bit of this chunk.
+    pub async fn damage(&self, chunk: ChunkId) {
+        let (env, path) = (self.env.clone(), chunk_path(&self.data_dir(), chunk));
+        let flip = async move |_: &Running| flip_a_bit(&env, &path, 77).unwrap();
+        self.ask(flip).await.unwrap();
     }
 
     fn has_a_map(&self) -> bool {
@@ -268,8 +296,10 @@ impl Node {
             pending(),
         ));
 
+        let own_store = store.clone();
         let counters = || Counters {
             chunks: self.id.get(),
+            missing: own_store.as_ref().and_then(|own| own.counters().missing),
             ..Counters::default()
         };
         let Some(metadata) = metadata else {
@@ -294,7 +324,7 @@ impl Node {
             });
             return tokio::select! {
                 never = group.keep_checking_in(self.id, node, counters) => never,
-                never = self.repair(&running) => never,
+                never = self.look_after_chunks(&running) => never,
                 failed = self.answer(&running) => failed,
             };
         };
@@ -324,14 +354,19 @@ impl Node {
             never = metadata.watch_nodes() => never,
             never = metadata.replace_lost_disks() => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
-            never = self.repair(&running) => never,
+            never = self.look_after_chunks(&running) => never,
             failed = self.answer(&running) => failed,
         }
     }
 
-    async fn repair(&self, running: &Running) -> ! {
+    async fn look_after_chunks(&self, running: &Running) -> ! {
         let Some(store) = running.store.clone() else {
             pending().await
+        };
+        let disk_check = DiskCheck {
+            env: self.env.clone(),
+            store: store.clone(),
+            period: self.check_period.get(),
         };
         let repair = Repair {
             env: self.env.clone(),
@@ -342,7 +377,30 @@ impl Node {
             map: Arc::clone(&running.map),
             limits: GarbageLimits::default(),
         };
-        repair.keep_repairing().await
+        tokio::select! {
+            never = repair.keep_repairing() => never,
+            never = disk_check.keep_checking() => never,
+            never = self.keep_damaging() => never,
+        }
+    }
+
+    /// Only the node itself can reach its disk.
+    async fn keep_damaging(&self) -> ! {
+        loop {
+            for chosen in self.damage.take() {
+                // If this fails, the node is about to crash.
+                let _ = self.damage_any(chosen);
+            }
+            self.env.clock.sleep(POLL).await;
+        }
+    }
+
+    fn damage_any(&self, chosen: u64) -> io::Result<()> {
+        let files = chunk_files(&self.env, &self.data_dir())?;
+        let Some(file) = chosen.checked_rem(files.len() as u64) else {
+            return Ok(());
+        };
+        flip_a_bit(&self.env, &files[file as usize], chosen >> 8)
     }
 
     /// Answers clients, over HTTP as well if the node is a gateway.
@@ -381,6 +439,18 @@ impl Node {
             }
         })
     }
+}
+
+fn flip_a_bit(env: &Env, path: &Path, chosen: u64) -> io::Result<()> {
+    let file = env.disk.open_or_create(path)?;
+    let Some(at) = (chosen >> 3).checked_rem(file.size()?) else {
+        return Ok(());
+    };
+    let mut byte = [0];
+    file.read_at(at, &mut byte)?;
+    file.write_at(at, &[byte[0] ^ 1 << (chosen % 8)])?;
+    // turmoil would otherwise write this into the file that replaces it.
+    file.sync()
 }
 
 struct OneChunk;
@@ -542,6 +612,13 @@ impl Cluster {
         twin
     }
 
+    /// Call this before the first step.
+    pub fn check_disks_within(&self, period: Duration) {
+        for node in &self.nodes {
+            node.check_period.set(period);
+        }
+    }
+
     pub fn node(&self, id: NodeId) -> Rc<Node> {
         Rc::clone(self.nodes.iter().find(|node| node.id == id).unwrap())
     }
@@ -562,6 +639,7 @@ impl Cluster {
                 node.after_disk_job.set(Some(*crash));
                 node.disk.break_after(*calls, DiskFault::Stop);
             }
+            Event::Damage { node, chosen } => self.node(*node).damage.borrow_mut().push(*chosen),
             Event::Split { links, .. } => {
                 let links = links.clone();
                 self.cuts.push(Cut { links, until });

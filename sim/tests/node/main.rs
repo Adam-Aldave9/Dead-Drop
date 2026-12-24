@@ -11,6 +11,7 @@ mod api;
 mod client;
 mod clock;
 mod crashes;
+mod disk_check;
 mod five;
 mod lifecycle;
 mod losses;

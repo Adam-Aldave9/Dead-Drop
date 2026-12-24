@@ -5,7 +5,7 @@ use std::{
     collections::BTreeSet,
     path::Path,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -44,6 +44,8 @@ pub const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
 /// `reel put` gives up after two minutes without progress.
 const PATIENCE: Duration = Duration::from_secs(150);
 const PUTTERS: u64 = 3;
+/// Every node reads all its chunks this often.
+const CHECK_PERIOD: Duration = Duration::from_secs(10);
 
 /// A machine that runs `reel put` and then plays what it has uploaded.
 pub struct Putter {
@@ -126,7 +128,7 @@ fn copies(cluster: &Cluster, chunk: ChunkId, lost_disk: Option<NodeId>) -> usize
     intact.filter(|intact| intact.contains(&chunk)).count()
 }
 
-/// Call this right after the power was cut. `lost_disk` is a node whose copies can be gone.
+/// Call this right after the power was cut. `lost_disk` is a node whose copies can be gone or bad.
 fn check_proposals(cluster: &Cluster, proposals: &Proposals, lost_disk: Option<NodeId>) {
     let safe = SAFE_COPIES - usize::from(lost_disk.is_some());
     for object in &*proposals.lock().unwrap() {
@@ -283,8 +285,8 @@ fn an_upload_completes_with_any_one_node_down() {
 }
 
 /// Several clients upload one video after another until the faults end. The cluster has three or
-/// five nodes, and all of them are gateways.
-fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
+/// five nodes, and all of them are gateways. Returns how many damaged files they have moved away.
+fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> usize {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
@@ -299,6 +301,7 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
         let silence = crate::short_silence();
         Cluster::start_five_with_gateways(&mut sim, run.seed, PART, &proposals, silence)
     };
+    cluster.check_disks_within(CHECK_PERIOD);
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
     let uploaded = Rc::new(RefCell::new(Vec::<(VideoInfo, BTreeSet<ChunkId>)>::new()));
@@ -354,14 +357,13 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
         assert!(sim.elapsed() < end + PATIENCE, "the uploads do not finish");
     }
     cut_all_power(&mut cluster, &mut sim, None);
-    let lost_disk = run.faults.iter().find_map(|fault| match fault.event {
-        Event::ChangeDisk { node, .. } => Some(node),
-        _ => None,
-    });
+    let lost_disk = faults::with_a_bad_disk(&run.faults);
     check_proposals(&cluster, &proposals, lost_disk);
 
     let settled = Rc::new(Cell::new(false));
     let (nodes, all_settled) = (cluster.nodes.clone(), Rc::clone(&settled));
+    let moved = Rc::new(Cell::new(0));
+    let moved_away = Rc::clone(&moved);
     let env = Env::simulated(run.seed, SimDisk::new());
     sim.client("observer", async move {
         let state = crate::clients::Clients::new(nodes.clone()).settle().await;
@@ -373,6 +375,9 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
         while !all_homes_have(&nodes, state.cluster_map(), &chunks).await {
             env.clock.sleep(POLL).await;
         }
+        for node in &nodes {
+            moved_away.set(moved_away.get() + node.moved_files().await.unwrap());
+        }
         all_settled.set(true);
         Ok(())
     });
@@ -381,35 +386,41 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
         cluster.watch(&mut sim);
         assert!(
             sim.elapsed() < end + PATIENCE * 2,
-            "the nodes do not agree again, or some chunks lack copies"
+            "the nodes do not agree again, or some chunks lack good copies"
         );
     }
     checked.set(true);
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
     }
+    moved.get()
+}
+
+fn run_all(suite: &str, draw: fn(u64) -> Vec<Fault>, gateways: &'static [NodeId]) {
+    let moved = AtomicUsize::new(0);
+    let runs = runs::check(suite, 0..30, draw, |drawn| {
+        moved.fetch_add(run(drawn, gateways), Ordering::Relaxed);
+    });
+    let moved = moved.into_inner();
+    println!("{runs} runs replaced {moved} damaged copies");
+    assert!(runs < 30 || moved > runs / 2, "{moved}");
 }
 
 #[test]
 fn uploads_survive_when_nodes_fail_at_random_moments() {
-    let runs = runs::check("uploads", 0..30, faults::draw_with_lost_disks, |drawn| {
-        run(drawn, &NODES);
-    });
-    println!("{runs} runs");
+    run_all("uploads", faults::draw_with_damage, &NODES);
 }
 
 /// Two of them keep no metadata, and any of them can be marked Down during an upload.
 #[test]
 fn uploads_survive_when_five_nodes_fail_at_random_moments() {
-    let draw = faults::draw_for_five_with_lost_disks;
-    let runs = runs::check("uploads_to_five", 0..30, draw, |drawn| run(drawn, &FIVE));
-    println!("{runs} runs");
+    run_all("uploads_to_five", faults::draw_for_five_with_damage, &FIVE);
 }
 
 #[test]
 fn a_seed_always_gives_the_same_uploads() {
-    let draw = faults::draw_with_lost_disks;
+    let draw = faults::draw_with_damage;
     crate::check_replays(0..5, draw, |drawn| trace::of(|| run(drawn, &NODES)));
-    let draw = faults::draw_for_five_with_lost_disks;
+    let draw = faults::draw_for_five_with_damage;
     crate::check_replays(0..3, draw, |drawn| trace::of(|| run(drawn, &FIVE)));
 }

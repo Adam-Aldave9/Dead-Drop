@@ -8,6 +8,7 @@
 )]
 
 mod cluster_chunks;
+mod cluster_reads;
 mod json_metadata;
 
 use std::{

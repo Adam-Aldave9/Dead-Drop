@@ -1343,9 +1343,11 @@ name = "reel-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "http-body-util",
  "hyper",
  "reel-env",
+ "reel-rpc",
  "reel-types",
  "thiserror",
  "tokio",

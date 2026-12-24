@@ -12,6 +12,7 @@ mod gateway;
 mod history;
 mod membership;
 mod nodes;
+mod playback;
 mod rules;
 mod uploads;
 

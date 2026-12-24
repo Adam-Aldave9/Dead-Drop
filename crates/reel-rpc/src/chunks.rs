@@ -1,4 +1,8 @@
-use std::{iter, sync::Arc};
+use std::{
+    iter,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures_util::{
@@ -7,13 +11,16 @@ use futures_util::{
 };
 use reel_env::Env;
 use reel_types::{ChunkId, Chunks, ClusterMap, Epoch, MAX_CHUNK_SIZE, Reply, StoreError};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tonic::{Request, Response, Status, Streaming};
+use tokio::{
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
+use tonic::{Request, Response, Status, Streaming, transport::Channel};
 
 use crate::{
     InvalidAddress, KnownMap, Malformed, RpcError,
     convert::{bytes, chunk_id},
-    link::Link,
+    link::{CALL_TIME, Link},
     pieces,
     proto::{
         self, ConfirmReply, ConfirmRequest, GetHeader, GetPart, GetRequest, PutHeader, PutPart,
@@ -26,10 +33,14 @@ use crate::{
 /// More writes than this wait for their turn at the disk.
 const WRITES: usize = 32;
 
+/// Reads avoid a node for this long after it failed.
+const TIME_TO_RECOVER: Duration = Duration::from_secs(5);
+
 /// The chunks of one other node.
 pub struct RemoteChunks {
     link: Link,
     map: Arc<KnownMap>,
+    last_failure: Mutex<Option<Instant>>,
 }
 
 impl RemoteChunks {
@@ -38,7 +49,27 @@ impl RemoteChunks {
         Ok(Self {
             link: Link::new(env, address)?,
             map,
+            last_failure: Mutex::default(),
         })
+    }
+
+    pub(crate) fn running_calls(&self) -> usize {
+        self.link.running_calls()
+    }
+
+    pub(crate) fn note_failure(&self, now: Instant) {
+        *self.last_failure() = Some(now);
+    }
+
+    pub(crate) fn has_failed_lately(&self, now: Instant) -> bool {
+        self.last_failure()
+            .is_some_and(|last| now < last + TIME_TO_RECOVER)
+    }
+
+    fn last_failure(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.last_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn epoch(&self) -> Epoch {
@@ -80,19 +111,27 @@ impl RemoteChunks {
         }
     }
 
-    async fn get(&self, id: ChunkId) -> Result<Option<Bytes>, RpcError> {
-        let request = GetRequest {
-            id: bytes(id.as_bytes()),
-        };
-        let (epoch, chunk) = self
-            .link
-            .call(request, |channel, request| async move {
-                let reply = ChunksClient::new(channel).get(request).await?;
-                read_chunk(reply.into_inner()).await
-            })
-            .await?;
+    /// Tries only once, for callers that have other nodes to ask. `arrived` hears of every piece.
+    pub(crate) async fn read(&self, id: ChunkId, arrived: &Notify) -> Result<Bytes, StoreError> {
+        let reading = read_chunk(self.link.channel(), id, arrived);
+        let answer = self.link.once(CALL_TIME, reading).await?;
+        self.check(id, answer).await
+    }
+
+    async fn check(
+        &self,
+        id: ChunkId,
+        (epoch, data): (Epoch, Option<Bytes>),
+    ) -> Result<Bytes, StoreError> {
         self.map.heard_of(epoch);
-        Ok(chunk)
+        let data = data.ok_or(StoreError::NotFound(id))?;
+        let received = data.clone();
+        let hash = self.link.blocking(move || ChunkId::of(&received)).await?;
+        if hash == id {
+            Ok(data)
+        } else {
+            Err(StoreError::WrongHash(id))
+        }
     }
 
     async fn ask(&self, epoch: Epoch, ids: &[ChunkId]) -> Result<Vec<Option<u32>>, RpcError> {
@@ -151,14 +190,11 @@ impl Chunks for RemoteChunks {
 
     fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
         Box::pin(async move {
-            let data = self.get(id).await?.ok_or(StoreError::NotFound(id))?;
-            let received = data.clone();
-            let hash = self.link.blocking(move || ChunkId::of(&received)).await?;
-            if hash == id {
-                Ok(data)
-            } else {
-                Err(StoreError::WrongHash(id))
-            }
+            let unheard = Notify::new();
+            let reading = self
+                .link
+                .call((), |channel, ()| read_chunk(channel, id, &unheard));
+            self.check(id, reading.await?).await
         })
     }
 
@@ -167,19 +203,32 @@ impl Chunks for RemoteChunks {
     }
 }
 
-async fn read_chunk(mut parts: Streaming<GetPart>) -> Result<(Epoch, Option<Bytes>), RpcError> {
+async fn read_chunk(
+    channel: Channel,
+    id: ChunkId,
+    arrived: &Notify,
+) -> Result<(Epoch, Option<Bytes>), RpcError> {
+    let request = GetRequest {
+        id: bytes(id.as_bytes()),
+    };
+    let reply = ChunksClient::new(channel).get(request).await?;
+    let mut parts = reply.into_inner();
     let first = parts.message().await?.and_then(|part| part.part);
     let Some(get_part::Part::Header(header)) = first else {
         return Err(Malformed::Missing("header").into());
     };
+    arrived.notify_one();
     let epoch = Epoch::new(header.epoch);
     let Some(size) = header.size else {
         return Ok((epoch, None));
     };
     let size = chunk_size(size.into())?;
-    let data = pieces::join::<_, RpcError>(&mut parts, size as usize, |part| match part.part {
-        Some(get_part::Part::Data(data)) => Some(data),
-        Some(get_part::Part::Header(_)) | None => None,
+    let data = pieces::join::<_, RpcError>(&mut parts, size as usize, |part| {
+        arrived.notify_one();
+        match part.part {
+            Some(get_part::Part::Data(data)) => Some(data),
+            Some(get_part::Part::Header(_)) | None => None,
+        }
     });
     Ok((epoch, Some(data.await?)))
 }

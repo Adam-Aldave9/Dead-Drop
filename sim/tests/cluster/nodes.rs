@@ -303,9 +303,14 @@ impl Cluster {
     }
 
     /// The nodes also store chunks and take uploads.
-    pub fn start_with_gateways(sim: &mut Sim<'_>, seed: u64, proposals: &Proposals) -> Self {
+    pub fn start_with_gateways(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        part_size: u32,
+        proposals: &Proposals,
+    ) -> Self {
         let node = |id| {
-            let gateway = Gateway::new(Arc::clone(proposals));
+            let gateway = Gateway::new(Arc::clone(proposals), part_size);
             Node::new(id, seed, None, Some(gateway))
         };
         Self::start_nodes(sim, NODES.map(node))

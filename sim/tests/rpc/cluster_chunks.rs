@@ -2,7 +2,12 @@
 
 use std::{
     ops::RangeInclusive,
-    sync::{Arc, Mutex},
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -16,27 +21,53 @@ use reel_types::{
     ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, Node as MapNode, NodeId, Reply,
     StoreError,
 };
+use turmoil::Sim;
 
-use super::{CALL_TIME, NO_LIMIT, Silent, accept, caller, data, no_map, open_stores};
+use super::{CALL_TIME, NO_LIMIT, ROOT, Silent, accept, caller, data, no_map, open_stores};
 
-const NODES: u64 = 5;
-/// Far more than a write takes when nothing is wrong, and far less than a slow one.
-const SOON: Duration = Duration::from_secs(1);
+pub const NODES: u64 = 5;
+/// Far more than a call takes when nothing is wrong, and far less than a slow one.
+pub const SOON: Duration = Duration::from_secs(1);
+/// The longest that a message takes, unless a test wants a slower network.
+pub const DELAY: Duration = Duration::from_millis(10);
 /// The same as in the client.
 const LATE_WRITES: usize = 16;
 
-#[derive(Debug, Clone, Copy)]
-enum Mood {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mood {
     Normal,
-    /// Takes this much longer to store a chunk.
+    /// Takes this much longer to store or read a chunk.
     Slow(Duration),
     Full,
+    /// Every read fails.
+    Broken,
+    /// Its next read fails, and later ones work again.
+    BrokenOnce,
+    /// Its disk damages each chunk before it reads it.
+    Damaging,
+    /// Sends other bytes than it was asked for.
+    Lying,
 }
 
 struct Moody {
     env: Env,
     chunks: Arc<ChunkStore>,
     mood: Arc<Mutex<Mood>>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Moody {
+    fn damage(&self, id: ChunkId) {
+        let name = id.to_string();
+        let folder = Path::new(ROOT).join("chunks").join(&name[..2]);
+        if let Ok(file) = self.env.disk.open(&folder.join(&name)) {
+            let mut data = vec![0; file.size().unwrap() as usize];
+            file.read_at(0, &mut data).unwrap();
+            data[0] ^= 1;
+            let file = self.env.disk.open_or_create(&folder.join(&name)).unwrap();
+            file.write_at(0, &data).unwrap();
+        }
+    }
 }
 
 impl Chunks for Moody {
@@ -44,16 +75,33 @@ impl Chunks for Moody {
         let mood = *self.mood.lock().unwrap();
         Box::pin(async move {
             match mood {
-                Mood::Normal => {}
                 Mood::Slow(delay) => self.env.clock.sleep(delay).await,
                 Mood::Full => return Err(StoreError::Full),
+                Mood::Normal | Mood::Broken | Mood::BrokenOnce | Mood::Damaging | Mood::Lying => {}
             }
             self.chunks.put(id, data).await
         })
     }
 
     fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
-        self.chunks.get(id)
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let mut mood = self.mood.lock().unwrap();
+        let current = *mood;
+        if current == Mood::BrokenOnce {
+            *mood = Mood::Normal;
+        }
+        Box::pin(async move {
+            match current {
+                Mood::Normal | Mood::Full => {}
+                Mood::Slow(delay) => self.env.clock.sleep(delay).await,
+                Mood::Broken | Mood::BrokenOnce => {
+                    return Err(StoreError::Failed("the disk broke".into()));
+                }
+                Mood::Damaging => self.damage(id),
+                Mood::Lying => return Ok(Bytes::from_static(b"something else")),
+            }
+            self.chunks.get(id).await
+        })
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
@@ -61,20 +109,28 @@ impl Chunks for Moody {
     }
 }
 
-struct Node {
+pub struct Node {
     mood: Arc<Mutex<Mood>>,
     map: Arc<KnownMap>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Node {
+    /// How many reads have reached it.
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::Relaxed)
+    }
 }
 
 /// What a test can do to the nodes, and the client that it tries.
-struct Script {
-    env: Env,
-    nodes: Vec<Node>,
+pub struct Script {
+    pub env: Env,
+    pub nodes: Rc<Vec<Node>>,
     map: Arc<KnownMap>,
-    chunks: ClusterChunks,
+    pub chunks: ClusterChunks,
 }
 
-fn host(node: NodeId) -> String {
+pub fn host(node: NodeId) -> String {
     format!("node-{node}")
 }
 
@@ -96,27 +152,33 @@ fn map_of(epoch: u64, nodes: RangeInclusive<u64>) -> ClusterMap {
 }
 
 /// Starts five nodes, which all know a map with the first `mapped` of them.
-fn play(mapped: u64, test: impl AsyncFnOnce(&Script) + 'static) {
-    let mut sim = reel_sim::builder(1)
-        .simulation_duration(Duration::from_secs(120))
-        .build();
+pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
     let mut nodes = Vec::new();
     for number in 1..=NODES {
         let mood = Arc::new(Mutex::new(Mood::Normal));
+        let reads = Arc::new(AtomicUsize::new(0));
         let map = no_map();
         map.learn(map_of(1, 1..=mapped));
         nodes.push(Node {
             mood: Arc::clone(&mood),
             map: Arc::clone(&map),
+            reads: Arc::clone(&reads),
         });
         let env = Env::simulated(number, SimDisk::new());
         sim.host(host(NodeId::new(number)), move || {
             let (env, mood, map) = (env.clone(), Arc::clone(&mood), Arc::clone(&map));
+            let reads = Arc::clone(&reads);
             async move {
                 let (chunks, metadata) = open_stores(&env, NO_LIMIT).await;
                 let connections = accept(&env).await;
+                let chunks = Moody {
+                    env,
+                    chunks,
+                    mood,
+                    reads,
+                };
                 let services = Services {
-                    chunks: Arc::new(Moody { env, chunks, mood }),
+                    chunks: Arc::new(chunks),
                     metadata,
                     check_ins: Arc::new(Silent),
                     raft: Arc::new(Silent),
@@ -126,56 +188,78 @@ fn play(mapped: u64, test: impl AsyncFnOnce(&Script) + 'static) {
             }
         });
     }
+    Rc::new(nodes)
+}
+
+pub fn play(mapped: u64, test: impl AsyncFnOnce(&Script) + 'static) {
+    play_with_delay(DELAY, mapped, test);
+}
+
+pub fn play_with_delay(longest: Duration, mapped: u64, test: impl AsyncFnOnce(&Script) + 'static) {
+    let mut sim = reel_sim::builder(1)
+        .max_message_latency(longest)
+        .simulation_duration(Duration::from_secs(120))
+        .build();
+    let nodes = start_nodes(&mut sim, mapped);
     sim.client("caller", async move {
-        let (env, map) = (caller(), no_map());
-        map.learn(map_of(1, 1..=mapped));
-        let chunks = ClusterChunks::new(env.clone(), Arc::clone(&map));
-        let script = Script {
-            env,
-            nodes,
-            map,
-            chunks,
-        };
-        test(&script).await;
+        test(&Script::new(nodes, mapped)).await;
         Ok(())
     });
     sim.run().unwrap();
 }
 
 impl Script {
-    fn homes(&self, id: ChunkId) -> [NodeId; 3] {
-        let ranked = rank(id, &self.map.current().nodes);
-        ranked[..3].try_into().unwrap()
+    pub fn new(nodes: Rc<Vec<Node>>, mapped: u64) -> Self {
+        let (env, map) = (caller(), no_map());
+        map.learn(map_of(1, 1..=mapped));
+        Self {
+            chunks: ClusterChunks::new(env.clone(), Arc::clone(&map)),
+            env,
+            nodes,
+            map,
+        }
+    }
+
+    pub fn ranked(&self, id: ChunkId) -> Vec<NodeId> {
+        rank(id, &self.map.current().nodes)
+    }
+
+    pub fn homes(&self, id: ChunkId) -> [NodeId; 3] {
+        self.ranked(id)[..3].try_into().unwrap()
+    }
+
+    pub fn reads(&self, node: NodeId) -> usize {
+        self.nodes[node.get() as usize - 1].reads()
     }
 
     fn tell_nodes(&self, map: &ClusterMap) {
-        for node in &self.nodes {
+        for node in &*self.nodes {
             node.map.learn(map.clone());
         }
     }
 
-    fn set(&self, node: NodeId, mood: Mood) {
+    pub fn set(&self, node: NodeId, mood: Mood) {
         *self.nodes[node.get() as usize - 1].mood.lock().unwrap() = mood;
     }
 
-    async fn wait(&self, time: Duration) {
+    pub async fn wait(&self, time: Duration) {
         self.env.clock.sleep(time).await;
     }
 
     /// Runs the work and returns how long it took.
-    async fn time<T>(&self, work: impl Future<Output = T>) -> (T, Duration) {
+    pub async fn time<T>(&self, work: impl Future<Output = T>) -> (T, Duration) {
         let start = self.env.clock.instant();
         let result = work.await;
         (result, self.env.clock.instant() - start)
     }
 
-    fn only(&self, node: NodeId) -> RemoteChunks {
+    pub fn only(&self, node: NodeId) -> RemoteChunks {
         let address = format!("{}:9000", host(node));
         RemoteChunks::new(self.env.clone(), &address, Arc::clone(&self.map)).unwrap()
     }
 
     /// Every node that has the chunk, home or not.
-    async fn holders(&self, id: ChunkId) -> Vec<NodeId> {
+    pub async fn holders(&self, id: ChunkId) -> Vec<NodeId> {
         let mut holders = Vec::new();
         for node in (1..=NODES).map(NodeId::new) {
             if self.only(node).confirm(vec![id]).await.unwrap() != [None] {
@@ -192,12 +276,12 @@ fn sorted(nodes: impl Into<Vec<NodeId>>) -> Vec<NodeId> {
     nodes
 }
 
-fn vanish(node: NodeId) {
+pub fn vanish(node: NodeId) {
     turmoil::partition("caller", host(node));
 }
 
 /// Unlike a node that vanished, it does not even refuse a connection.
-fn go_silent(node: NodeId) {
+pub fn go_silent(node: NodeId) {
     turmoil::hold("caller", host(node));
 }
 
@@ -206,7 +290,7 @@ fn come_back(node: NodeId) {
 }
 
 #[track_caller]
-fn assert_unavailable<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+pub fn assert_unavailable<T: std::fmt::Debug>(result: Result<T, StoreError>) {
     assert!(
         matches!(result, Err(StoreError::Unavailable(_))),
         "{result:?}"
@@ -297,9 +381,10 @@ fn one_silent_home_delays_nobody_and_two_delay_no_longer_than_one_call() {
 }
 
 #[test]
-fn a_node_that_knows_no_other_node_stores_nothing() {
+fn a_node_that_knows_no_other_node_stores_and_finds_nothing() {
     play(0, async |script| {
         let (id, data) = data(1_000, 1);
+        assert_unavailable(script.chunks.get(id).await);
         assert_unavailable(script.chunks.put(id, data).await);
         assert_unavailable(script.chunks.confirm(vec![id]).await);
         assert_eq!(script.chunks.confirm(Vec::new()).await.unwrap(), []);

@@ -8,8 +8,12 @@ use std::{
     time::Duration,
 };
 
-use http_body_util::{BodyExt, Empty};
-use hyper::{Request, StatusCode, body::Bytes, client::conn::http1};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Bytes, Incoming},
+    client::conn::http1,
+};
 use hyper_util::rt::TokioIo;
 use reel_env::{Env, sim::SimDisk};
 use reel_sim::{
@@ -34,19 +38,19 @@ const SIZE: usize = PART as usize * PARTS - 300;
 const SAFE_COPIES: usize = 2;
 const BLOCK: u64 = 512;
 const POLL: Duration = Duration::from_millis(20);
-const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
+pub const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
 /// `reel put` gives up after two minutes without progress.
 const PATIENCE: Duration = Duration::from_secs(150);
 const PUTTERS: u64 = 3;
 
 /// A machine that runs `reel put` and then plays what it has uploaded.
-struct Putter {
-    env: Env,
-    gateway: NodeId,
+pub struct Putter {
+    pub env: Env,
+    pub gateway: NodeId,
 }
 
 impl Putter {
-    async fn put(&self, data: &[u8]) -> VideoInfo {
+    pub async fn put(&self, data: &[u8]) -> VideoInfo {
         let file = self.env.disk.open_or_create(Path::new(VIDEO)).unwrap();
         file.set_len(0).unwrap();
         file.write_at(0, data).unwrap();
@@ -59,23 +63,26 @@ impl Putter {
     }
 
     async fn play(&self, video: &VideoInfo) -> Bytes {
+        let path = format!("/v1/videos/{}/original", video.id);
+        let answer = self.send(Method::GET, &path, Bytes::new()).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        answer.into_body().collect().await.unwrap().to_bytes()
+    }
+
+    pub async fn send(&self, method: Method, path: &str, body: Bytes) -> Response<Incoming> {
         let host = host(self.gateway);
         let connected = self.env.network.connect(&host, HTTP_PORT).await;
         let stream = TokioIo::new(connected.unwrap());
         let (mut sender, connection) = http1::handshake(stream).await.unwrap();
         tokio::spawn(connection);
-        let request = Request::builder()
-            .uri(format!("/v1/videos/{}/original", video.id))
-            .header("host", host)
-            .body(Empty::<Bytes>::new());
-        let answer = sender.send_request(request.unwrap()).await.unwrap();
-        assert_eq!(answer.status(), StatusCode::OK);
-        answer.into_body().collect().await.unwrap().to_bytes()
+        let request = Request::builder().method(method).uri(path);
+        let request = request.header("host", host).body(Full::new(body));
+        sender.send_request(request.unwrap()).await.unwrap()
     }
 }
 
 /// Different for every number, and in every part.
-fn file(number: u64, size: usize) -> Vec<u8> {
+pub fn file(number: u64, size: usize) -> Vec<u8> {
     let parts = (0..).flat_map(|part: u64| {
         let part = [number.to_le_bytes(), part.to_le_bytes()].concat();
         part.into_iter().cycle().take(PART as usize)
@@ -84,7 +91,7 @@ fn file(number: u64, size: usize) -> Vec<u8> {
 }
 
 /// Waits until all three nodes know each other.
-async fn all_joined(nodes: &[Rc<Node>], env: &Env) {
+pub async fn all_joined(nodes: &[Rc<Node>], env: &Env) {
     for node in nodes {
         let count = async |node: &Running| node.map.current().nodes.len();
         while node.ask(count).await != Some(NODES.len()) {
@@ -146,7 +153,7 @@ fn upload(upload: &Upload) -> bool {
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
     let proposals = Proposals::default();
-    let mut cluster = Cluster::start_with_gateways(&mut sim, upload.seed, &proposals);
+    let mut cluster = Cluster::start_with_gateways(&mut sim, upload.seed, PART, &proposals);
 
     let started = Rc::new(Cell::new(false));
     let (starting, nodes) = (Rc::clone(&started), cluster.nodes.clone());
@@ -240,7 +247,7 @@ fn an_upload_completes_with_any_one_node_down() {
         let mut builder = reel_sim::builder(1);
         let mut sim = builder.simulation_duration(PATIENCE).build();
         let proposals = Proposals::default();
-        let mut cluster = Cluster::start_with_gateways(&mut sim, 1, &proposals);
+        let mut cluster = Cluster::start_with_gateways(&mut sim, 1, PART, &proposals);
         let (ready, is_down) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
         let (all_ready, may_start) = (Rc::clone(&ready), Rc::clone(&is_down));
         let (nodes, env) = (cluster.nodes.clone(), Env::simulated(2, SimDisk::new()));
@@ -281,7 +288,7 @@ fn run(run: &Run<Fault>) {
     let clients: Vec<_> = (1..=PUTTERS)
         .map(|number| format!("cli-{number}"))
         .collect();
-    let mut cluster = Cluster::start_with_gateways(&mut sim, run.seed, &proposals);
+    let mut cluster = Cluster::start_with_gateways(&mut sim, run.seed, PART, &proposals);
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
     let uploaded = Rc::new(RefCell::new(Vec::new()));

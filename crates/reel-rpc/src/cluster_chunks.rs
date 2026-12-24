@@ -13,7 +13,10 @@ use reel_types::{ChunkId, Chunks, ClusterMap, NodeId, Reply, StoreError};
 use tokio::task::JoinSet;
 use tracing::warn;
 
-use crate::{KnownMap, RemoteChunks};
+use crate::{
+    KnownMap, RemoteChunks,
+    read::{Candidate, first_good_copy, line_up},
+};
 
 const HOMES: usize = 3;
 /// A chunk counts as stored once this many of its homes have synced it.
@@ -25,7 +28,7 @@ const LATE_WRITES: usize = 16;
 const TIME_TO_FINISH: Duration = Duration::from_secs(3);
 
 /// The chunks of all nodes. It sends each chunk to its three homes at once, and answers when two
-/// have stored it. The third write goes on without the caller.
+/// have stored it. The third write goes on without the caller. A read needs only one good copy.
 pub struct ClusterChunks {
     env: Env,
     map: Arc<KnownMap>,
@@ -237,15 +240,25 @@ impl ClusterChunks {
     }
 
     async fn get_from(&self, nodes: &Nodes, id: ChunkId) -> Result<Bytes, StoreError> {
-        let mut failure = StoreError::NotFound(id);
-        for (_, client) in nodes.homes(id) {
-            match Chunks::get(&**client, id).await {
-                Ok(data) => return Ok(data),
-                Err(StoreError::NotFound(_)) => {}
-                Err(error) => failure = error,
-            }
+        let now = self.env.clock.instant();
+        let ranked = rank(id, &nodes.map.nodes).into_iter().enumerate();
+        let candidates = ranked.filter_map(|(place, node)| {
+            let client = &**nodes.clients.get(&node)?;
+            Some(Candidate {
+                node,
+                client,
+                is_home: place < HOMES,
+                has_failed_lately: client.has_failed_lately(now),
+                running_calls: client.running_calls(),
+            })
+        });
+        let mut line: Vec<_> = candidates.collect();
+        if line.is_empty() {
+            let (chunk, answers) = (id, 0);
+            return Err(TooFew::Answers { chunk, answers }.into());
         }
-        Err(failure)
+        line_up(&mut line, || u64::from_le_bytes(self.env.random_bytes()));
+        first_good_copy(&self.env, id, line).await
     }
 }
 

@@ -25,7 +25,7 @@ use reel_types::{
 };
 
 pub const HTTP_PORT: u16 = 8080;
-/// The size of every part but the last.
+/// The usual size of every part but the last.
 pub const PART: u32 = 1_000;
 
 /// The manifests that any node of the cluster has proposed.
@@ -33,6 +33,7 @@ pub type Proposals = Arc<Mutex<Vec<Object>>>;
 
 pub struct Gateway {
     pub proposals: Proposals,
+    part_size: u32,
     /// The good chunk files that the node had when it last started. Empty until it has looked.
     intact: RefCell<Option<BTreeSet<ChunkId>>>,
     /// `None` while the node is down.
@@ -40,9 +41,10 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn new(proposals: Proposals) -> Self {
+    pub fn new(proposals: Proposals, part_size: u32) -> Self {
         Self {
             proposals,
+            part_size,
             intact: RefCell::default(),
             clients: RefCell::default(),
         }
@@ -98,7 +100,7 @@ impl Gateway {
             Arc::new(chunks),
             Arc::new(metadata),
             cluster,
-            PART,
+            self.part_size,
         );
         tokio::spawn(axum::serve(listener, router).into_future());
         Ok(())

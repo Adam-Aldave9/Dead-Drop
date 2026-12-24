@@ -1,5 +1,5 @@
 //! Calls between nodes over gRPC. Each `Remote` client talks to one node, and [`serve`] answers
-//! them. [`ClusterChunks`] spreads chunks over all nodes.
+//! them. [`ClusterChunks`] spreads chunks over all nodes, and [`RangeReader`] reads videos from it.
 
 mod chunks;
 mod cluster_chunks;
@@ -10,6 +10,8 @@ mod link;
 mod metadata;
 mod pieces;
 mod raft;
+mod range_reader;
+mod read;
 mod server;
 
 #[allow(
@@ -27,4 +29,5 @@ pub use known_map::KnownMap;
 pub use link::InvalidAddress;
 pub use metadata::{CheckIns, RemoteMetadata};
 pub use raft::{Identity, Json, Raft, RaftReply, RemoteRaft};
+pub use range_reader::RangeReader;
 pub use server::{Services, serve};

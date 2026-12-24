@@ -184,21 +184,30 @@ fn open_streams_get_10_seconds_to_finish() {
 }
 
 #[test]
-fn a_stream_reads_a_chunk_only_when_the_client_wants_it() {
+fn a_stream_reads_only_a_little_ahead_of_its_client() {
     let mut sim = builder(1).tcp_capacity(TINY_BUFFERS).build();
     let machines = start_nodes(&mut sim, NO_LIMIT, LARGE_PART);
     let client = Client::new();
     sim.client("client", async move {
         client.ready().await;
-        let video = client.upload("Video", &file(LARGE_VIDEO)).await;
+        let data = file(LARGE_VIDEO);
+        let video = client.upload("Video", &data).await;
         let playing = client.start(request(Method::GET, &original(video.id), ""));
-        let response = playing.await;
+        let mut response = playing.await;
         client.wait(1).await;
         // Any chunk that it has not read by now is out of reach.
         for machine in &machines {
             machine.disk.break_after(0, Fault::Stop);
         }
-        assert!(response.collect().await.is_err());
+        let mut received = Vec::new();
+        // turmoil loses the end of a connection if the client's buffer is full when it comes, so
+        // this does not wait for it.
+        let limit = Duration::from_secs(1);
+        while let Ok(Some(Ok(frame))) = client.env.timeout(limit, response.frame()).await {
+            received.extend(frame.into_data().unwrap());
+        }
+        assert!(received.len() < LARGE_VIDEO, "it had read all of the video");
+        assert!(!received.is_empty() && data.starts_with(&received));
         assert!(machines.iter().any(|machine| machine.disk.repair()));
         Ok(())
     });

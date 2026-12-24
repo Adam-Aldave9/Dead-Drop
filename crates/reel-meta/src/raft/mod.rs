@@ -1,8 +1,12 @@
 //! The Raft group that keeps the metadata. What it must not forget is in `raft.redb`, and the
 //! state that it leads to is in memory.
 
+mod attendance;
+mod check_in;
+mod clocks;
 mod group;
 mod group_metadata;
+mod hand_over;
 mod log_store;
 mod metadata;
 #[cfg(feature = "sim")]
@@ -28,6 +32,7 @@ use reel_env::Env;
 use reel_types::{Entry, InstanceId, NodeId, Outcome};
 use serde::{Deserialize, Serialize};
 
+pub use check_in::Profile;
 pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};

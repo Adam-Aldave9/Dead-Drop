@@ -3,9 +3,9 @@ use std::{error::Error, pin::Pin, sync::Arc};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, Epoch, Object, RequestId, Timestamp, UploadId, VideoId};
+use crate::{ChunkId, Epoch, Object, RequestId, Timestamp, UploadId, VideoId, api::ClusterStatus};
 
-/// Boxed, so the gateway can hold either trait as `Arc<dyn _>`.
+/// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
 pub trait Chunks: Send + Sync {
@@ -29,6 +29,10 @@ pub trait Metadata: Send + Sync {
 
     /// `None` if the upload is unknown or has expired.
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>>;
+}
+
+pub trait Cluster: Send + Sync {
+    fn status(&self) -> Reply<'_, ClusterStatus>;
 }
 
 /// What a client asks for. The metadata layer turns it into a [`Command`](crate::Command).

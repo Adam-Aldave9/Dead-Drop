@@ -11,9 +11,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use reel_types::{
-    Video, VideoId,
+    Change, Outcome, Video, VideoId,
     api::{VideoInfo, VideoList},
 };
+use tracing::info;
 
 use crate::{Gateway, error::ApiError, playback::Playback, range};
 
@@ -73,6 +74,29 @@ pub(crate) async fn original(
     ];
     let body = Body::new(Playback::new(gateway.chunks, video, bytes));
     Ok((status, headers, content_range, body).into_response())
+}
+
+/// Removes only the manifest. The chunks stay on the disks.
+pub(crate) async fn delete(
+    State(gateway): State<Gateway>,
+    path: Result<Path<VideoId>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let Path(video_id) = path?;
+    let request_id = gateway.request_id(&headers)?;
+    let change = Change::DeleteVideo { video_id };
+    match gateway.metadata.propose(request_id, change).await? {
+        Outcome::VideoDeleted(id) if id == video_id => {}
+        Outcome::NoSuchVideo => return Err(ApiError::NoSuchVideo),
+        Outcome::VideoDeleted(_)
+        | Outcome::UploadOpened(_)
+        | Outcome::VideoCommitted(_)
+        | Outcome::NoSuchUpload
+        | Outcome::ClusterMapUpdated(_)
+        | Outcome::WrongEpoch(_) => return Err(ApiError::ReusedKey),
+    }
+    info!(video = %video_id, "video deleted");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 impl Gateway {

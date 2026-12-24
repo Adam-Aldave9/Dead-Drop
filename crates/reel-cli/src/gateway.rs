@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use hyper::Uri;
+use hyper::{Uri, header::HeaderValue, http};
 
 /// The address of a Reel node, such as `http://127.0.0.1:8080`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,9 +9,40 @@ pub struct Gateway {
     port: u16,
 }
 
+/// At least one gateway of the same cluster. As text, commas stand between them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gateways(Vec<Gateway>);
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the address must look like http://127.0.0.1:8080")]
+#[error("each address must look like http://127.0.0.1:8080")]
 pub struct InvalidGateway;
+
+impl Gateways {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Gateway> {
+        self.0.iter()
+    }
+
+    /// Starts again with the first one after the last one.
+    pub(crate) fn turn(&self, turn: usize) -> &Gateway {
+        &self.0[turn % self.0.len()]
+    }
+}
+
+impl fmt::Display for Gateways {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let gateways: Vec<_> = self.iter().map(Gateway::to_string).collect();
+        f.write_str(&gateways.join(","))
+    }
+}
+
+impl FromStr for Gateways {
+    type Err = InvalidGateway;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let gateways = text.split(',').map(|gateway| gateway.trim().parse());
+        Ok(Self(gateways.collect::<Result<_, _>>()?))
+    }
+}
 
 impl Gateway {
     /// Without the brackets that an IPv6 address has in a URL.
@@ -25,6 +56,10 @@ impl Gateway {
 
     pub(crate) fn authority(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    pub(crate) fn host_header(&self) -> Result<HeaderValue, http::Error> {
+        Ok(HeaderValue::try_from(self.authority())?)
     }
 }
 
@@ -99,6 +134,17 @@ mod tests {
             "http://user@localhost:8080",
         ] {
             assert_eq!(text.parse::<Gateway>(), Err(InvalidGateway), "{text}");
+        }
+    }
+
+    #[test]
+    fn several_addresses_take_turns() {
+        let gateways: Gateways = "http://a:1, http://b:2".parse().unwrap();
+        assert_eq!(gateways.to_string(), "http://a:1,http://b:2");
+        let hosts = [0, 1, 2].map(|turn| gateways.turn(turn).host());
+        assert_eq!(hosts, ["a", "b", "a"]);
+        for text in ["", ",", "http://a:1,", "http://a:1,b:2"] {
+            assert_eq!(text.parse::<Gateways>(), Err(InvalidGateway), "{text}");
         }
     }
 }

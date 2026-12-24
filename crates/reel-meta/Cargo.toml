@@ -13,7 +13,7 @@ sim = []
 
 [dependencies]
 bytes.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 openraft.workspace = true
 redb.workspace = true
 reel-env.workspace = true

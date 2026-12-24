@@ -44,6 +44,13 @@ pub enum Event {
         #[serde(with = "millis")]
         lasts: Duration,
     },
+    /// The clock of the node is this many hours ahead, or behind if that is negative.
+    WrongClock {
+        node: NodeId,
+        hours: i64,
+        #[serde(with = "millis")]
+        lasts: Duration,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -59,7 +66,9 @@ impl Fault {
         self.at
             + match &self.event {
                 Event::Crash { crash, .. } | Event::CrashInDiskJob { crash, .. } => crash.down,
-                Event::Split { lasts, .. } | Event::Delay { lasts, .. } => *lasts,
+                Event::Split { lasts, .. }
+                | Event::Delay { lasts, .. }
+                | Event::WrongClock { lasts, .. } => *lasts,
             }
     }
 }
@@ -68,10 +77,12 @@ impl Fault {
 /// expose most mistakes.
 pub fn draw(seed: u64) -> Vec<Fault> {
     let dice = Dice::new(seed);
+    // Only one clock may be wrong, because two that agree would pass for right.
+    let wrong_clock = *dice.pick(&NODES);
     let mut faults = Vec::new();
     let mut at = dice.millis(0..5_000);
     while at < LAST {
-        let events = draw_events(&dice);
+        let events = draw_events(&dice, wrong_clock);
         faults.extend(events.into_iter().map(|event| Fault { at, event }));
         let soon = dice.percent(40);
         at += dice.millis(if soon { 0..300 } else { 300..4_000 });
@@ -79,7 +90,7 @@ pub fn draw(seed: u64) -> Vec<Fault> {
     faults
 }
 
-fn draw_events(dice: &Dice) -> Vec<Event> {
+fn draw_events(dice: &Dice, wrong_clock: NodeId) -> Vec<Event> {
     const LASTS: Range<u64> = 100..6_000;
     let node = *dice.pick(&NODES);
     let others = NODES.into_iter().filter(|other| *other != node);
@@ -90,13 +101,13 @@ fn draw_events(dice: &Dice) -> Vec<Event> {
             node,
             crash: draw_crash(dice),
         }],
-        25..50 => vec![Event::CrashInDiskJob {
+        25..45 => vec![Event::CrashInDiskJob {
             node,
             calls: dice.number(0..400),
             crash: draw_crash(dice),
         }],
         // The power fails for all of them.
-        50..58 => {
+        45..53 => {
             let crash = |node| Event::Crash {
                 node,
                 crash: Crash {
@@ -106,15 +117,20 @@ fn draw_events(dice: &Dice) -> Vec<Event> {
             };
             NODES.map(crash).into()
         }
-        58..70 => vec![Event::Split {
+        53..65 => vec![Event::Split {
             links: vec![(node, other)],
             lasts: dice.millis(LASTS),
         }],
-        70..85 => vec![Event::Split {
+        65..78 => vec![Event::Split {
             links: others
                 .iter()
                 .flat_map(|other| [(node, *other), (*other, node)])
                 .collect(),
+            lasts: dice.millis(LASTS),
+        }],
+        78..88 => vec![Event::WrongClock {
+            node: wrong_clock,
+            hours: *dice.pick(&[-13, -6, 6, 13]),
             lasts: dice.millis(LASTS),
         }],
         _ => vec![Event::Delay {

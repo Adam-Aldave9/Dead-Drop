@@ -8,7 +8,7 @@ use tracing::info;
 use super::{Member, RaftMetadata, RaftMetadataError};
 
 /// Only one node may create the group, or there could be two.
-const FOUNDER: NodeId = NodeId::new(1);
+pub(super) const FOUNDER: NodeId = NodeId::new(1);
 const ANSWER_TIME: Duration = Duration::from_secs(2);
 const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 

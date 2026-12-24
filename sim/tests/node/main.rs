@@ -1,5 +1,5 @@
-//! A whole node in the simulator: its HTTP API, how it stops and comes back, `reel put`,
-//! and crashes at random moments.
+//! Three whole nodes in the simulator: their HTTP API, how they stop and come back, `reel put`,
+//! crashes at random moments, and videos that play while one node after another is lost.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,8 +9,10 @@
 
 mod api;
 mod client;
+mod clock;
 mod crashes;
 mod lifecycle;
+mod losses;
 mod put;
 mod watched;
 
@@ -19,26 +21,57 @@ use std::{
     io::ErrorKind,
     net::Ipv4Addr,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
-use reel_env::{Env, sim::SimDisk};
-use reel_types::ChunkId;
+use reel_env::{
+    Env,
+    sim::{Fault, SimDisk},
+};
+use reel_sim::CrashKind;
+use reel_types::{ChunkId, NodeId};
 use reeld::Config;
+use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
+use clock::SettableClock;
+
+const NODES: [&str; 3] = ["node-1", "node-2", "node-3"];
+/// The node that clients use if a test does not choose another.
+const GATEWAY: &str = NODES[0];
 const DATA_DIR: &str = "/data";
 const NO_LIMIT: u64 = u64::MAX;
 const PART: u32 = 1_000;
 /// For videos that do not fit into the buffers between the node and its client.
 const LARGE_PART: u32 = 100_000;
 const LARGE_VIDEO: usize = 6_000_000;
+const SNAPSHOT_EVERY: u64 = 20;
+const LONGEST_DELAY: Duration = Duration::from_millis(20);
+const TEN_MINUTES: Duration = Duration::from_secs(600);
 
-fn config(capacity: u64, part_size: u32) -> Config {
+fn builder(seed: u64) -> turmoil::Builder {
+    let mut builder = reel_sim::builder(seed);
+    builder
+        .max_message_latency(LONGEST_DELAY)
+        .simulation_duration(TEN_MINUTES);
+    builder
+}
+
+/// `node` counts from zero.
+fn config(node: usize, capacity: u64, part_size: u32) -> Config {
+    let numbered = (1..).map(NodeId::new).zip(NODES);
     Config {
+        node_id: NodeId::new(node as u64 + 1),
+        metadata_nodes: numbered
+            .map(|(id, host)| (id, format!("{host}:9000")))
+            .collect(),
         listen: (Ipv4Addr::UNSPECIFIED, 8080).into(),
+        grpc_listen: (Ipv4Addr::UNSPECIFIED, 9000).into(),
         data_dir: DATA_DIR.into(),
         capacity,
         part_size,
+        snapshot_every: SNAPSHOT_EVERY,
     }
 }
 
@@ -50,18 +83,78 @@ fn create_data_dir(env: &Env) {
     env.disk.sync_dir(Path::new("/")).unwrap();
 }
 
-fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64, part_size: u32) {
-    start_node_in(sim, Env::simulated(1, disk), capacity, part_size);
+/// What a test can do to the machine that a node runs on.
+#[derive(Clone)]
+struct Machine {
+    env: Env,
+    disk: SimDisk,
+    clock: Arc<SettableClock>,
 }
 
-fn start_node_in(sim: &mut Sim<'_>, env: Env, capacity: u64, part_size: u32) {
-    sim.host("node", move || {
-        let env = env.clone();
-        async move {
-            create_data_dir(&env);
-            Ok(reeld::run(env, config(capacity, part_size), pending()).await?)
+impl Machine {
+    fn new(seed: u64) -> Self {
+        let disk = SimDisk::new();
+        let mut env = Env::simulated(seed, disk.clone());
+        let clock = SettableClock::install(&mut env);
+        Self { env, disk, clock }
+    }
+}
+
+fn machines() -> [Machine; 3] {
+    [101, 102, 103].map(Machine::new)
+}
+
+/// Fails the simulation if a node ends.
+fn start_nodes(sim: &mut Sim<'_>, capacity: u64, part_size: u32) -> [Machine; 3] {
+    let machines = machines();
+    for (node, machine) in machines.iter().enumerate() {
+        let env = machine.env.clone();
+        sim.host(NODES[node], move || {
+            let env = env.clone();
+            async move {
+                create_data_dir(&env);
+                Ok(reeld::run(env, config(node, capacity, part_size), pending()).await?)
+            }
+        });
+    }
+    machines
+}
+
+/// Ends a node, which then starts again at once.
+///
+/// tokio drops the open connections of a dead node in an order that no seed controls. The other
+/// nodes hear nothing of it until they send something. A client hears of all of them at once, so
+/// it makes no difference to it. After that, messages to it take up to `delay` again.
+fn crash(
+    sim: &mut Sim<'_>,
+    host: &str,
+    disk: &SimDisk,
+    kind: CrashKind,
+    clients: &[&str],
+    delay: Duration,
+) {
+    // redb would otherwise save its state while the node is dropped.
+    disk.break_after(0, Fault::Stop);
+    let others = NODES.into_iter().filter(|other| *other != host);
+    for other in others.clone() {
+        sim.partition(host, other);
+    }
+    for client in clients {
+        sim.set_link_latency(*client, host, Duration::ZERO);
+    }
+    with_default(NoSubscriber::default(), || {
+        if kind == CrashKind::PowerCut {
+            sim.crash(host);
         }
+        sim.bounce(host);
     });
+    for client in clients {
+        sim.set_link_max_message_latency(*client, host, delay);
+    }
+    for other in others {
+        sim.repair(host, other);
+    }
+    disk.repair();
 }
 
 fn chunk_path(id: ChunkId) -> PathBuf {

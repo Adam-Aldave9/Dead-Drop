@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     history::{Answer, History, Question},
-    nodes::{Node, Running},
+    nodes::{NODES, Node, Running},
 };
 
 const CLIENTS: u64 = 4;
@@ -140,17 +140,20 @@ impl Clients {
             .sum()
     }
 
-    /// Waits until every node has the same state.
+    /// Waits until every node has the same state, and is on the cluster map that all of them know.
     pub async fn settle(&self) -> State {
         loop {
             let mut states = Vec::new();
             for node in &self.nodes {
-                states.push(node.ask(async |node| node.metadata.state()).await);
+                let known = async |node: &Running| (node.metadata.state(), node.map.current());
+                states.push(node.ask(known).await);
             }
             if let [Some(first), others @ ..] = states.as_slice()
                 && others.iter().all(|state| state.as_ref() == Some(first))
+                && *first.1 == *first.0.cluster_map()
+                && first.1.nodes.keys().eq(&NODES)
             {
-                return first.clone();
+                return first.0.clone();
             }
             self.env.clock.sleep(Duration::from_millis(50)).await;
         }

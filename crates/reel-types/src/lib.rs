@@ -8,11 +8,11 @@ mod object;
 mod store;
 mod time;
 
-pub use cluster::{ClusterMap, FailureDomain, Node};
+pub use cluster::{CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Node};
 pub use id::{
     ChunkId, Epoch, InstanceId, InvalidId, NodeId, ObjectId, RequestId, UploadId, VideoId,
 };
 pub use log::{Command, Entry, MapChange};
 pub use object::{ChunkSlice, InvalidObject, MAX_CHUNK_SIZE, MAX_CHUNKS, Object, OutOfBounds};
-pub use store::{Change, Chunks, Metadata, Outcome, Reply, StoreError, Upload, Video};
+pub use store::{Change, Chunks, Cluster, Metadata, Outcome, Reply, StoreError, Upload, Video};
 pub use time::Timestamp;

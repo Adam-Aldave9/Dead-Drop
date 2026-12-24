@@ -20,12 +20,19 @@ service Metadata {
   // One message for each video, because all of them can be too large for one.
   rpc ListVideos(ListVideosRequest) returns (stream Video);
   rpc GetUpload(GetUploadRequest) returns (GetUploadReply);
+  // Every node sends this to the leader once a second.
+  rpc CheckIn(CheckInRequest) returns (CheckInReply);
+  // What the check-ins have told the leader. Any other node refuses.
+  rpc GetClusterStatus(ClusterStatusRequest) returns (ClusterStatus);
 }
 
+// Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
+// and returns that map. A node with an older map fetches the newer one first. Get needs no such
+// check, because the hash proves that the bytes are right.
 service Chunks {
   // The first message is the header, and the others carry the chunk.
   rpc Put(stream PutPart) returns (PutReply);
-  // The first message is the size. If the chunk is stored, the others carry it.
+  // The first message is the header. If the chunk is stored, the others carry it.
   rpc Get(GetRequest) returns (stream GetPart);
   rpc Confirm(ConfirmRequest) returns (ConfirmReply);
 }
@@ -36,6 +43,8 @@ message Identity {
   uint64 node_id = 1;
   bytes instance_id = 2;
   bool in_group = 3;
+  // By the node's own clock.
+  uint64 time = 4;
 }
 
 message RaftMessage {
@@ -120,6 +129,75 @@ message GetUploadReply {
   optional Upload upload = 1;
 }
 
+message CheckInRequest {
+  Node node = 1;
+  // The epoch of the newest map that the node has.
+  uint64 epoch = 2;
+  // By the node's own clock.
+  uint64 time = 3;
+  Counters counters = 4;
+}
+
+message Counters {
+  uint64 chunks = 1;
+  uint64 bytes = 2;
+  uint64 reads = 3;
+}
+
+message CheckInReply {
+  oneof answer {
+    UpToDate up_to_date = 1;
+    ClusterMap newer_map = 2;
+    // The other instance that has the node's number.
+    bytes number_taken = 3;
+  }
+}
+
+message UpToDate {}
+
+message ClusterStatusRequest {}
+
+message ClusterStatus {
+  uint64 epoch = 1;
+  optional uint64 leader = 2;
+  repeated NodeStatus nodes = 3;
+}
+
+message NodeStatus {
+  uint64 id = 1;
+  string address = 2;
+  Health health = 3;
+  optional CheckInStatus last_check_in = 4;
+}
+
+enum Health {
+  HEALTH_UNSPECIFIED = 0;
+  HEALTH_RESPONDING = 1;
+  HEALTH_NOT_RESPONDING = 2;
+  HEALTH_UNKNOWN = 3;
+}
+
+message CheckInStatus {
+  uint64 millis_ago = 1;
+  uint64 chunks = 2;
+  uint64 bytes = 3;
+  uint64 recent_reads = 4;
+  sint64 clock_ahead_millis = 5;
+}
+
+message ClusterMap {
+  uint64 epoch = 1;
+  repeated Node nodes = 2;
+}
+
+message Node {
+  uint64 id = 1;
+  bytes instance_id = 2;
+  string address = 3;
+  uint64 capacity = 4;
+  string failure_domain = 5;
+}
+
 message Upload {
   bytes id = 1;
   uint64 deadline = 2;
@@ -149,10 +227,14 @@ message PutPart {
 message PutHeader {
   bytes id = 1;
   uint32 size = 2;
+  uint64 epoch = 3;
 }
 
 message PutReply {
-  PutResult result = 1;
+  oneof answer {
+    PutResult result = 1;
+    ClusterMap newer_map = 2;
+  }
 }
 
 enum PutResult {
@@ -168,16 +250,31 @@ message GetRequest {
 
 message GetPart {
   oneof part {
-    StoredSize size = 1;
+    GetHeader header = 1;
     bytes data = 2;
   }
 }
 
+message GetHeader {
+  // Empty if the chunk is not stored.
+  optional uint32 size = 1;
+  // Tells a caller that its own map is old.
+  uint64 epoch = 2;
+}
+
 message ConfirmRequest {
   repeated bytes ids = 1;
+  uint64 epoch = 2;
 }
 
 message ConfirmReply {
+  oneof answer {
+    StoredSizes stored = 1;
+    ClusterMap newer_map = 2;
+  }
+}
+
+message StoredSizes {
   // One for each ID, in the same order.
   repeated StoredSize sizes = 1;
 }

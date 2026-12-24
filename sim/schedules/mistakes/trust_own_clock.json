@@ -1,0 +1,15 @@
+{
+  "seed": 119,
+  "faults": [
+    {
+      "at": 4598,
+      "event": {
+        "wrong_clock": {
+          "node": 1,
+          "hours": 13,
+          "lasts": 4740
+        }
+      }
+    }
+  ]
+}

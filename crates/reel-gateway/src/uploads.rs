@@ -97,11 +97,14 @@ pub(crate) async fn commit(
         | Outcome::WrongEpoch(_) => return Err(ApiError::ReusedKey),
     };
     info!(upload = %upload_id, video = %id, "video committed");
-    Ok(Json(VideoInfo::from(&*gateway.video(id).await?)))
+    match gateway.metadata.video(id).await? {
+        Some(video) => Ok(Json(VideoInfo::from(&*video))),
+        None => Err(ApiError::DeletedVideo),
+    }
 }
 
 impl Gateway {
-    fn request_id(&self, headers: &HeaderMap) -> Result<RequestId, ApiError> {
+    pub(crate) fn request_id(&self, headers: &HeaderMap) -> Result<RequestId, ApiError> {
         match headers.get("idempotency-key") {
             None => Ok(RequestId::from_bytes(self.env.random_bytes())),
             Some(key) => key

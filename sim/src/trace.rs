@@ -3,21 +3,34 @@
 use std::{
     hash::{DefaultHasher, Hasher},
     io, mem,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
+use tracing::{Dispatch, subscriber::NoSubscriber};
 use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
 /// openraft writes the real time into its log lines. turmoil logs every message.
 const LINES: &str = "debug,openraft=off,h2=off,hyper=off,tonic=off,tower=off,turmoil=trace";
 const MESSAGES_PER_HASH: usize = 1_000;
 
+/// While there is only one subscriber, tracing asks the thread that comes to a log line first
+/// whether anyone wants it. A test without a subscriber would then hide the line from all others.
+/// With two, that is over before a trace adds its own.
+static OTHER_SUBSCRIBERS: LazyLock<[Dispatch; 2]> =
+    LazyLock::new(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::default())));
+
 /// Everything that a run logged, and the order of all its messages. Those are only hashed, because
 /// there are far too many of them.
 pub fn of<T>(run: impl FnOnce() -> T) -> Vec<String> {
+    logged(LINES, run)
+}
+
+/// The lines of a run that this filter lets through.
+pub fn logged<T>(filter: &str, run: impl FnOnce() -> T) -> Vec<String> {
+    LazyLock::force(&OTHER_SUBSCRIBERS);
     let trace = Trace::default();
     let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::new(LINES))
+        .with_env_filter(EnvFilter::new(filter))
         .with_ansi(false)
         .without_time()
         .with_writer(trace.clone())

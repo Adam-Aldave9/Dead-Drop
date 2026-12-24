@@ -1,0 +1,61 @@
+use std::{sync::Arc, time::Duration};
+
+use reel_env::{Env, TimedOut};
+use reel_types::{ClusterMap, Epoch};
+use tokio::sync::{Notify, watch};
+
+/// Long enough for the group to elect a new leader.
+const FETCH_TIME: Duration = Duration::from_secs(3);
+
+/// The newest cluster map that this node has heard of. All parts of a node share one.
+pub struct KnownMap {
+    env: Env,
+    newest: watch::Sender<Arc<ClusterMap>>,
+    outdated: Notify,
+}
+
+impl KnownMap {
+    pub fn new(env: Env) -> Self {
+        Self {
+            env,
+            newest: watch::Sender::default(),
+            outdated: Notify::new(),
+        }
+    }
+
+    pub fn current(&self) -> Arc<ClusterMap> {
+        Arc::clone(&self.newest.borrow())
+    }
+
+    /// Keeps the map if it is newer.
+    pub fn learn(&self, map: ClusterMap) {
+        self.newest.send_if_modified(|newest| {
+            let is_newer = map.epoch > newest.epoch;
+            if is_newer {
+                *newest = Arc::new(map);
+            }
+            is_newer
+        });
+    }
+
+    /// Completes once another node has mentioned a newer map. Whoever waits here should fetch it.
+    pub async fn outdated(&self) {
+        self.outdated.notified().await;
+    }
+
+    pub(crate) fn heard_of(&self, epoch: Epoch) {
+        if epoch > self.current().epoch {
+            self.outdated.notify_one();
+        }
+    }
+
+    /// Waits until this node has a map with at least this epoch.
+    pub(crate) async fn reach(&self, epoch: Epoch) -> Result<Arc<ClusterMap>, TimedOut> {
+        let mut newest = self.newest.subscribe();
+        self.heard_of(epoch);
+        // This only fails if the sender is gone, and `self` has it.
+        let reached = newest.wait_for(|newest| newest.epoch >= epoch);
+        let _ = self.env.timeout(FETCH_TIME, reached).await?;
+        Ok(self.current())
+    }
+}

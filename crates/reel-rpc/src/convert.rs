@@ -1,12 +1,14 @@
 use bytes::Bytes;
 use reel_types::{
-    Change, ChunkId, Epoch, InstanceId, NodeId, Object, Outcome, RequestId, Timestamp, Upload,
-    UploadId, Video, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Counters, Epoch, FailureDomain,
+    InstanceId, Node, NodeId, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video,
+    VideoId,
+    api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
 };
 
 use crate::{
     Identity, Malformed,
-    proto::{self, propose_reply, propose_request},
+    proto::{self, check_in_reply, propose_reply, propose_request},
 };
 
 pub(crate) fn bytes(id: &[u8]) -> Bytes {
@@ -46,6 +48,7 @@ impl From<Identity> for proto::Identity {
             node_id: identity.node_id.get(),
             instance_id: bytes(identity.instance_id.as_bytes()),
             in_group: identity.in_group,
+            time: identity.time.as_millis(),
         }
     }
 }
@@ -58,6 +61,184 @@ impl TryFrom<proto::Identity> for Identity {
             node_id: NodeId::new(identity.node_id),
             instance_id: instance_id(&identity.instance_id)?,
             in_group: identity.in_group,
+            time: Timestamp::from_millis(identity.time),
+        })
+    }
+}
+
+fn node_to_proto(id: NodeId, node: Node) -> proto::Node {
+    proto::Node {
+        id: id.get(),
+        instance_id: bytes(node.instance_id.as_bytes()),
+        address: node.address,
+        capacity: node.capacity,
+        failure_domain: node.failure_domain.as_str().into(),
+    }
+}
+
+fn node_from_proto(node: proto::Node) -> Result<(NodeId, Node), Malformed> {
+    let id = NodeId::new(node.id);
+    let node = Node {
+        instance_id: instance_id(&node.instance_id)?,
+        address: node.address,
+        capacity: node.capacity,
+        failure_domain: FailureDomain::new(node.failure_domain),
+    };
+    Ok((id, node))
+}
+
+impl From<ClusterMap> for proto::ClusterMap {
+    fn from(map: ClusterMap) -> Self {
+        let nodes = map.nodes.into_iter();
+        Self {
+            epoch: map.epoch.get(),
+            nodes: nodes.map(|(id, node)| node_to_proto(id, node)).collect(),
+        }
+    }
+}
+
+impl TryFrom<proto::ClusterMap> for ClusterMap {
+    type Error = Malformed;
+
+    fn try_from(map: proto::ClusterMap) -> Result<Self, Malformed> {
+        let nodes = map.nodes.into_iter();
+        Ok(Self {
+            epoch: Epoch::new(map.epoch),
+            nodes: nodes.map(node_from_proto).collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl From<CheckIn> for proto::CheckInRequest {
+    fn from(check_in: CheckIn) -> Self {
+        let Counters {
+            chunks,
+            bytes,
+            reads,
+        } = check_in.counters;
+        Self {
+            node: Some(node_to_proto(check_in.node_id, check_in.node)),
+            epoch: check_in.epoch.get(),
+            time: check_in.time.as_millis(),
+            counters: Some(proto::Counters {
+                chunks,
+                bytes,
+                reads,
+            }),
+        }
+    }
+}
+
+impl TryFrom<proto::CheckInRequest> for CheckIn {
+    type Error = Malformed;
+
+    fn try_from(check_in: proto::CheckInRequest) -> Result<Self, Malformed> {
+        let (node_id, node) = node_from_proto(check_in.node.ok_or(Malformed::Missing("node"))?)?;
+        let counters = check_in.counters.ok_or(Malformed::Missing("counters"))?;
+        Ok(Self {
+            node_id,
+            node,
+            epoch: Epoch::new(check_in.epoch),
+            time: Timestamp::from_millis(check_in.time),
+            counters: Counters {
+                chunks: counters.chunks,
+                bytes: counters.bytes,
+                reads: counters.reads,
+            },
+        })
+    }
+}
+
+impl From<CheckInAnswer> for check_in_reply::Answer {
+    fn from(answer: CheckInAnswer) -> Self {
+        match answer {
+            CheckInAnswer::UpToDate => Self::UpToDate(proto::UpToDate {}),
+            CheckInAnswer::NewerMap(map) => Self::NewerMap(map.into()),
+            CheckInAnswer::NumberTaken(instance) => Self::NumberTaken(bytes(instance.as_bytes())),
+        }
+    }
+}
+
+impl TryFrom<check_in_reply::Answer> for CheckInAnswer {
+    type Error = Malformed;
+
+    fn try_from(answer: check_in_reply::Answer) -> Result<Self, Malformed> {
+        Ok(match answer {
+            check_in_reply::Answer::UpToDate(proto::UpToDate {}) => Self::UpToDate,
+            check_in_reply::Answer::NewerMap(map) => Self::NewerMap(map.try_into()?),
+            check_in_reply::Answer::NumberTaken(instance) => {
+                Self::NumberTaken(instance_id(&instance)?)
+            }
+        })
+    }
+}
+
+impl From<ClusterStatus> for proto::ClusterStatus {
+    fn from(status: ClusterStatus) -> Self {
+        Self {
+            epoch: status.epoch.get(),
+            leader: status.leader.map(NodeId::get),
+            nodes: status.nodes.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl TryFrom<proto::ClusterStatus> for ClusterStatus {
+    type Error = Malformed;
+
+    fn try_from(status: proto::ClusterStatus) -> Result<Self, Malformed> {
+        let nodes = status.nodes.into_iter().map(NodeStatus::try_from);
+        Ok(Self {
+            epoch: Epoch::new(status.epoch),
+            leader: status.leader.map(NodeId::new),
+            nodes: nodes.collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl From<NodeStatus> for proto::NodeStatus {
+    fn from(node: NodeStatus) -> Self {
+        let health = match node.health {
+            Health::Responding => proto::Health::Responding,
+            Health::NotResponding => proto::Health::NotResponding,
+            Health::Unknown => proto::Health::Unknown,
+        };
+        Self {
+            id: node.id.get(),
+            address: node.address,
+            health: health.into(),
+            last_check_in: node.last_check_in.map(|last| proto::CheckInStatus {
+                millis_ago: last.millis_ago,
+                chunks: last.chunks,
+                bytes: last.bytes,
+                recent_reads: last.recent_reads,
+                clock_ahead_millis: last.clock_ahead_millis,
+            }),
+        }
+    }
+}
+
+impl TryFrom<proto::NodeStatus> for NodeStatus {
+    type Error = Malformed;
+
+    fn try_from(node: proto::NodeStatus) -> Result<Self, Malformed> {
+        let health = match node.health() {
+            proto::Health::Responding => Health::Responding,
+            proto::Health::NotResponding => Health::NotResponding,
+            proto::Health::Unknown => Health::Unknown,
+            proto::Health::Unspecified => return Err(Malformed::Missing("health")),
+        };
+        Ok(Self {
+            id: NodeId::new(node.id),
+            address: node.address,
+            health,
+            last_check_in: node.last_check_in.map(|last| CheckInStatus {
+                millis_ago: last.millis_ago,
+                chunks: last.chunks,
+                bytes: last.bytes,
+                recent_reads: last.recent_reads,
+                clock_ahead_millis: last.clock_ahead_millis,
+            }),
         })
     }
 }
@@ -235,5 +416,75 @@ mod tests {
             let sent = propose_reply::Outcome::from(outcome.clone());
             assert_eq!(Outcome::try_from(sent).unwrap(), outcome);
         }
+    }
+
+    #[test]
+    fn a_check_in_and_its_answers_survive_the_trip() {
+        let node = Node {
+            instance_id: InstanceId::from_bytes([1; 16]),
+            address: "reeld-2:7000".into(),
+            capacity: u64::MAX,
+            failure_domain: FailureDomain::new("rack-1"),
+        };
+        let map = ClusterMap {
+            epoch: Epoch::new(3),
+            nodes: [(NodeId::new(2), node.clone())].into(),
+        };
+        let check_in = CheckIn {
+            node_id: NodeId::new(2),
+            node,
+            epoch: Epoch::new(4),
+            time: Timestamp::from_millis(5),
+            counters: Counters {
+                chunks: 6,
+                bytes: 7,
+                reads: 8,
+            },
+        };
+        let sent = proto::CheckInRequest::from(check_in.clone());
+        assert_eq!(CheckIn::try_from(sent).unwrap(), check_in);
+        for answer in [
+            CheckInAnswer::UpToDate,
+            CheckInAnswer::NewerMap(map),
+            CheckInAnswer::NumberTaken(InstanceId::from_bytes([9; 16])),
+        ] {
+            let sent = check_in_reply::Answer::from(answer.clone());
+            assert_eq!(CheckInAnswer::try_from(sent).unwrap(), answer);
+        }
+    }
+
+    #[test]
+    fn a_cluster_status_survives_the_trip() {
+        let node = |id, health, last_check_in| NodeStatus {
+            id: NodeId::new(id),
+            address: format!("reeld-{id}:7000"),
+            health,
+            last_check_in,
+        };
+        let last = CheckInStatus {
+            millis_ago: 1,
+            chunks: 2,
+            bytes: 3,
+            recent_reads: 4,
+            clock_ahead_millis: -5,
+        };
+        let status = ClusterStatus {
+            epoch: Epoch::new(6),
+            leader: Some(NodeId::new(1)),
+            nodes: vec![
+                node(1, Health::Responding, Some(last)),
+                node(2, Health::NotResponding, None),
+                node(3, Health::Unknown, None),
+            ],
+        };
+        for status in [status, ClusterStatus::default()] {
+            let sent = proto::ClusterStatus::from(status.clone());
+            assert_eq!(ClusterStatus::try_from(sent).unwrap(), status);
+        }
+        let nothing = proto::NodeStatus::default();
+        assert_eq!(
+            NodeStatus::try_from(nothing),
+            Err(Malformed::Missing("health"))
+        );
     }
 }

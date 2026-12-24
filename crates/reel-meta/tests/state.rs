@@ -12,6 +12,9 @@ use reel_types::{
     Outcome, RequestId, Timestamp, Upload, UploadId, VideoId,
 };
 
+/// What nodes have in their logs, one entry per line.
+const STORED: &str = include_str!("entries.jsonl");
+
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 fn at(hours: u32) -> Timestamp {
@@ -278,4 +281,34 @@ fn two_changes_to_the_same_cluster_map_cannot_both_apply() {
     assert_eq!(map.epoch, second);
     let nodes = [(NodeId::new(1), node(11)), (NodeId::new(2), node(12))];
     assert_eq!(map.nodes, nodes.into());
+}
+
+/// If this fails, a node can no longer read the log it already has.
+#[test]
+fn entries_are_still_written_and_read_as_before() {
+    let entries = [
+        entry(
+            1,
+            Timestamp::from_millis(1_800_000_000_000),
+            open(0xa1, Timestamp::from_millis(1_800_043_200_000)),
+        ),
+        entry(
+            2,
+            Timestamp::from_millis(1_800_000_060_000),
+            Command::CommitVideo {
+                upload_id: upload_id(0xa1),
+                video_id: video_id(0xb2),
+                title: "Größe \"1\"".into(),
+                media_type: "video/mp4".into(),
+                object: Object::new(5, 4, vec![ChunkId::of(b"reel"), ChunkId::of(b"s")]).unwrap(),
+            },
+        ),
+    ];
+    let written: String = entries
+        .iter()
+        .map(|entry| serde_json::to_string(entry).unwrap() + "\n")
+        .collect();
+    assert_eq!(written, STORED);
+    let read = STORED.lines().map(serde_json::from_str::<Entry>);
+    assert_eq!(read.map(Result::unwrap).collect::<Vec<_>>(), entries);
 }

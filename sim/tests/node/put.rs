@@ -1,8 +1,10 @@
 use std::{
+    cell::Cell,
     future::pending,
     mem,
     net::Ipv4Addr,
     path::Path,
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -11,22 +13,22 @@ use std::{
 };
 
 use hyper::StatusCode;
-use reel_cli::{Progress, PutError, RequestError};
+use reel_cli::{Progress, PutError, RequestError, Uploaded};
 use reel_env::{
-    Clock, Env, Listener,
+    Env, Listener,
     sim::{Fault, SimDisk},
 };
 use reel_types::{
     ChunkId, MAX_CHUNKS, Timestamp, UploadId,
-    api::{MissingParts, OpenedUpload, StoredPart, VideoInfo, VideoList},
+    api::{MissingParts, OpenedUpload, StoredPart, VideoInfo},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use turmoil::{Sim, hold, release, sim_elapsed};
 
 use crate::{
-    NO_LIMIT, PART,
+    GATEWAY, NO_LIMIT, NODES, PART, builder,
     client::{Client, commit, mp4, original},
-    file, start_node, start_node_in,
+    file, start_nodes,
     watched::{Exchanges, WatchedNetwork},
 };
 
@@ -34,29 +36,35 @@ pub const VIDEO: &str = "/Talk.mp4";
 /// Twelve different parts, the last of them short.
 const SIZE: usize = 11_500;
 const PARTS: usize = 12;
-const MINUTES_10: Duration = Duration::from_secs(600);
 /// How many different moments the kill tests try.
 const MOMENTS: u32 = 60;
+const POWER_CUT: Duration = Duration::from_secs(3);
 
 /// A machine that runs `reel put`.
 pub struct Cli {
     pub env: Env,
     pub exchanges: Exchanges,
+    gateways: String,
 }
 
 impl Cli {
     fn new() -> Self {
-        Self::seeded(3)
+        Self::seeded(3, &[GATEWAY])
     }
 
-    pub fn seeded(seed: u64) -> Self {
+    pub fn seeded(seed: u64, gateways: &[&str]) -> Self {
         let mut env = Env::simulated(seed, SimDisk::new());
         let exchanges = Exchanges::default();
         env.network = Arc::new(WatchedNetwork {
             network: env.network,
             exchanges: Arc::clone(&exchanges),
         });
-        Self { env, exchanges }
+        let gateways = gateways.iter().map(|node| format!("http://{node}:8080"));
+        Self {
+            env,
+            exchanges,
+            gateways: gateways.collect::<Vec<_>>().join(","),
+        }
     }
 
     fn with_file(data: &[u8]) -> Self {
@@ -77,15 +85,22 @@ impl Cli {
         &self,
         report: impl Fn(Progress<'_>) + Send + Sync + 'static,
     ) -> Result<VideoInfo, PutError> {
-        let gateway = "http://node:8080".parse().unwrap();
-        reel_cli::put(self.env.clone(), gateway, Path::new(VIDEO), report).await
+        Ok(self.upload_and(report).await?.video)
     }
 
-    fn count(&self, start: &str) -> usize {
+    async fn upload_and(
+        &self,
+        report: impl Fn(Progress<'_>) + Send + Sync + 'static,
+    ) -> Result<Uploaded, PutError> {
+        let gateways = self.gateways.parse().unwrap();
+        reel_cli::put(self.env.clone(), gateways, Path::new(VIDEO), report).await
+    }
+
+    fn count_opened(&self) -> usize {
         let exchanges = self.exchanges.lock().unwrap();
-        exchanges
-            .iter()
-            .filter(|exchange| exchange.lock().unwrap().request.starts_with(start))
+        let answers = exchanges.iter().map(|exchange| exchange.lock().unwrap());
+        answers
+            .filter(|exchange| matches!(exchange.answer(), Some((201, _))))
             .count()
     }
 
@@ -129,10 +144,6 @@ fn sent(count: usize) -> impl Fn(&Progress<'_>) -> bool + Send + Sync {
     move |progress| matches!(progress, Progress::Sent { parts, .. } if *parts == count)
 }
 
-async fn videos(client: &Client) -> Vec<VideoInfo> {
-    client.get("/v1/videos").await.json::<VideoList>().videos
-}
-
 async fn assert_plays(client: &Client, video: &VideoInfo, data: &[u8]) {
     let played = client.get(&original(video.id)).await;
     assert_eq!(played.status, StatusCode::OK);
@@ -140,7 +151,7 @@ async fn assert_plays(client: &Client, video: &VideoInfo, data: &[u8]) {
 }
 
 async fn assert_only_video(client: &Client, video: &VideoInfo, data: &[u8]) {
-    assert_eq!(videos(client).await, std::slice::from_ref(video));
+    assert_eq!(client.videos().await, std::slice::from_ref(video));
     assert_plays(client, video, data).await;
 }
 
@@ -158,22 +169,35 @@ async fn lacking(client: &Client) -> Vec<usize> {
 }
 
 fn run(mut sim: Sim<'_>, test: impl Future<Output = ()> + 'static) {
+    start_client(&mut sim, test);
+    sim.run().unwrap();
+}
+
+fn start_client(sim: &mut Sim<'_>, test: impl Future<Output = ()> + 'static) {
     sim.client("client", async {
         test.await;
         Ok(())
     });
-    sim.run().unwrap();
 }
 
-fn with_node(capacity: u64, test: impl Future<Output = ()> + 'static) {
-    let mut sim = reel_sim::builder(1).simulation_duration(MINUTES_10).build();
-    start_node(&mut sim, SimDisk::new(), capacity, PART);
-    run(sim, test);
+fn with_nodes(capacity: u64, test: impl Future<Output = ()> + 'static) {
+    let mut sim = builder(1).build();
+    start_nodes(&mut sim, capacity, PART);
+    run(sim, once_ready(test));
+}
+
+/// Boxes the test, because every future around it would otherwise double its size.
+fn once_ready(test: impl Future<Output = ()> + 'static) -> impl Future<Output = ()> {
+    let test = Box::pin(test);
+    async {
+        Client::new().ready().await;
+        test.await;
+    }
 }
 
 #[test]
 fn a_file_becomes_a_video() {
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let cli = Cli::with_file(&file(SIZE));
         let video = cli.put().await.unwrap();
         assert_eq!((&*video.title, &*video.media_type), ("Talk", "video/mp4"));
@@ -185,7 +209,7 @@ fn a_file_becomes_a_video() {
 
 #[test]
 fn a_part_that_occurs_twice_is_sent_once() {
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let data = [file(2_000), file(2_000), file(500)].concat();
         let cli = Cli::with_file(&data);
         let video = cli.put().await.unwrap();
@@ -196,7 +220,7 @@ fn a_part_that_occurs_twice_is_sent_once() {
 
 #[test]
 fn a_run_after_an_edit_sends_only_the_edited_parts() {
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let mut data = file(SIZE);
         let cli = Cli::with_file(&data);
         let before = cli.put().await.unwrap();
@@ -223,13 +247,13 @@ async fn put_during_edit(offset: usize, data: &'static [u8]) -> Result<VideoInfo
 #[test]
 fn an_edit_during_the_upload_never_ends_up_in_the_video() {
     for (offset, data) in [(SIZE - 1, "!"), (SIZE, "it grew")] {
-        with_node(NO_LIMIT, async move {
+        with_nodes(NO_LIMIT, async move {
             let result = put_during_edit(offset, data.as_bytes()).await;
             assert!(matches!(result, Err(PutError::Changed)), "{result:?}");
-            assert_eq!(videos(&Client::new()).await, []);
+            assert_eq!(Client::new().videos().await, []);
         });
     }
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let already_sent = put_during_edit(0, b"edit").await.unwrap();
         assert_plays(&Client::new(), &already_sent, &file(SIZE)).await;
     });
@@ -237,7 +261,7 @@ fn an_edit_during_the_upload_never_ends_up_in_the_video() {
 
 #[test]
 fn a_file_that_cannot_be_a_video_is_never_sent() {
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let cli = Cli::new();
         let result = cli.put().await;
         assert!(matches!(result, Err(PutError::Unreadable(_))), "{result:?}");
@@ -258,31 +282,37 @@ fn a_file_that_cannot_be_a_video_is_never_sent() {
     });
 }
 
-fn node_with_torn_writes() -> Sim<'static> {
-    let mut builder = reel_sim::builder(1);
-    builder.simulation_duration(MINUTES_10);
+fn nodes_with_torn_writes() -> Sim<'static> {
+    let mut builder = builder(1);
     builder.fs().block_size(512);
     let mut sim = builder.build();
-    start_node(&mut sim, SimDisk::new(), NO_LIMIT, PART);
+    start_nodes(&mut sim, NO_LIMIT, PART);
     sim
 }
 
-/// Runs the test, and cuts the power of the node for three seconds.
-fn run_with_power_cut(at: Duration, test: impl Future<Output = ()> + 'static) {
-    let mut sim = node_with_torn_writes();
-    sim.client("client", async {
+/// Runs the test, and cuts the power of the gateway for three seconds, this long after the test
+/// began.
+fn run_with_power_cut(after: Duration, test: impl Future<Output = ()> + 'static) {
+    let mut sim = nodes_with_torn_writes();
+    let began = Rc::new(Cell::new(None));
+    let note = Rc::clone(&began);
+    let test = Box::pin(test);
+    let noted = async move {
+        note.set(sim_elapsed());
         test.await;
-        Ok(())
-    });
+    };
+    start_client(&mut sim, once_ready(noted));
     let mut finished = false;
-    while !finished && sim.elapsed() < at {
-        finished = sim.step().unwrap();
-    }
-    sim.crash("node");
-    while !finished && sim.elapsed() < at + Duration::from_secs(3) {
-        finished = sim.step().unwrap();
-    }
-    sim.bounce("node");
+    let mut run_for = |sim: &mut Sim<'_>, time: Duration| {
+        while !finished && began.get().is_none_or(|start| sim.elapsed() < start + time) {
+            finished = sim.step().unwrap();
+        }
+        finished
+    };
+    run_for(&mut sim, after);
+    sim.crash(GATEWAY);
+    let finished = run_for(&mut sim, after + POWER_CUT);
+    sim.bounce(GATEWAY);
     if !finished {
         sim.run().unwrap();
     }
@@ -290,14 +320,15 @@ fn run_with_power_cut(at: Duration, test: impl Future<Output = ()> + 'static) {
 
 /// Moments spread over a whole upload, from its first request to its last answer.
 fn moments() -> impl Iterator<Item = Duration> {
-    let length = Arc::new(Mutex::new(Duration::ZERO));
-    let measured = Arc::clone(&length);
-    run(node_with_torn_writes(), async move {
+    let length = Rc::new(Cell::new(Duration::ZERO));
+    let measured = Rc::clone(&length);
+    let upload = async move {
+        let start = sim_elapsed().unwrap();
         Cli::with_file(&file(SIZE)).put().await.unwrap();
-        *measured.lock().unwrap() = sim_elapsed().unwrap();
-    });
-    let length = *length.lock().unwrap();
-    (0..MOMENTS).map(move |moment| length * moment / MOMENTS)
+        measured.set(sim_elapsed().unwrap() - start);
+    };
+    run(nodes_with_torn_writes(), once_ready(upload));
+    (0..MOMENTS).map(move |moment| length.get() * moment / MOMENTS)
 }
 
 #[test]
@@ -306,9 +337,10 @@ fn an_upload_goes_on_after_a_power_cut_of_the_server() {
     for at in moments() {
         let interrupted = Arc::clone(&interrupted);
         run_with_power_cut(at, async move {
+            let start = sim_elapsed().unwrap();
             let cli = Cli::with_file(&file(SIZE));
             let video = cli.put().await.unwrap();
-            if sim_elapsed().unwrap() > at + Duration::from_secs(3) {
+            if sim_elapsed().unwrap() > start + at + POWER_CUT {
                 interrupted.fetch_add(1, Ordering::Relaxed);
             }
             // Only the four that were on their way can go out again.
@@ -333,18 +365,18 @@ async fn put_twice(at: Duration) {
     let client = Client::new();
     client.wait(10).await;
     // The first run can have saved the video without hearing of it.
-    let saved = videos(&client).await.len();
+    let saved = client.videos().await.len();
     let lacking = lacking(&client).await;
     let video = cli.put().await.unwrap();
     assert_eq!(cli.sent(), lacking, "{at:?}");
-    assert_eq!(videos(&client).await.len(), saved + 1);
+    assert_eq!(client.videos().await.len(), saved + 1);
     assert_plays(&client, &video, &file(SIZE)).await;
 }
 
 #[test]
 fn a_second_run_sends_only_what_the_server_lacks() {
     for at in moments() {
-        run(node_with_torn_writes(), put_twice(at));
+        run(nodes_with_torn_writes(), once_ready(put_twice(at)));
     }
 }
 
@@ -356,53 +388,73 @@ fn a_second_run_works_after_both_sides_were_killed() {
 }
 
 #[test]
-fn a_failed_write_on_the_server_is_tried_again() {
-    let mut sim = reel_sim::builder(1).build();
-    let disk = SimDisk::new();
-    start_node(&mut sim, disk.clone(), NO_LIMIT, PART);
-    run(sim, async move {
+fn a_failed_write_on_every_node_stops_no_upload() {
+    let mut sim = builder(1).build();
+    let machines = start_nodes(&mut sim, NO_LIMIT, PART);
+    let test = async move {
         let cli = Cli::with_file(&file(SIZE));
-        let node = disk.clone();
-        let fail = once(sent(1), move || node.break_after(0, Fault::FailOnce));
+        let disks = machines.clone().map(|machine| machine.disk);
+        let fail = once(sent(1), move || {
+            for disk in &disks {
+                disk.break_after(0, Fault::FailOnce);
+            }
+        });
         let video = cli.put_and(fail).await.unwrap();
-        assert!(disk.repair());
-        assert_eq!(cli.sent().len(), PARTS + 1);
+        assert!(machines.iter().all(|machine| machine.disk.repair()));
+        let sent = cli.sent();
+        assert!(sent.len() <= PARTS + 4, "{sent:?}");
         assert_plays(&Client::new(), &video, &file(SIZE)).await;
-    });
+    };
+    run(sim, once_ready(test));
 }
 
-/// The clock of a node whose uploads expire early, because it runs ahead.
-struct FastClock {
-    clock: Arc<dyn Clock>,
-    hours_ahead: AtomicU64,
-    hours_per_look: u64,
-}
-
-impl Clock for FastClock {
-    fn now(&self) -> Timestamp {
-        let hours = self
-            .hours_ahead
-            .fetch_add(self.hours_per_look, Ordering::Relaxed);
-        let ahead = Duration::from_secs(hours * 60 * 60);
-        self.clock.now().saturating_add(ahead)
+/// The first gateway dies or falls silent in the middle of an upload.
+fn lose_the_first_gateway(dies: bool, longest: Duration) {
+    let mut sim = builder(1).build();
+    start_nodes(&mut sim, NO_LIMIT, PART);
+    let (lost, losing) = (Arc::new(AtomicBool::new(false)), Rc::new(Cell::new(false)));
+    let (lose, done) = (Arc::clone(&lost), Rc::clone(&losing));
+    let test = async move {
+        let cli = Cli::seeded(3, &NODES);
+        cli.edit(0, &file(SIZE));
+        let start = sim_elapsed().unwrap();
+        let lose = once(sent(3), move || lose.store(true, Ordering::Relaxed));
+        let uploaded = cli.upload_and(lose).await.unwrap();
+        let took = sim_elapsed().unwrap() - start;
+        assert!(done.get() && took < longest, "{took:?}");
+        assert_eq!(uploaded.gateway.to_string(), "http://node-2:8080");
+        let sent = cli.sent();
+        assert!(sent.len() <= PARTS + 4, "{sent:?}");
+        for node in &NODES[1..] {
+            assert_only_video(&Client::of(node), &uploaded.video, &file(SIZE)).await;
+        }
+    };
+    start_client(&mut sim, once_ready(test));
+    while !lost.load(Ordering::Relaxed) {
+        sim.step().unwrap();
     }
+    losing.set(true);
+    if dies {
+        sim.crash(GATEWAY);
+    } else {
+        sim.partition("client", GATEWAY);
+    }
+    sim.run().unwrap();
 }
 
-fn node_with_fast_clock(hours_per_look: u64) -> (Sim<'static>, Arc<FastClock>) {
-    let mut env = Env::simulated(1, SimDisk::new());
-    let clock = Arc::new(FastClock {
-        clock: env.clock,
-        hours_ahead: AtomicU64::new(0),
-        hours_per_look,
-    });
-    env.clock = Arc::clone(&clock) as Arc<_>;
-    let mut sim = reel_sim::builder(1).simulation_duration(MINUTES_10).build();
-    start_node_in(&mut sim, env, NO_LIMIT, PART);
-    (sim, clock)
+#[test]
+fn an_upload_moves_on_when_its_gateway_dies() {
+    lose_the_first_gateway(true, Duration::from_secs(20));
+}
+
+#[test]
+fn an_upload_moves_on_when_its_gateway_falls_silent() {
+    lose_the_first_gateway(false, Duration::from_secs(70));
 }
 
 #[test]
 fn an_expired_upload_is_replaced() {
+    const THIRTEEN_HOURS: Duration = Duration::from_secs(13 * 60 * 60);
     fn all_read(progress: &Progress<'_>) -> bool {
         matches!(progress, Progress::Read { parts: PARTS, .. })
     }
@@ -413,23 +465,29 @@ fn an_expired_upload_is_replaced() {
         (Box::new(sent(PARTS)), 0),
     ];
     for (when, most_repeats) in moments {
-        let (sim, clock) = node_with_fast_clock(0);
-        run(sim, async move {
+        let mut sim = builder(1).build();
+        let machines = start_nodes(&mut sim, NO_LIMIT, PART);
+        let test = async move {
             let cli = Cli::with_file(&file(SIZE));
-            let expire = once(when, move || clock.hours_ahead.store(13, Ordering::Relaxed));
+            let expire = once(when, move || {
+                for machine in &machines {
+                    machine.clock.advance(THIRTEEN_HOURS);
+                }
+            });
             let video = cli.put_and(expire).await.unwrap();
-            assert_eq!(cli.count("POST /v1/uploads "), 2);
+            assert_eq!(cli.count_opened(), 2);
             let sent = cli.sent();
             assert!(sent.len() <= PARTS + most_repeats, "{sent:?}");
             let client = Client::new();
             assert_only_video(&client, &video, &file(SIZE)).await;
-        });
+        };
+        run(sim, once_ready(test));
     }
 }
 
 #[test]
 fn a_full_server_stops_the_upload_at_once() {
-    with_node(5_000, async {
+    with_nodes(5_000, async {
         let cli = Cli::with_file(&file(2_000));
         let fits = cli.put().await.unwrap();
         cli.edit(0, &file(SIZE));
@@ -472,8 +530,8 @@ fn assert_two_minutes(time: Duration) {
 
 #[test]
 fn an_unreachable_server_is_given_up_after_two_minutes() {
-    let mut sim = reel_sim::builder(1).simulation_duration(MINUTES_10).build();
-    sim.host("node", pending);
+    let mut sim = builder(1).build();
+    sim.host(GATEWAY, pending);
     run(sim, async {
         let cli = Cli::with_file(&file(SIZE));
         let tries = Arc::new(AtomicU64::new(0));
@@ -492,14 +550,14 @@ fn an_unreachable_server_is_given_up_after_two_minutes() {
 
 #[test]
 fn a_silent_server_is_given_up_two_minutes_after_the_last_progress() {
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let cli = Cli::with_file(&file(SIZE));
-        let silence = once(sent(5), || hold("client", "node"));
+        let silence = once(sent(5), || hold("client", GATEWAY));
         let (reason, time) = stall(&cli, silence).await;
         assert!(matches!(reason, RequestError::TooSlow(_)), "{reason:?}");
         assert_two_minutes(time);
 
-        release("client", "node");
+        release("client", GATEWAY);
         cli.sent();
         let client = Client::new();
         client.wait(1).await;
@@ -512,12 +570,12 @@ fn a_silent_server_is_given_up_two_minutes_after_the_last_progress() {
 
 #[test]
 fn an_upload_goes_on_when_the_network_is_back_in_time() {
-    with_node(NO_LIMIT, async {
+    with_nodes(NO_LIMIT, async {
         let cli = Cli::with_file(&file(SIZE));
-        let silence = once(sent(5), || hold("client", "node"));
+        let silence = once(sent(5), || hold("client", GATEWAY));
         let back = async {
             cli.env.clock.sleep(Duration::from_secs(110)).await;
-            release("client", "node");
+            release("client", GATEWAY);
         };
         let (video, ()) = tokio::join!(cli.put_and(silence), back);
         assert!(sim_elapsed().unwrap() > Duration::from_secs(110));
@@ -561,8 +619,8 @@ fn with_server(
     answer: impl Fn(&str) -> (u16, String) + Clone + 'static,
     test: impl Future<Output = ()> + 'static,
 ) {
-    let mut sim = reel_sim::builder(1).simulation_duration(MINUTES_10).build();
-    sim.host("node", move || {
+    let mut sim = builder(1).build();
+    sim.host(GATEWAY, move || {
         let answer = answer.clone();
         async {
             serve(listen().await, answer).await;
@@ -598,8 +656,8 @@ fn only_errors_that_may_pass_are_tried_again() {
 
 #[test]
 fn a_request_without_an_answer_is_sent_again_after_a_minute() {
-    let mut sim = reel_sim::builder(1).simulation_duration(MINUTES_10).build();
-    sim.host("node", || async {
+    let mut sim = builder(1).build();
+    sim.host(GATEWAY, || async {
         let listener = listen().await;
         let _unanswered = listener.accept().await;
         serve(listener, |_| (400, String::new())).await;
@@ -689,8 +747,14 @@ fn a_server_that_forgets_every_part_is_given_up() {
 
 #[test]
 fn a_server_that_forgets_every_upload_is_given_up() {
-    let (sim, _clock) = node_with_fast_clock(13);
-    run(sim, async {
+    let answer = |head: &str| {
+        if head.starts_with("POST /v1/uploads ") {
+            (201, opened(PART))
+        } else {
+            (404, String::new())
+        }
+    };
+    with_server(answer, async {
         let (reason, time) = stall(&Cli::with_file(b"data"), |_| {}).await;
         let RequestError::Refused(refusal) = reason else {
             panic!("{reason:?}");

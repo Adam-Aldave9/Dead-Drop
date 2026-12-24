@@ -8,13 +8,18 @@
 
 mod clients;
 mod faults;
+mod gateway;
 mod history;
+mod membership;
 mod nodes;
+mod playback;
 mod rules;
+mod uploads;
 
 use std::{
     cell::RefCell,
     env,
+    ops::Range,
     process::Command,
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
@@ -98,7 +103,7 @@ fn symptom(mistake: Mistake) -> &'static str {
     match mistake {
         Mistake::ForgetVote => "must be greater than the leader id of last_log_id",
         Mistake::AcknowledgeUnsynced => "follower log reversion is not allowed",
-        Mistake::TrustOwnAbsence | Mistake::ApplyRepeats => "rule 5",
+        Mistake::TrustOwnAbsence | Mistake::ApplyRepeats | Mistake::TrustOwnClock => "rule 5",
     }
 }
 
@@ -128,7 +133,11 @@ fn every_planted_mistake_is_caught() {
 
 #[test]
 fn a_seed_always_gives_the_same_run() {
-    let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(0..10).collect();
+    check_replays(0..10, |drawn| trace::of(|| run(drawn, None)));
+}
+
+fn check_replays(seeds: Range<u64>, trace: impl Fn(&Run<Fault>) -> Vec<String> + Sync) {
+    let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(seeds).collect();
     runs::on_every_core(&seeds, |&seed| {
         let drawn = Run {
             seed,
@@ -137,7 +146,7 @@ fn a_seed_always_gives_the_same_run() {
         let json = serde_json::to_string(&drawn).unwrap();
         let read: Run<Fault> = serde_json::from_str(&json).unwrap();
         assert_eq!(drawn, read);
-        let [first, second] = [&drawn, &read].map(|same| trace::of(|| run(same, None)));
+        let [first, second] = [&drawn, &read].map(&trace);
         let differs = first
             .iter()
             .zip(&second)

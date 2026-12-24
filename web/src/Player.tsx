@@ -1,21 +1,67 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { originalUrl, showVideo, type Video } from "./api";
 import { Problem } from "./Problem";
 
+/** Together about as long as the cluster needs to replace a node that died. */
+const MOST_RETRIES = 10;
+const RETRY_PAUSE = 1_000;
+/** A gateway that is missing for a moment looks like an unknown format. */
+const MOST_RETRIES_OF_A_FORMAT = 2;
+
 export function Player({ video }: { video: Video }) {
   const [problem, setProblem] = useState<string>();
+  const [isRetrying, setIsRetrying] = useState(false);
   const [hasPicture, setHasPicture] = useState(true);
+  const player = useRef<HTMLVideoElement>(null);
+  const retries = useRef(0);
+  const stopped = useRef({ at: 0, wasPlaying: false, hadLoaded: false });
 
-  async function explain(error: MediaError | null) {
-    // The browser reports a missing server and an unknown format in the same way.
+  async function recover({ error, readyState, currentTime, paused }: HTMLVideoElement) {
+    if (readyState > HTMLMediaElement.HAVE_NOTHING) {
+      if (currentTime > stopped.current.at) {
+        retries.current = 0;
+      }
+      stopped.current = { at: currentTime, wasPlaying: !paused, hadLoaded: true };
+    }
     const answer = await showVideo(video.id);
+    const isCut =
+      error?.code === MediaError.MEDIA_ERR_NETWORK ||
+      (error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
+        stopped.current.hadLoaded);
+
+    let reason = "This browser cannot play the format of this video.";
+    let most = MOST_RETRIES_OF_A_FORMAT;
     if (!answer.ok) {
-      setProblem(answer.reason);
-    } else if (error?.code === MediaError.MEDIA_ERR_NETWORK) {
-      setProblem("The server stopped sending this video.");
-    } else {
-      setProblem("This browser cannot play the format of this video.");
+      reason = answer.reason;
+      most = MOST_RETRIES;
+    } else if (isCut) {
+      reason = "The server stopped sending this video.";
+      most = MOST_RETRIES;
+    } else if (error?.code === MediaError.MEDIA_ERR_DECODE) {
+      most = 0;
+    }
+    if (retries.current >= most) {
+      retries.current = 0;
+      setIsRetrying(false);
+      setProblem(reason);
+      return;
+    }
+    retries.current += 1;
+    setIsRetrying(true);
+    setTimeout(() => player.current?.load(), RETRY_PAUSE);
+  }
+
+  function resume(player: HTMLVideoElement) {
+    setIsRetrying(false);
+    setHasPicture(player.videoWidth > 0);
+    const { at, wasPlaying } = stopped.current;
+    if (at > 0) {
+      player.currentTime = at;
+    }
+    if (wasPlaying) {
+      // The browser may refuse. The person can then press play.
+      player.play().catch(() => undefined);
     }
   }
 
@@ -25,13 +71,17 @@ export function Player({ video }: { video: Video }) {
         <Problem reason={problem} onRetry={() => setProblem(undefined)} />
       ) : (
         <video
+          ref={player}
           src={originalUrl(video.id)}
           controls
-          onLoadedMetadata={(event) =>
-            setHasPicture(event.currentTarget.videoWidth > 0)
-          }
-          onError={(event) => void explain(event.currentTarget.error)}
+          onLoadedMetadata={(event) => resume(event.currentTarget)}
+          onError={(event) => void recover(event.currentTarget)}
         />
+      )}
+      {isRetrying && (
+        <p className="message" role="status">
+          The video stopped. Trying again…
+        </p>
       )}
       {!hasPicture && (
         <p className="message">This browser can play only the sound of this video.</p>

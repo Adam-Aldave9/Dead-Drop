@@ -1,26 +1,31 @@
 use std::{collections::BTreeMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use openraft::{
     Config, ConfigError, Raft, ReadPolicy, SnapshotPolicy,
     async_runtime::WatchReceiver,
     errors::{ClientWriteError, Fatal, ForwardToLeader, LinearizableReadError, RaftError},
 };
 use reel_env::{Env, TimedOut};
-use reel_rpc::InvalidAddress;
+use reel_rpc::{InvalidAddress, RemoteRaft};
 use reel_types::{
-    Change, InstanceId, Metadata, NodeId, Outcome, Reply, RequestId, StoreError, Upload, UploadId,
-    Video, VideoId,
+    Change, Command, Entry, InstanceId, Metadata, NodeId, Outcome, Reply, RequestId, StoreError,
+    Timestamp, Upload, UploadId, Video, VideoId,
 };
 use tracing::info;
 
 #[cfg(feature = "sim")]
 use super::Mistake;
-use super::{RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, network::Network};
+use super::{
+    RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, attendance::Attendance,
+    clocks::Clocks, group::FOUNDER, network::Network,
+};
 use crate::{State, propose};
 
 /// Other nodes wait 10 s for an answer. A leader that has reached no majority for half of that
 /// has most likely been replaced, so its caller should look for the new one.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
+const CLOCK_TIME: Duration = Duration::from_secs(2);
 
 pub struct RaftSettings {
     pub node_id: NodeId,
@@ -38,6 +43,9 @@ impl RaftSettings {
             election_timeout_min: 500,
             election_timeout_max: 1_000,
             enable_pre_vote: Some(true),
+            // Otherwise a former leader that comes back starts an election at once, without a
+            // pre-vote, and often replaces a leader that works.
+            enable_leader_restore: Some(false),
             max_payload_entries: 32,
             // Enough for the largest snapshot at 5 MB/s.
             install_snapshot_timeout: 300_000,
@@ -55,6 +63,8 @@ pub enum RaftMetadataError {
     Storage(#[from] RaftStorageError),
     #[error("the Raft settings are not valid")]
     Settings(#[from] ConfigError),
+    #[error("the metadata nodes need a node {FOUNDER}, because that one creates the group")]
+    NoFounder,
     #[error(transparent)]
     Address(#[from] InvalidAddress),
     #[error("Raft has stopped")]
@@ -67,6 +77,10 @@ pub enum RaftMetadataError {
     TooSlow(#[from] TimedOut),
     #[error("this node leads the metadata group, but it reaches no majority")]
     NoMajority,
+    #[error("no other metadata node's clock is within 5 hours of this node's")]
+    ClockUnconfirmed,
+    #[error("other changes to the cluster map came first each time")]
+    MapKeepsChanging,
     #[error("the metadata group refused the request")]
     Refused(#[source] Box<dyn Error + Send + Sync>),
     #[error("the change has no outcome")]
@@ -113,13 +127,17 @@ impl From<LinearizableReadError<TypeConfig>> for RaftMetadataError {
 impl From<RaftMetadataError> for StoreError {
     fn from(error: RaftMetadataError) -> Self {
         match error {
-            RaftMetadataError::NotLeader { .. }
+            // A node whose Raft has stopped is about to exit, and the others go on.
+            RaftMetadataError::Stopped(_)
+            | RaftMetadataError::NotLeader { .. }
             | RaftMetadataError::TooSlow(_)
-            | RaftMetadataError::NoMajority => Self::Unavailable(error.into()),
+            | RaftMetadataError::NoMajority
+            | RaftMetadataError::ClockUnconfirmed
+            | RaftMetadataError::MapKeepsChanging => Self::Unavailable(error.into()),
             RaftMetadataError::Storage(_)
             | RaftMetadataError::Settings(_)
+            | RaftMetadataError::NoFounder
             | RaftMetadataError::Address(_)
-            | RaftMetadataError::Stopped(_)
             | RaftMetadataError::Refused(_)
             | RaftMetadataError::NoOutcome => Self::Failed(error.into()),
         }
@@ -138,6 +156,9 @@ pub struct RaftMetadata {
     pub(super) nodes: BTreeMap<NodeId, String>,
     pub(super) raft: Raft<TypeConfig, StateMachine>,
     pub(super) state: StateMachine,
+    others: Vec<(NodeId, RemoteRaft)>,
+    pub(super) clocks: Clocks,
+    pub(super) attendance: Attendance,
 }
 
 impl RaftMetadata {
@@ -157,11 +178,19 @@ impl RaftMetadata {
         storage: RaftStorage,
     ) -> Result<Self, RaftMetadataError> {
         let config = Arc::new(settings.config()?);
+        if !settings.nodes.contains_key(&FOUNDER) {
+            return Err(RaftMetadataError::NoFounder);
+        }
         let RaftStorage {
             instance_id,
             log,
             state_machine: state,
         } = storage;
+        let others = settings.nodes.iter();
+        let others = others
+            .filter(|(node_id, _)| **node_id != settings.node_id)
+            .map(|(node_id, address)| Ok((*node_id, RemoteRaft::new(env.clone(), address)?)))
+            .collect::<Result<_, InvalidAddress>>()?;
         let network = Network::new(env.clone());
         let seed = u64::from_le_bytes(env.random_bytes());
         let raft = Raft::new(instance_id, config, network, log, state.clone());
@@ -180,6 +209,9 @@ impl RaftMetadata {
             nodes,
             raft,
             state,
+            others,
+            clocks: Clocks::default(),
+            attendance: Attendance::default(),
         })
     }
 
@@ -207,7 +239,23 @@ impl RaftMetadata {
         request_id: RequestId,
         change: Change,
     ) -> Result<Outcome, RaftMetadataError> {
-        let entry = propose::entry(&self.env, self.state.read(State::now), request_id, change);
+        self.write(request_id, |now| propose::command(&self.env, now, change))
+            .await
+    }
+
+    /// `command` is given the time of the entry.
+    pub(super) async fn write(
+        &self,
+        request_id: RequestId,
+        command: impl FnOnce(Timestamp) -> Command,
+    ) -> Result<Outcome, RaftMetadataError> {
+        let now = self.confirmed_time().await?;
+        let now = now.max(self.state.read(State::now));
+        let entry = Entry {
+            request_id,
+            proposed_at: now,
+            command: command(now),
+        };
         let written = self.env.timeout(ANSWER_TIME, self.raft.client_write(entry));
         written.await??.data.ok_or(RaftMetadataError::NoOutcome)
     }
@@ -217,8 +265,62 @@ impl RaftMetadata {
     }
 
     pub(super) async fn upload(&self, id: UploadId) -> Result<Option<Upload>, RaftMetadataError> {
-        self.find(|state| state.upload(id, self.env.clock.now()))
-            .await
+        let now = self.env.clock.now();
+        if let Some(found) = self.state.read(|state| state.upload(id, now)) {
+            return Ok(Some(found));
+        }
+        // By a wrong clock, every upload would have expired.
+        let now = self.confirmed_time().await?;
+        self.find(|state| state.upload(id, now)).await
+    }
+
+    /// The term in which this node leads.
+    pub(super) fn leading_term(&self) -> Result<u64, RaftMetadataError> {
+        if let Err(stopped) = &self.raft.metrics().borrow_watched().running_state {
+            return Err(stopped.clone().into());
+        }
+        Ok(self.raft.as_leader()?.leader_id().term)
+    }
+
+    pub(super) fn instance_of(&self, node_id: NodeId) -> Option<InstanceId> {
+        let metrics = self.raft.metrics();
+        let metrics = metrics.borrow_watched();
+        let mut members = metrics.membership_config.nodes();
+        let found = members.find(|(_, member)| member.node_id == node_id);
+        found.map(|(instance_id, _)| *instance_id)
+    }
+
+    /// The time, if this node leads and its clock is close to another metadata node's. A leader
+    /// with a wrong clock would end every upload early, also under later leaders.
+    ///
+    /// It hears the other clocks when the nodes check in. Until then, it asks for them.
+    pub(super) async fn confirmed_time(&self) -> Result<Timestamp, RaftMetadataError> {
+        let term = self.leading_term()?;
+        let clock = &*self.env.clock;
+        if self.others.is_empty() {
+            return Ok(clock.now());
+        }
+        #[cfg(feature = "sim")]
+        if self.state.disk.mistake == Some(Mistake::TrustOwnClock) {
+            return Ok(clock.now());
+        }
+        if let Some(now) = self.clocks.confirmed(term, clock) {
+            return Ok(now);
+        }
+        let others = self.others.iter();
+        let asked =
+            others.map(|(node_id, raft)| async { (*node_id, raft.identify(CLOCK_TIME).await) });
+        let mut answers = asked.collect::<FuturesUnordered<_>>();
+        while let Some((node_id, answer)) = answers.next().await {
+            let Ok(identity) = answer else { continue };
+            if identity.node_id == node_id {
+                self.clocks.record(term, node_id, identity.time, clock);
+            }
+            if let Some(now) = self.clocks.confirmed(term, clock) {
+                return Ok(now);
+            }
+        }
+        Err(RaftMetadataError::ClockUnconfirmed)
     }
 
     /// Looks again as the leader before it answers `None`, because this node may be behind.

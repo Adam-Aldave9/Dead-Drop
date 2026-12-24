@@ -17,6 +17,7 @@ tracing-subscriber.workspace = true
 turmoil.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
@@ -25,7 +26,9 @@ hyper-util.workspace = true
 openraft.workspace = true
 proptest.workspace = true
 reel-cli.workspace = true
+reel-gateway.workspace = true
 reel-meta = { workspace = true, features = ["sim"] }
+reel-placement.workspace = true
 reel-rpc.workspace = true
 reel-storage.workspace = true
 reel-types.workspace = true

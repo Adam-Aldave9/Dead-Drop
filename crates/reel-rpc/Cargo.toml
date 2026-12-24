@@ -13,6 +13,7 @@ futures-util = { workspace = true, features = ["alloc"] }
 hyper-util.workspace = true
 prost.workspace = true
 reel-env.workspace = true
+reel-placement.workspace = true
 reel-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true

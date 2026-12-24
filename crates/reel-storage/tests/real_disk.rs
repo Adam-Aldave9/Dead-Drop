@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use bytes::Bytes;
 use reel_env::Env;
 use reel_storage::{ChunkStore, DataDir, OpenError};
-use reel_types::{ChunkId, Chunks, MAX_CHUNK_SIZE, StoreError};
+use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, StoreError};
 use tempfile::TempDir;
 use tokio::task::JoinSet;
 
@@ -196,6 +196,38 @@ async fn the_limit_counts_what_is_stored_now() {
 }
 
 #[tokio::test]
+async fn the_counters_say_what_is_stored_and_was_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let (first, first_data) = chunk(1, 60);
+    let (second, second_data) = chunk(2, 41);
+    store.put(first, first_data.clone()).await.unwrap();
+    store.put(first, first_data).await.unwrap();
+    store.put(second, second_data).await.unwrap();
+    store.confirm(vec![first]).await.unwrap();
+    let mut expected = Counters {
+        chunks: 2,
+        bytes: 101,
+        reads: 0,
+    };
+    assert_eq!(store.counters(), expected);
+
+    store.get(first).await.unwrap();
+    store.get(second).await.unwrap();
+    store.delete(first).await.unwrap();
+    assert!(is_missing(&store, first).await);
+    expected = Counters {
+        chunks: 1,
+        bytes: 41,
+        reads: 2,
+    };
+    assert_eq!(store.counters(), expected);
+    drop(store);
+    expected.reads = 0;
+    assert_eq!(open(&folder, NO_LIMIT).await.counters(), expected);
+}
+
+#[tokio::test]
 async fn a_start_ignores_files_that_are_not_chunks() {
     let folder = tempfile::tempdir().unwrap();
     let store = open(&folder, NO_LIMIT).await;
@@ -230,9 +262,14 @@ async fn only_one_node_can_use_a_folder() {
 async fn an_unknown_layout_is_refused_and_left_alone() {
     let folder = tempfile::tempdir().unwrap();
     let format = folder.path().join("format.json");
-    write(&format, br#"{"version":2,"node":7}"#);
-    let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;
-    assert!(matches!(refused, Err(OpenError::UnknownLayout(2))));
+    for version in [1, 3] {
+        write(
+            &format,
+            format!(r#"{{"version":{version},"node":7}}"#).as_bytes(),
+        );
+        let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;
+        assert!(matches!(refused, Err(OpenError::UnknownLayout(found)) if found == version));
+    }
 
     write(&format, b"");
     let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;

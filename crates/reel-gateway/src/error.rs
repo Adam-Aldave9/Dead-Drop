@@ -32,6 +32,10 @@ pub(crate) enum ApiError {
     NoSuchUpload,
     #[error("there is no such video")]
     NoSuchVideo,
+    /// Not the same as 404, which tells the client that its upload has expired. It would then
+    /// upload the video again.
+    #[error("the upload is finished, and its video was deleted")]
+    DeletedVideo,
     #[error("the body did not arrive in time")]
     TooSlow(#[from] TimedOut),
     #[error("the body was cut off")]
@@ -70,6 +74,7 @@ impl ApiError {
             Self::Malformed { status, .. } => *status,
             Self::InvalidKey | Self::CutOff(_) | Self::EmptyPart => StatusCode::BAD_REQUEST,
             Self::NoSuchAddress | Self::NoSuchUpload | Self::NoSuchVideo => StatusCode::NOT_FOUND,
+            Self::DeletedVideo => StatusCode::GONE,
             Self::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Self::TooSlow(_) => StatusCode::REQUEST_TIMEOUT,
             Self::MissingParts(_) => StatusCode::CONFLICT,

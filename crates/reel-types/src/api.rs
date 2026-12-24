@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, Timestamp, UploadId, Video, VideoId};
+use crate::{ChunkId, Epoch, NodeId, Timestamp, UploadId, Video, VideoId};
 
 /// Answers `POST /v1/uploads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,47 @@ pub struct VideoList {
     pub videos: Vec<VideoInfo>,
 }
 
+/// Answers `GET /v1/cluster`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterStatus {
+    pub epoch: Epoch,
+    /// Empty if no leader answered. The rest is then what the asked node knows by itself, which
+    /// is only the cluster map.
+    pub leader: Option<NodeId>,
+    /// Every node on the map, in order of its number.
+    pub nodes: Vec<NodeStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeStatus {
+    pub id: NodeId,
+    pub address: String,
+    pub health: Health,
+    /// Empty until the node has checked in with the current leader.
+    pub last_check_in: Option<CheckInStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    Responding,
+    /// It has not checked in for 5 seconds.
+    NotResponding,
+    /// There is no leader, or a new one that has not heard from the node yet.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckInStatus {
+    pub millis_ago: u64,
+    pub chunks: u64,
+    pub bytes: u64,
+    /// The chunks that it handed out in the last 10 seconds.
+    pub recent_reads: u64,
+    /// How far its clock is ahead of the leader's. Negative if it is behind.
+    pub clock_ahead_millis: i64,
+}
+
 /// Answers every other request that fails.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
@@ -64,5 +105,64 @@ impl From<&Video> for VideoInfo {
             size: video.original.size(),
             created_at: video.created_at,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// `web/src/api.ts` uses the same names, and no compiler compares the two.
+    #[test]
+    fn a_cluster_status_has_the_names_that_the_web_page_expects() {
+        let node = |id, health, last_check_in| NodeStatus {
+            id: NodeId::new(id),
+            address: format!("reeld-{id}:7000"),
+            health,
+            last_check_in,
+        };
+        let last_check_in = CheckInStatus {
+            millis_ago: 1,
+            chunks: 2,
+            bytes: 3,
+            recent_reads: 4,
+            clock_ahead_millis: -5,
+        };
+        let status = ClusterStatus {
+            epoch: Epoch::new(3),
+            leader: Some(NodeId::new(1)),
+            nodes: vec![
+                node(1, Health::Responding, Some(last_check_in)),
+                node(2, Health::NotResponding, None),
+                node(3, Health::Unknown, None),
+            ],
+        };
+        let last_check_in = json!({
+            "millis_ago": 1,
+            "chunks": 2,
+            "bytes": 3,
+            "recent_reads": 4,
+            "clock_ahead_millis": -5,
+        });
+        let node = |id, health, last_check_in| {
+            json!({
+                "id": id,
+                "address": format!("reeld-{id}:7000"),
+                "health": health,
+                "last_check_in": last_check_in,
+            })
+        };
+        let expected = json!({
+            "epoch": 3,
+            "leader": 1,
+            "nodes": [
+                node(1, "responding", last_check_in),
+                node(2, "not_responding", json!(null)),
+                node(3, "unknown", json!(null)),
+            ],
+        });
+        assert_eq!(serde_json::to_value(status).unwrap(), expected);
     }
 }

@@ -21,7 +21,7 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
       - run: cargo test --locked -p reel-sim --test node --test cluster --no-run
-      - name: Break one node and three nodes with seeds that were never tried
+      - name: Break nodes with seeds that were never tried
         run: |
           first=$((GITHUB_RUN_NUMBER * 1000000))
           end=$((SECONDS + SECONDS_TO_TRY))
@@ -31,7 +31,7 @@ jobs:
             echo "seeds $seeds"
             if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --no-fail-fast \
               --test node --test cluster -- --nocapture \
-              crashes::an_upload nothing_is_lost > run.log 2>&1; then
+              crashes::an_upload losses::no_video nothing_is_lost uploads_survive > run.log 2>&1; then
               failed=1
               cat run.log
             fi

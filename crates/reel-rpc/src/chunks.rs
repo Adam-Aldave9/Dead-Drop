@@ -1,4 +1,8 @@
-use std::{iter, sync::Arc};
+use std::{
+    iter,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures_util::{
@@ -6,38 +10,87 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use reel_env::Env;
-use reel_types::{ChunkId, Chunks, MAX_CHUNK_SIZE, Reply, StoreError};
-use tonic::{Request, Response, Status, Streaming};
+use reel_types::{ChunkId, Chunks, ClusterMap, Epoch, MAX_CHUNK_SIZE, Reply, StoreError};
+use tokio::{
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
+use tonic::{Request, Response, Status, Streaming, transport::Channel};
 
 use crate::{
-    InvalidAddress, Malformed, RpcError,
+    InvalidAddress, KnownMap, Malformed, RpcError,
     convert::{bytes, chunk_id},
-    link::Link,
+    link::{CALL_TIME, Link},
     pieces,
     proto::{
-        ConfirmReply, ConfirmRequest, GetPart, GetRequest, PutHeader, PutPart, PutReply, PutResult,
-        StoredSize, chunks_client::ChunksClient, chunks_server, get_part, put_part,
+        self, ConfirmReply, ConfirmRequest, GetHeader, GetPart, GetRequest, PutHeader, PutPart,
+        PutReply, PutResult, StoredSize, StoredSizes, chunks_client::ChunksClient, chunks_server,
+        confirm_reply, get_part, put_part, put_reply,
     },
     server::failure,
 };
 
+/// More writes than this wait for their turn at the disk.
+const WRITES: usize = 32;
+
+/// Reads avoid a node for this long after it failed.
+const TIME_TO_RECOVER: Duration = Duration::from_secs(5);
+
 /// The chunks of one other node.
 pub struct RemoteChunks {
     link: Link,
+    map: Arc<KnownMap>,
+    last_failure: Mutex<Option<Instant>>,
 }
 
 impl RemoteChunks {
     /// Call this on a Tokio runtime. It connects once there is something to ask.
-    pub fn new(env: Env, address: &str) -> Result<Self, InvalidAddress> {
+    pub fn new(env: Env, address: &str, map: Arc<KnownMap>) -> Result<Self, InvalidAddress> {
         Ok(Self {
             link: Link::new(env, address)?,
+            map,
+            last_failure: Mutex::default(),
         })
     }
 
-    async fn put(&self, id: ChunkId, data: Bytes) -> Result<PutResult, RpcError> {
+    pub(crate) fn running_calls(&self) -> usize {
+        self.link.running_calls()
+    }
+
+    pub(crate) fn note_failure(&self, now: Instant) {
+        *self.last_failure() = Some(now);
+    }
+
+    pub(crate) fn has_failed_lately(&self, now: Instant) -> bool {
+        self.last_failure()
+            .is_some_and(|last| now < last + TIME_TO_RECOVER)
+    }
+
+    fn last_failure(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.last_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn epoch(&self) -> Epoch {
+        self.map.current().epoch
+    }
+
+    fn old_map(&self, newer: proto::ClusterMap) -> RpcError {
+        match newer.try_into() {
+            Ok(newer) => {
+                self.map.learn(newer);
+                RpcError::OldMap
+            }
+            Err(malformed) => RpcError::Malformed(malformed),
+        }
+    }
+
+    async fn send(&self, epoch: Epoch, id: ChunkId, data: Bytes) -> Result<PutResult, RpcError> {
         let header = PutHeader {
             id: bytes(id.as_bytes()),
             size: chunk_size(data.len() as u64)?,
+            epoch: epoch.get(),
         };
         let parts = iter::once(put_part::Part::Header(header))
             .chain(pieces::split(data).map(put_part::Part::Data))
@@ -50,24 +103,41 @@ impl RemoteChunks {
                 Ok(ChunksClient::new(channel).put(parts).await?.into_inner())
             })
             .await?;
-        Ok(reply.result())
+        match reply.answer.ok_or(Malformed::Missing("answer"))? {
+            put_reply::Answer::Result(result) => {
+                Ok(PutResult::try_from(result).unwrap_or(PutResult::Unspecified))
+            }
+            put_reply::Answer::NewerMap(newer) => Err(self.old_map(newer)),
+        }
     }
 
-    async fn get(&self, id: ChunkId) -> Result<Option<Bytes>, RpcError> {
-        let request = GetRequest {
-            id: bytes(id.as_bytes()),
-        };
-        self.link
-            .call(request, |channel, request| async move {
-                let reply = ChunksClient::new(channel).get(request).await?;
-                read_chunk(reply.into_inner()).await
-            })
-            .await
+    /// Tries only once, for callers that have other nodes to ask. `arrived` hears of every piece.
+    pub(crate) async fn read(&self, id: ChunkId, arrived: &Notify) -> Result<Bytes, StoreError> {
+        let reading = read_chunk(self.link.channel(), id, arrived);
+        let answer = self.link.once(CALL_TIME, reading).await?;
+        self.check(id, answer).await
     }
 
-    async fn confirm(&self, ids: Vec<ChunkId>) -> Result<Vec<Option<u32>>, RpcError> {
+    async fn check(
+        &self,
+        id: ChunkId,
+        (epoch, data): (Epoch, Option<Bytes>),
+    ) -> Result<Bytes, StoreError> {
+        self.map.heard_of(epoch);
+        let data = data.ok_or(StoreError::NotFound(id))?;
+        let received = data.clone();
+        let hash = self.link.blocking(move || ChunkId::of(&received)).await?;
+        if hash == id {
+            Ok(data)
+        } else {
+            Err(StoreError::WrongHash(id))
+        }
+    }
+
+    async fn ask(&self, epoch: Epoch, ids: &[ChunkId]) -> Result<Vec<Option<u32>>, RpcError> {
         let request = ConfirmRequest {
             ids: ids.iter().map(|id| bytes(id.as_bytes())).collect(),
+            epoch: epoch.get(),
         };
         let reply = self
             .link
@@ -76,65 +146,132 @@ impl RemoteChunks {
                 Ok(reply.into_inner())
             })
             .await?;
-        if reply.sizes.len() != ids.len() {
+        let sizes = match reply.answer.ok_or(Malformed::Missing("answer"))? {
+            confirm_reply::Answer::Stored(stored) => stored.sizes,
+            confirm_reply::Answer::NewerMap(newer) => return Err(self.old_map(newer)),
+        };
+        if sizes.len() != ids.len() {
             return Err(RpcError::Malformed(Malformed::AnswerCount {
                 expected: ids.len(),
-                actual: reply.sizes.len(),
+                actual: sizes.len(),
             }));
         }
-        Ok(reply.sizes.into_iter().map(|stored| stored.size).collect())
+        Ok(sizes.into_iter().map(|stored| stored.size).collect())
+    }
+
+    /// `epoch` is that of the map which made this node a home of the chunk.
+    pub(crate) async fn put_at(
+        &self,
+        epoch: Epoch,
+        id: ChunkId,
+        data: Bytes,
+    ) -> Result<(), StoreError> {
+        match self.send(epoch, id, data).await? {
+            PutResult::Stored => Ok(()),
+            PutResult::WrongHash => Err(StoreError::WrongHash(id)),
+            PutResult::Full => Err(StoreError::Full),
+            PutResult::Unspecified => Err(RpcError::Malformed(Malformed::Missing("result")).into()),
+        }
+    }
+
+    pub(crate) async fn confirm_at(
+        &self,
+        epoch: Epoch,
+        ids: &[ChunkId],
+    ) -> Result<Vec<Option<u32>>, StoreError> {
+        Ok(self.ask(epoch, ids).await?)
     }
 }
 
 impl Chunks for RemoteChunks {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
-        Box::pin(async move {
-            match self.put(id, data).await? {
-                PutResult::Stored => Ok(()),
-                PutResult::WrongHash => Err(StoreError::WrongHash(id)),
-                PutResult::Full => Err(StoreError::Full),
-                PutResult::Unspecified => {
-                    Err(RpcError::Malformed(Malformed::Missing("result")).into())
-                }
-            }
-        })
+        Box::pin(self.put_at(self.epoch(), id, data))
     }
 
     fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
         Box::pin(async move {
-            let data = self.get(id).await?.ok_or(StoreError::NotFound(id))?;
-            let received = data.clone();
-            let hash = self.link.blocking(move || ChunkId::of(&received)).await?;
-            if hash == id {
-                Ok(data)
-            } else {
-                Err(StoreError::WrongHash(id))
-            }
+            let unheard = Notify::new();
+            let reading = self
+                .link
+                .call((), |channel, ()| read_chunk(channel, id, &unheard));
+            self.check(id, reading.await?).await
         })
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
-        Box::pin(async move { Ok(self.confirm(ids).await?) })
+        Box::pin(async move { self.confirm_at(self.epoch(), &ids).await })
     }
 }
 
-async fn read_chunk(mut parts: Streaming<GetPart>) -> Result<Option<Bytes>, RpcError> {
-    let first = parts.message().await?.and_then(|part| part.part);
-    let Some(get_part::Part::Size(stored)) = first else {
-        return Err(Malformed::Missing("size").into());
+async fn read_chunk(
+    channel: Channel,
+    id: ChunkId,
+    arrived: &Notify,
+) -> Result<(Epoch, Option<Bytes>), RpcError> {
+    let request = GetRequest {
+        id: bytes(id.as_bytes()),
     };
-    let Some(size) = stored.size else {
-        return Ok(None);
+    let reply = ChunksClient::new(channel).get(request).await?;
+    let mut parts = reply.into_inner();
+    let first = parts.message().await?.and_then(|part| part.part);
+    let Some(get_part::Part::Header(header)) = first else {
+        return Err(Malformed::Missing("header").into());
+    };
+    arrived.notify_one();
+    let epoch = Epoch::new(header.epoch);
+    let Some(size) = header.size else {
+        return Ok((epoch, None));
     };
     let size = chunk_size(size.into())?;
-    let data = pieces::join::<_, RpcError>(&mut parts, size as usize, |part| match part.part {
-        Some(get_part::Part::Data(data)) => Some(data),
-        Some(get_part::Part::Size(_)) | None => None,
+    let data = pieces::join::<_, RpcError>(&mut parts, size as usize, |part| {
+        arrived.notify_one();
+        match part.part {
+            Some(get_part::Part::Data(data)) => Some(data),
+            Some(get_part::Part::Header(_)) | None => None,
+        }
     });
-    Ok(Some(data.await?))
+    Ok((epoch, Some(data.await?)))
 }
 
-pub(crate) struct ChunksService(pub(crate) Arc<dyn Chunks>);
+pub(crate) struct ChunksService {
+    chunks: Arc<dyn Chunks>,
+    map: Arc<KnownMap>,
+    writes: Arc<Semaphore>,
+}
+
+/// Keeps its slot until the last copy of the data is gone. A write to disk goes on after
+/// its caller has left, so a disk that hangs would otherwise fill the memory.
+struct Written {
+    data: Bytes,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Written {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl ChunksService {
+    pub(crate) fn new(chunks: Arc<dyn Chunks>, map: Arc<KnownMap>) -> Self {
+        let writes = Arc::new(Semaphore::new(WRITES));
+        Self {
+            chunks,
+            map,
+            writes,
+        }
+    }
+
+    /// Returns the newer map if the caller's is old. If this node's is old, it fetches the newer
+    /// one first.
+    async fn newer_map(&self, callers: u64) -> Result<Option<ClusterMap>, Status> {
+        let callers = Epoch::new(callers);
+        let map = self.map.reach(callers).await.map_err(|_| {
+            Status::unavailable(format!("cannot fetch the cluster map of epoch {callers}"))
+        })?;
+        Ok((map.epoch > callers).then(|| ClusterMap::clone(&map)))
+    }
+}
 
 #[tonic::async_trait]
 impl chunks_server::Chunks for ChunksService {
@@ -155,7 +292,18 @@ impl chunks_server::Chunks for ChunksService {
             Some(put_part::Part::Data(data)) => Some(data),
             Some(put_part::Part::Header(_)) | None => None,
         });
-        let result = match self.0.put(id, data.await?).await {
+        // An answer before the end of the call would make h2 reset it, and remember that for
+        // 5 seconds of real time. Simulations could then not be repeated.
+        let data = data.await?;
+        if let Some(newer) = self.newer_map(header.epoch).await? {
+            return Ok(Response::new(PutReply {
+                answer: Some(put_reply::Answer::NewerMap(newer.into())),
+            }));
+        }
+        let slot = Arc::clone(&self.writes).acquire_owned().await;
+        let slot = slot.map_err(|closed| Status::internal(closed.to_string()))?;
+        let data = Bytes::from_owner(Written { data, _slot: slot });
+        let result = match self.chunks.put(id, data).await {
             Ok(()) => PutResult::Stored,
             Err(StoreError::WrongHash(_)) => PutResult::WrongHash,
             Err(StoreError::Full) => PutResult::Full,
@@ -168,13 +316,13 @@ impl chunks_server::Chunks for ChunksService {
             }
         };
         Ok(Response::new(PutReply {
-            result: result.into(),
+            answer: Some(put_reply::Answer::Result(result.into())),
         }))
     }
 
     async fn get(&self, request: Request<GetRequest>) -> Result<Response<Self::GetStream>, Status> {
         let id = chunk_id(&request.into_inner().id)?;
-        let data = match self.0.get(id).await {
+        let data = match self.chunks.get(id).await {
             Ok(data) => Some(data),
             Err(StoreError::NotFound(_)) => None,
             Err(
@@ -190,7 +338,11 @@ impl chunks_server::Chunks for ChunksService {
             Some(data) => Some(chunk_size(data.len() as u64)?),
             None => None,
         };
-        let parts = iter::once(get_part::Part::Size(StoredSize { size }))
+        let header = GetHeader {
+            size,
+            epoch: self.map.current().epoch.get(),
+        };
+        let parts = iter::once(get_part::Part::Header(header))
             .chain(pieces::split(data.unwrap_or_default()).map(get_part::Part::Data))
             .map(|part| Ok(GetPart { part: Some(part) }));
         Ok(Response::new(stream::iter(parts).boxed()))
@@ -200,11 +352,19 @@ impl chunks_server::Chunks for ChunksService {
         &self,
         request: Request<ConfirmRequest>,
     ) -> Result<Response<ConfirmReply>, Status> {
-        let ids = request.into_inner().ids;
+        let ConfirmRequest { ids, epoch } = request.into_inner();
         let ids = ids.iter().map(chunk_id).collect::<Result<_, _>>()?;
-        let sizes = self.0.confirm(ids).await.map_err(|error| failure(&error))?;
+        let answer = if let Some(newer) = self.newer_map(epoch).await? {
+            confirm_reply::Answer::NewerMap(newer.into())
+        } else {
+            let sizes = self.chunks.confirm(ids).await;
+            let sizes = sizes.map_err(|error| failure(&error))?.into_iter();
+            confirm_reply::Answer::Stored(StoredSizes {
+                sizes: sizes.map(|size| StoredSize { size }).collect(),
+            })
+        };
         Ok(Response::new(ConfirmReply {
-            sizes: sizes.into_iter().map(|size| StoredSize { size }).collect(),
+            answer: Some(answer),
         }))
     }
 }

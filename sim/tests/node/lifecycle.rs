@@ -7,32 +7,36 @@ use std::{
 
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode};
-use reel_env::{
-    Env,
-    sim::{Fault, SimDisk},
-};
+use reel_env::sim::Fault;
 use reel_types::{
     ChunkId, UploadId,
-    api::{MissingParts, VideoInfo, VideoList},
+    api::{Health, MissingParts, VideoInfo},
 };
 use tokio::sync::Notify;
+use turmoil::Sim;
 
 use crate::{
-    LARGE_PART, LARGE_VIDEO, NO_LIMIT, PART,
+    LARGE_PART, LARGE_VIDEO, LONGEST_DELAY, Machine, NO_LIMIT, NODES, PART, builder,
     client::{Client, commit, mp4, original, request},
-    config, create_data_dir, file, start_node,
+    config, create_data_dir, file, machines, start_nodes,
 };
+
+/// Raft waits longer than this before it elects a leader that nobody asked for.
+const SHORTER_THAN_AN_ELECTION: Duration = Duration::from_millis(500);
+/// How many messages wait for a reader. The other nodes connect at once, and need one each.
+const TINY_BUFFERS: usize = 4;
 
 #[test]
 fn a_power_cut_loses_nothing_that_was_acknowledged() {
-    let mut builder = reel_sim::builder(1);
+    let mut builder = builder(1);
     builder.fs().block_size(512);
     let mut sim = builder.build();
-    start_node(&mut sim, SimDisk::new(), NO_LIMIT, PART);
+    start_nodes(&mut sim, NO_LIMIT, PART);
     let before = Rc::new(RefCell::new(None::<(VideoInfo, UploadId)>));
 
     let (client, saved) = (Client::new(), Rc::clone(&before));
     sim.client("before", async move {
+        client.ready().await;
         let video = client.upload("Finished", &file(2_500)).await;
         let unfinished = client.open().await.id;
         client.store(unfinished, 0, &file(4_000)[3_000..]).await;
@@ -40,14 +44,18 @@ fn a_power_cut_loses_nothing_that_was_acknowledged() {
         Ok(())
     });
     sim.run().unwrap();
-    sim.crash("node");
-    sim.bounce("node");
+    for node in NODES {
+        sim.crash(node);
+    }
+    for node in NODES {
+        sim.bounce(node);
+    }
 
     let client = Client::new();
     let (video, unfinished) = before.take().unwrap();
     sim.client("after", async move {
-        let list: VideoList = client.get("/v1/videos").await.json();
-        assert_eq!(list.videos, std::slice::from_ref(&video));
+        client.ready().await;
+        assert_eq!(client.videos().await, std::slice::from_ref(&video));
         assert!(client.get(&original(video.id)).await.body == file(2_500));
 
         let (first, second) = (&file(4_000)[3_000..], b"second");
@@ -70,58 +78,90 @@ struct End {
     ok: bool,
 }
 
-/// Runs a node that can be told to stop, and notes when and how it ended.
-fn start_stoppable_node(
-    sim: &mut turmoil::Sim<'_>,
-    disk: SimDisk,
-) -> (Arc<Notify>, Rc<Cell<Option<End>>>) {
-    let stop = Arc::new(Notify::new());
-    let ended = Rc::new(Cell::new(None));
-    let env = Env::simulated(1, disk);
-    let (stopping, output) = (Arc::clone(&stop), Rc::clone(&ended));
-    sim.host("node", move || {
-        let (env, stopping, output) = (env.clone(), Arc::clone(&stopping), Rc::clone(&output));
-        async move {
-            create_data_dir(&env);
-            let shutdown = async move { stopping.notified().await };
-            let result = reeld::run(env, config(NO_LIMIT, LARGE_PART), shutdown).await;
-            output.set(Some(End {
-                time: turmoil::sim_elapsed().unwrap(),
-                ok: result.is_ok(),
-            }));
-            Ok(())
-        }
-    });
-    (stop, ended)
+struct Stoppable {
+    machine: Machine,
+    stop: Arc<Notify>,
+    /// When and how the node ended.
+    ended: Rc<Cell<Option<End>>>,
 }
 
-#[test]
-fn an_idle_node_stops_at_once() {
-    let mut sim = reel_sim::builder(1).build();
-    let (stop, ended) = start_stoppable_node(&mut sim, SimDisk::new());
-    let client = Client::new();
+/// Runs nodes that can be told to stop, and may also end by themselves.
+fn start_stoppable_nodes(sim: &mut Sim<'_>) -> [Stoppable; 3] {
+    let mut number = 0..;
+    machines().map(|machine| {
+        let node = number.next().unwrap();
+        let (stop, ended) = (Arc::new(Notify::new()), Rc::new(Cell::new(None)));
+        let (env, stopping, output) = (machine.env.clone(), Arc::clone(&stop), Rc::clone(&ended));
+        sim.host(NODES[node], move || {
+            let (env, stopping, output) = (env.clone(), Arc::clone(&stopping), Rc::clone(&output));
+            async move {
+                create_data_dir(&env);
+                let shutdown = async move { stopping.notified().await };
+                let result = reeld::run(env, config(node, NO_LIMIT, LARGE_PART), shutdown).await;
+                output.set(Some(End {
+                    time: turmoil::sim_elapsed().unwrap(),
+                    ok: result.is_ok(),
+                }));
+                Ok(())
+            }
+        });
+        Stoppable {
+            machine,
+            stop,
+            ended,
+        }
+    })
+}
+
+/// Finds a node that leads, or one that does not, and runs a test with it and its neighbour.
+fn with_a_node<F: Future<Output = ()>>(
+    leads: bool,
+    test: impl FnOnce(Stoppable, Client, Client) -> F + 'static,
+) {
+    let mut sim = builder(1).build();
+    let nodes = start_stoppable_nodes(&mut sim);
     sim.client("client", async move {
-        client.upload("Video", b"data").await;
-        let start = turmoil::sim_elapsed().unwrap();
-        stop.notify_one();
-        client.wait(1).await;
-        let end = ended.get().unwrap();
-        assert!(end.ok && end.time - start < Duration::from_millis(100));
-        assert!(!client.can_connect().await);
+        let client = Client::new();
+        client.ready().await;
+        let node = (client.leader().await + usize::from(!leads)) % NODES.len();
+        let neighbour = Client::of(NODES[(node + 1) % NODES.len()]);
+        let chosen = nodes.into_iter().nth(node).unwrap();
+        test(chosen, Client::of(NODES[node]), neighbour).await;
         Ok(())
     });
     sim.run().unwrap();
 }
 
 #[test]
+fn an_idle_node_stops_at_once_and_a_leader_hands_over_first() {
+    for leads in [false, true] {
+        with_a_node(leads, async move |node, client, neighbour| {
+            client.upload("Video", b"data").await;
+            let start = turmoil::sim_elapsed().unwrap();
+            node.stop.notify_one();
+            let open = || request(Method::POST, "/v1/uploads", "");
+            while neighbour.send(open()).await.status != StatusCode::CREATED {
+                neighbour.env.clock.sleep(LONGEST_DELAY).await;
+            }
+            let waited = turmoil::sim_elapsed().unwrap() - start;
+            assert!(waited < SHORTER_THAN_AN_ELECTION, "{leads}: {waited:?}");
+
+            neighbour.wait(1).await;
+            let end = node.ended.get().unwrap();
+            let stopping = end.time - start;
+            assert!(end.ok && stopping < SHORTER_THAN_AN_ELECTION, "{end:?}");
+            assert!(!client.can_connect().await);
+        });
+    }
+}
+
+#[test]
 fn open_streams_get_10_seconds_to_finish() {
-    let mut sim = reel_sim::builder(1)
-        .tcp_capacity(2)
-        .simulation_duration(Duration::from_secs(60))
-        .build();
-    let (stop, ended) = start_stoppable_node(&mut sim, SimDisk::new());
+    let mut sim = builder(1).tcp_capacity(TINY_BUFFERS).build();
+    let [node, ..] = start_stoppable_nodes(&mut sim);
     let client = Client::new();
     sim.client("client", async move {
+        client.ready().await;
         let data = file(LARGE_VIDEO);
         let video = client.upload("Video", &data).await;
         let play = || client.start(request(Method::GET, &original(video.id), ""));
@@ -129,13 +169,13 @@ fn open_streams_get_10_seconds_to_finish() {
         let _never_read = play().await;
 
         let start = turmoil::sim_elapsed().unwrap();
-        stop.notify_one();
+        node.stop.notify_one();
         client.wait(5).await;
         assert!(!client.can_connect().await);
         assert!(slow.collect().await.unwrap().to_bytes() == data);
-        assert_eq!(ended.get(), None);
+        assert_eq!(node.ended.get(), None);
         client.wait(10).await;
-        let end = ended.get().unwrap();
+        let end = node.ended.get().unwrap();
         assert!(end.ok);
         assert_eq!((end.time - start).as_secs(), 10);
         Ok(())
@@ -144,41 +184,53 @@ fn open_streams_get_10_seconds_to_finish() {
 }
 
 #[test]
-fn a_stream_reads_a_chunk_only_when_the_client_wants_it() {
-    let mut sim = reel_sim::builder(1).tcp_capacity(2).build();
-    let disk = SimDisk::new();
-    start_node(&mut sim, disk.clone(), NO_LIMIT, LARGE_PART);
+fn a_stream_reads_only_a_little_ahead_of_its_client() {
+    let mut sim = builder(1).tcp_capacity(TINY_BUFFERS).build();
+    let machines = start_nodes(&mut sim, NO_LIMIT, LARGE_PART);
     let client = Client::new();
     sim.client("client", async move {
-        let video = client.upload("Video", &file(LARGE_VIDEO)).await;
+        client.ready().await;
+        let data = file(LARGE_VIDEO);
+        let video = client.upload("Video", &data).await;
         let playing = client.start(request(Method::GET, &original(video.id), ""));
-        let response = playing.await;
+        let mut response = playing.await;
         client.wait(1).await;
         // Any chunk that it has not read by now is out of reach.
-        disk.break_after(0, Fault::Stop);
-        assert!(response.collect().await.is_err());
-        assert!(disk.repair());
+        for machine in &machines {
+            machine.disk.break_after(0, Fault::Stop);
+        }
+        let mut received = Vec::new();
+        // turmoil loses the end of a connection if the client's buffer is full when it comes, so
+        // this does not wait for it.
+        let limit = Duration::from_secs(1);
+        while let Ok(Some(Ok(frame))) = client.env.timeout(limit, response.frame()).await {
+            received.extend(frame.into_data().unwrap());
+        }
+        assert!(received.len() < LARGE_VIDEO, "it had read all of the video");
+        assert!(!received.is_empty() && data.starts_with(&received));
+        assert!(machines.iter().any(|machine| machine.disk.repair()));
         Ok(())
     });
     sim.run().unwrap();
 }
 
 #[test]
-fn a_node_stops_once_it_cannot_save_metadata() {
-    let mut sim = reel_sim::builder(1).build();
-    let disk = SimDisk::new();
-    let (_stop, ended) = start_stoppable_node(&mut sim, disk.clone());
-    let client = Client::new();
-    sim.client("client", async move {
+fn a_node_stops_once_it_cannot_save_metadata_and_the_others_go_on() {
+    with_a_node(true, async |node, client, neighbour| {
         client.open().await;
-        assert_eq!(ended.get(), None);
-        disk.break_after(0, Fault::FailOnce);
+        assert_eq!(node.ended.get(), None);
+        node.machine.disk.break_after(0, Fault::FailOnce);
         let open = request(Method::POST, "/v1/uploads", "");
         let answer = client.start(open).await;
-        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
         client.wait(1).await;
-        assert!(matches!(ended.get(), Some(End { ok: false, .. })));
-        Ok(())
+        assert!(matches!(node.ended.get(), Some(End { ok: false, .. })));
+
+        neighbour.wait(6).await;
+        neighbour.upload("Video", b"data").await;
+        let status = neighbour.cluster().await;
+        let silent = |health| health == Health::NotResponding;
+        let silent = status.nodes.iter().filter(|node| silent(node.health));
+        assert_eq!(silent.count(), 1);
     });
-    sim.run().unwrap();
 }

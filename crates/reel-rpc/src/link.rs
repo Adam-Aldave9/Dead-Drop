@@ -20,7 +20,7 @@ pub(crate) const PING_TIME: Duration = Duration::from_secs(3);
 
 const CONNECT_TIME: Duration = Duration::from_secs(2);
 /// Covers both attempts of a call.
-const CALL_TIME: Duration = Duration::from_secs(10);
+pub(crate) const CALL_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("a node's address must look like 10.0.0.1:9000, not {0:?}")]
@@ -30,6 +30,8 @@ pub struct InvalidAddress(String);
 pub(crate) struct Link {
     env: Env,
     channel: Channel,
+    /// Every running call holds a clone, so the count shows how many there are.
+    running: Arc<()>,
 }
 
 impl Link {
@@ -50,8 +52,19 @@ impl Link {
             .http2_keep_alive_interval(PING_AFTER)
             .keep_alive_timeout(PING_TIME)
             .keep_alive_while_idle(true)
+            // h2 remembers cancelled calls for 5 seconds by the real clock, so simulations could
+            // not be repeated. Without that limit it still remembers at most 8,192.
+            .http2_reset_stream_duration(Duration::MAX)
             .connect_with_connector_lazy(connector);
-        Ok(Self { env, channel })
+        Ok(Self {
+            env,
+            channel,
+            running: Arc::default(),
+        })
+    }
+
+    pub(crate) fn running_calls(&self) -> usize {
+        Arc::strong_count(&self.running) - 1
     }
 
     pub(crate) fn channel(&self) -> Channel {
@@ -63,6 +76,7 @@ impl Link {
         limit: Duration,
         attempt: impl Future<Output = Result<T, RpcError>>,
     ) -> Result<T, RpcError> {
+        let _running = Arc::clone(&self.running);
         self.env.timeout(limit, attempt).await?
     }
 

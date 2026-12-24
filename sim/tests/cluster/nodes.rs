@@ -9,20 +9,23 @@ use std::{
     path::Path,
     pin::Pin,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures_util::{Stream, stream};
 use reel_env::{
-    Connection, Env, Listener,
+    Clock, Connection, Env, Listener,
     sim::{Fault as DiskFault, SimDisk},
 };
-use reel_meta::{GroupMetadata, Mistake, RaftMetadata, RaftSettings};
-use reel_rpc::Services;
+use reel_meta::{GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings};
+use reel_rpc::{KnownMap, Services};
 use reel_sim::CrashKind;
-use reel_types::{ChunkId, Chunks, NodeId, Reply};
+use reel_types::{ChunkId, Chunks, Counters, FailureDomain, NodeId, Reply, StoreError, Timestamp};
 use tokio::{
     sync::{mpsc, oneshot},
     task::spawn_local,
@@ -30,7 +33,10 @@ use tokio::{
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
-use crate::faults::{Crash, Event, Fault};
+use crate::{
+    faults::{Crash, Event, Fault},
+    gateway::{Gateway, Proposals},
+};
 
 pub const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 
@@ -40,15 +46,38 @@ const DATA_DIR: &str = "/data";
 const SNAPSHOT_EVERY: u64 = 20;
 const USUAL_DELAY: Duration = Duration::from_millis(20);
 const QUESTIONS_AT_ONCE: usize = 16;
+const CAPACITY: u64 = 1_000;
 
-fn host(node: NodeId) -> String {
+/// The only chunk that the nodes have if they do not store any.
+pub const CHUNK: &[u8] = b"chunk";
+
+pub fn host(node: NodeId) -> String {
     format!("node-{node}")
+}
+
+pub fn address(node: NodeId) -> String {
+    format!("{}:{PORT}", host(node))
+}
+
+/// A clock that somebody can set wrong. Its timer stays right.
+struct SettableClock {
+    right: Arc<dyn Clock>,
+    hours_ahead: AtomicI64,
+}
+
+impl Clock for SettableClock {
+    fn now(&self) -> Timestamp {
+        let ahead = self.hours_ahead.load(Ordering::Relaxed) * 60 * 60 * 1_000;
+        let right = self.right.now().as_millis();
+        Timestamp::from_millis(right.checked_add_signed(ahead).unwrap())
+    }
 }
 
 /// What a client can reach of a node that runs.
 pub struct Running {
-    pub group: GroupMetadata,
+    pub group: Arc<GroupMetadata>,
     pub metadata: Arc<RaftMetadata>,
+    pub map: Arc<KnownMap>,
 }
 
 type Question = Box<dyn FnOnce(Rc<Running>) -> Pin<Box<dyn Future<Output = ()>>>>;
@@ -56,8 +85,11 @@ type Question = Box<dyn FnOnce(Rc<Running>) -> Pin<Box<dyn Future<Output = ()>>>
 pub struct Node {
     pub id: NodeId,
     env: Env,
+    clock: Arc<SettableClock>,
     disk: SimDisk,
     mistake: Option<Mistake>,
+    /// Without one, the node only keeps metadata.
+    pub gateway: Option<Gateway>,
     down: Cell<Duration>,
     /// Closed while the node is down.
     questions: RefCell<Option<mpsc::Sender<Question>>>,
@@ -67,13 +99,21 @@ pub struct Node {
 }
 
 impl Node {
-    fn new(id: NodeId, seed: u64, mistake: Option<Mistake>) -> Self {
+    fn new(id: NodeId, seed: u64, mistake: Option<Mistake>, gateway: Option<Gateway>) -> Self {
         let disk = SimDisk::new();
+        let mut env = Env::simulated(seed.rotate_left(32) ^ id.get(), disk.clone());
+        let clock = Arc::new(SettableClock {
+            right: Arc::clone(&env.clock),
+            hours_ahead: AtomicI64::new(0),
+        });
+        env.clock = Arc::clone(&clock) as Arc<_>;
         Self {
             id,
-            env: Env::simulated(seed.rotate_left(32) ^ id.get(), disk.clone()),
+            env,
+            clock,
             disk,
             mistake,
+            gateway,
             down: Cell::default(),
             questions: RefCell::default(),
             after_disk_job: Cell::default(),
@@ -102,11 +142,18 @@ impl Node {
         answer.await.ok()
     }
 
+    pub fn set_clock(&self, hours_ahead: i64) {
+        self.clock.hours_ahead.store(hours_ahead, Ordering::Relaxed);
+    }
+
     pub fn disk_jobs_cut_short(&self) -> usize {
         self.disk_jobs_cut_short.get() + usize::from(self.disk.fault_reached())
     }
 
     async fn live(&self) -> ! {
+        if let Some(gateway) = &self.gateway {
+            gateway.find_intact(&self.env, Path::new(DATA_DIR));
+        }
         self.env.clock.sleep(self.down.get()).await;
         let Err(error) = self.serve().await;
         if !self.disk.fault_reached() {
@@ -122,15 +169,22 @@ impl Node {
             created => created?,
         }
         self.env.disk.sync_dir(Path::new("/"))?;
+        let chunks: Arc<dyn Chunks> = match self.gateway {
+            Some(_) => Arc::new(Gateway::open_store(&self.env, Path::new(DATA_DIR)).await?),
+            None => Arc::new(OneChunk),
+        };
         let metadata = Arc::new(self.open().await?);
         let listener = self
             .env
             .network
             .listen((Ipv4Addr::UNSPECIFIED, PORT).into());
+        let map = Arc::new(KnownMap::new(self.env.clone()));
         let services = Services {
-            chunks: Arc::new(NoChunks),
+            chunks,
             metadata: Arc::clone(&metadata) as Arc<_>,
+            check_ins: Arc::clone(&metadata) as Arc<_>,
             raft: Arc::clone(&metadata) as Arc<_>,
+            map: Arc::clone(&map),
         };
         tokio::spawn(reel_rpc::serve(
             accept(listener.await?),
@@ -139,9 +193,23 @@ impl Node {
         ));
 
         let running = Rc::new(Running {
-            group: GroupMetadata::new(Arc::clone(&metadata))?,
+            group: Arc::new(GroupMetadata::new(Arc::clone(&metadata))?),
             metadata: Arc::clone(&metadata),
+            map: Arc::clone(&map),
         });
+        if let Some(gateway) = &self.gateway {
+            let (group, map) = (Arc::clone(&running.group), Arc::clone(&map));
+            gateway.start(&self.env, group, map).await?;
+        }
+        let profile = Profile {
+            address: address(self.id),
+            capacity: CAPACITY,
+            failure_domain: FailureDomain::new(host(self.id)),
+        };
+        let counters = || Counters {
+            chunks: self.id.get(),
+            ..Counters::default()
+        };
         let (sender, mut questions) = mpsc::channel::<Question>(QUESTIONS_AT_ONCE);
         self.questions.replace(Some(sender));
         let answer = async {
@@ -158,6 +226,7 @@ impl Node {
         tokio::select! {
             error = metadata.stopped() => Err(error.into()),
             error = create_group => Err(error.into()),
+            never = running.group.keep_checking_in(profile, &map, counters) => never,
             () = answer => Err("nobody can ask any more".into()),
         }
     }
@@ -165,9 +234,7 @@ impl Node {
     async fn open(&self) -> Result<RaftMetadata, Box<dyn Error>> {
         let settings = RaftSettings {
             node_id: self.id,
-            nodes: NODES
-                .map(|node| (node, format!("{}:{PORT}", host(node))))
-                .into(),
+            nodes: NODES.map(|node| (node, address(node))).into(),
             snapshot_every: SNAPSHOT_EVERY,
         };
         let (env, folder) = (self.env.clone(), DATA_DIR.into());
@@ -180,15 +247,16 @@ impl Node {
     }
 }
 
-struct NoChunks;
+struct OneChunk;
 
-impl Chunks for NoChunks {
-    fn put(&self, _: ChunkId, _: Bytes) -> Reply<'_, ()> {
-        Box::pin(pending())
+impl Chunks for OneChunk {
+    fn put(&self, id: ChunkId, _: Bytes) -> Reply<'_, ()> {
+        Box::pin(async move { self.get(id).await.map(drop) })
     }
 
-    fn get(&self, _: ChunkId) -> Reply<'_, Bytes> {
-        Box::pin(pending())
+    fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+        let found = (id == ChunkId::of(CHUNK)).then(|| Bytes::from_static(CHUNK));
+        Box::pin(async move { found.ok_or(StoreError::NotFound(id)) })
     }
 
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
@@ -214,17 +282,42 @@ struct Delay {
     until: Duration,
 }
 
+struct WrongClock {
+    node: NodeId,
+    hours: i64,
+    until: Duration,
+}
+
 /// The three nodes, their network, and what is wrong with either at the moment.
 pub struct Cluster {
     pub nodes: Vec<Rc<Node>>,
     cuts: Vec<Cut>,
     delays: Vec<Delay>,
+    wrong_clocks: Vec<WrongClock>,
     cut_links: BTreeSet<(NodeId, NodeId)>,
 }
 
 impl Cluster {
     pub fn start(sim: &mut Sim<'_>, seed: u64, mistake: Option<Mistake>) -> Self {
-        let nodes = NODES.map(|id| Rc::new(Node::new(id, seed, mistake)));
+        Self::start_nodes(sim, NODES.map(|id| Node::new(id, seed, mistake, None)))
+    }
+
+    /// The nodes also store chunks and take uploads.
+    pub fn start_with_gateways(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        part_size: u32,
+        proposals: &Proposals,
+    ) -> Self {
+        let node = |id| {
+            let gateway = Gateway::new(Arc::clone(proposals), part_size);
+            Node::new(id, seed, None, Some(gateway))
+        };
+        Self::start_nodes(sim, NODES.map(node))
+    }
+
+    fn start_nodes(sim: &mut Sim<'_>, nodes: [Node; 3]) -> Self {
+        let nodes = nodes.map(Rc::new);
         for node in &nodes {
             let living = Rc::clone(node);
             sim.host(host(node.id), move || {
@@ -236,11 +329,12 @@ impl Cluster {
             nodes: nodes.into(),
             cuts: Vec::new(),
             delays: Vec::new(),
+            wrong_clocks: Vec::new(),
             cut_links: BTreeSet::new(),
         }
     }
 
-    fn node(&self, id: NodeId) -> Rc<Node> {
+    pub fn node(&self, id: NodeId) -> Rc<Node> {
         Rc::clone(self.nodes.iter().find(|node| node.id == id).unwrap())
     }
 
@@ -265,6 +359,11 @@ impl Cluster {
                     until,
                 });
             }
+            Event::WrongClock { node, hours, .. } => {
+                let (node, hours) = (*node, *hours);
+                self.wrong_clocks.push(WrongClock { node, hours, until });
+                self.set_clocks();
+            }
         }
         self.set_links(sim);
     }
@@ -288,6 +387,18 @@ impl Cluster {
         if self.cuts.len() + self.delays.len() != before {
             self.set_links(sim);
         }
+        if self.wrong_clocks.iter().any(|wrong| wrong.until <= now) {
+            self.wrong_clocks.retain(|wrong| wrong.until > now);
+            self.set_clocks();
+        }
+    }
+
+    fn set_clocks(&self) {
+        for node in &self.nodes {
+            let mut wrong = self.wrong_clocks.iter().rev();
+            let last = wrong.find(|wrong| wrong.node == node.id);
+            node.set_clock(last.map_or(0, |wrong| wrong.hours));
+        }
     }
 
     /// Nothing breaks after this, though a node may still be away for a moment.
@@ -298,10 +409,13 @@ impl Cluster {
         }
     }
 
-    fn crash(&mut self, sim: &mut Sim<'_>, node: &Node, crash: Crash) {
+    pub fn crash(&mut self, sim: &mut Sim<'_>, node: &Node, crash: Crash) {
         node.down.set(crash.down);
         node.questions.take();
         node.after_disk_job.take();
+        if let Some(gateway) = &node.gateway {
+            gateway.die();
+        }
         // redb would otherwise save its state while the node is dropped.
         node.disk.break_after(0, DiskFault::Stop);
         // tokio closes the connections of a dead node in an order that no seed controls, so

@@ -24,6 +24,7 @@ impl Raft for RaftMetadata {
                 node_id: self.node_id,
                 instance_id: self.instance_id,
                 in_group: self.raft.is_initialized().await.map_err(stopped)?,
+                time: self.env.clock.now(),
             })
         })
     }

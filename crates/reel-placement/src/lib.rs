@@ -2,17 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reel_types::{ChunkId, Node, NodeId};
+use reel_types::{ChunkId, Node, NodeId, NodeState};
 
 const TWO_POW_52: f64 = (1_u64 << 52) as f64;
 
-/// Every node, best first. A chunk's homes are the first three.
+/// Every node that is not Down, best first. A chunk's homes are the first three.
 ///
 /// The best node of each failure domain comes before all the others, so copies share a domain
 /// only when there are too few of them.
 pub fn rank(chunk: ChunkId, nodes: &BTreeMap<NodeId, Node>) -> Vec<NodeId> {
-    let mut by_score: Vec<_> = nodes
-        .iter()
+    let up = nodes.iter().filter(|(_, node)| match node.state {
+        NodeState::Up => true,
+        NodeState::Down => false,
+    });
+    let mut by_score: Vec<_> = up
         .map(|(&id, node)| (score(chunk, id, node.capacity), id, &node.failure_domain))
         .collect();
     by_score.sort_by(|(a, a_id, _), (b, b_id, _)| b.total_cmp(a).then(a_id.cmp(b_id)));

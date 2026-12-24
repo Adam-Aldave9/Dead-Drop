@@ -1,6 +1,8 @@
 //! Nodes join the cluster map and keep up with it, a node with a wrong clock does not lead, and a
 //! leader hands over before it stops and does not disturb the next one when it comes back.
 
+mod lost_disks;
+
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use bytes::Bytes;
@@ -8,11 +10,12 @@ use reel_env::{Env, sim::SimDisk};
 use reel_rpc::{CheckIns, KnownMap, RemoteChunks};
 use reel_sim::CrashKind;
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, Cluster as _, ClusterMap, Counters, Epoch,
-    FailureDomain, InstanceId, Metadata, Node as MapNode, NodeId, Outcome, RequestId, StoreError,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
+    InstanceId, News, Node as MapNode, NodeId, NodeState, Outcome, RequestId, StoreError,
     Timestamp, Upload, UploadId, Video, VideoId,
     api::{ClusterStatus, Health},
 };
+use turmoil::Sim;
 
 use crate::{
     clients::{object, title},
@@ -22,64 +25,117 @@ use crate::{
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(20);
-const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
+pub const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, Copy)]
-enum Act {
+pub enum Act {
     Kill(NodeId),
     Start(NodeId),
+    /// It dies, and starts again at once with another one of its disks.
+    ChangeDisk(NodeId, u32),
+    /// Another machine starts with the same number.
+    StartTwin(NodeId),
     /// It runs on, but for this long nothing reaches it, and nothing that it sends arrives.
     CutOff(NodeId, Duration),
+    /// Like [`Act::CutOff`] for good, but it does not even refuse a connection.
+    Freeze(NodeId),
+    /// For this long, the two cannot reach each other.
+    CutLink(NodeId, NodeId, Duration),
 }
 
 /// Lets a test act on what it sees, unlike the faults of a run, which have fixed times.
-struct Script {
-    nodes: Vec<Rc<Node>>,
+pub struct Script {
+    pub nodes: Vec<Rc<Node>>,
+    twin: RefCell<Option<Rc<Node>>>,
     acts: RefCell<Vec<Act>>,
-    env: Env,
+    pub env: Env,
 }
 
 fn play(seed: u64, test: impl AsyncFnOnce(Rc<Script>) + 'static) {
+    play_with(seed, |sim| Cluster::start(sim, seed, None), test);
+}
+
+pub fn play_with(
+    seed: u64,
+    start: impl FnOnce(&mut Sim<'_>) -> Cluster,
+    test: impl AsyncFnOnce(Rc<Script>) + 'static,
+) {
     let mut sim = reel_sim::builder(seed).simulation_duration(FOREVER).build();
-    let mut cluster = Cluster::start(&mut sim, seed, None);
-    let script = Rc::new(Script {
-        nodes: cluster.nodes.clone(),
-        acts: RefCell::default(),
-        env: Env::simulated(!seed, SimDisk::new()),
-    });
+    let mut cluster = start(&mut sim);
+    let script = Rc::new(Script::new(&cluster, seed));
     let playing = Rc::clone(&script);
     sim.client("test", async move {
         test(playing).await;
         Ok(())
     });
-    while !sim.step().unwrap() {
-        cluster.watch(&mut sim);
-        for act in script.acts.take() {
-            let (node, down) = match act {
-                Act::Kill(node) => (node, FOREVER),
-                Act::Start(node) => (node, Duration::ZERO),
-                Act::CutOff(node, lasts) => {
-                    let others = NODES.into_iter().filter(|other| *other != node);
-                    let links = others.flat_map(|other| [(node, other), (other, node)]);
-                    let links = links.collect();
-                    let event = Event::Split { links, lasts };
-                    let at = sim.elapsed();
-                    cluster.inject(&mut sim, &Fault { at, event });
-                    continue;
-                }
-            };
-            let kind = CrashKind::Kill;
-            cluster.crash(&mut sim, &cluster.node(node), Crash { kind, down });
-        }
-    }
+    script.run(&mut sim, &mut cluster, seed);
 }
 
 impl Script {
-    fn act(&self, act: Act) {
+    fn new(cluster: &Cluster, seed: u64) -> Self {
+        Self {
+            nodes: cluster.nodes.clone(),
+            twin: RefCell::default(),
+            acts: RefCell::default(),
+            env: Env::simulated(!seed, SimDisk::new()),
+        }
+    }
+
+    fn run(&self, sim: &mut Sim<'_>, cluster: &mut Cluster, seed: u64) {
+        while !sim.step().unwrap() {
+            cluster.watch(sim);
+            for act in self.acts.take() {
+                self.carry_out(act, sim, cluster, seed);
+            }
+        }
+    }
+
+    fn carry_out(&self, act: Act, sim: &mut Sim<'_>, cluster: &mut Cluster, seed: u64) {
+        let crash = |down| Crash {
+            kind: CrashKind::Kill,
+            down,
+        };
+        let event = match act {
+            Act::Kill(node) => Event::Crash {
+                node,
+                crash: crash(FOREVER),
+            },
+            Act::Start(node) => Event::Crash {
+                node,
+                crash: crash(Duration::ZERO),
+            },
+            Act::ChangeDisk(node, disk) => Event::ChangeDisk {
+                node,
+                disk,
+                crash: crash(Duration::ZERO),
+            },
+            Act::CutOff(node, lasts) => Event::Split {
+                links: cluster.links_of(node),
+                lasts,
+            },
+            Act::CutLink(one, other, lasts) => Event::Split {
+                links: vec![(one, other), (other, one)],
+                lasts,
+            },
+            Act::Freeze(node) => {
+                cluster.freeze(sim, node);
+                return;
+            }
+            Act::StartTwin(node) => {
+                self.twin
+                    .replace(Some(Cluster::start_twin(sim, seed, node)));
+                return;
+            }
+        };
+        let at = sim.elapsed();
+        cluster.inject(sim, &Fault { at, event });
+    }
+
+    pub fn act(&self, act: Act) {
         self.acts.borrow_mut().push(act);
     }
 
-    fn node(&self, id: NodeId) -> &Node {
+    pub fn node(&self, id: NodeId) -> &Node {
         self.nodes.iter().find(|node| node.id == id).unwrap()
     }
 
@@ -87,7 +143,7 @@ impl Script {
         RequestId::from_bytes(self.env.random_bytes())
     }
 
-    async fn until<T>(&self, goal: &str, mut done: impl AsyncFnMut() -> Option<T>) -> T {
+    pub async fn until<T>(&self, goal: &str, mut done: impl AsyncFnMut() -> Option<T>) -> T {
         let waiting = async {
             loop {
                 if let Some(result) = done().await {
@@ -100,10 +156,10 @@ impl Script {
         waited.unwrap_or_else(|_| panic!("waited too long until {goal}"))
     }
 
-    async fn leader(&self) -> NodeId {
+    pub async fn leader(&self) -> NodeId {
         self.until("a node leads", async || {
             for node in &self.nodes {
-                if node.ask(async |node| node.metadata.leads()).await == Some(true) {
+                if node.ask(async |node| node.leads()).await == Some(true) {
                     return Some(node.id);
                 }
             }
@@ -113,7 +169,7 @@ impl Script {
     }
 
     /// Waits until these nodes know the same map, and that it has `size` nodes.
-    async fn map(&self, nodes: &[NodeId], size: usize) -> ClusterMap {
+    pub async fn map(&self, nodes: &[NodeId], size: usize) -> ClusterMap {
         self.until("the nodes know the same map", async || {
             let mut maps = Vec::new();
             for node in nodes {
@@ -134,21 +190,21 @@ impl Script {
         asked.await.unwrap()
     }
 
-    async fn propose(&self, node: NodeId, change: Change) -> Outcome {
+    pub async fn propose(&self, node: NodeId, change: Change) -> Outcome {
         self.until("a change is accepted", async || {
             self.try_propose(node, change.clone()).await.ok()
         })
         .await
     }
 
-    async fn open_upload(&self, node: NodeId) -> Upload {
+    pub async fn open_upload(&self, node: NodeId) -> Upload {
         match self.propose(node, Change::OpenUpload).await {
             Outcome::UploadOpened(upload) => upload,
             other => panic!("{other:?}"),
         }
     }
 
-    async fn commit(&self, node: NodeId, upload_id: UploadId) -> VideoId {
+    pub async fn commit(&self, node: NodeId, upload_id: UploadId) -> VideoId {
         let change = Change::CommitVideo {
             upload_id,
             title: title(upload_id),
@@ -176,7 +232,7 @@ impl Script {
     }
 
     /// Asks as a gateway on that node does.
-    async fn status(&self, node: NodeId) -> ClusterStatus {
+    pub async fn status(&self, node: NodeId) -> ClusterStatus {
         let asked = self.node(node).ask(async |node| node.group.status().await);
         asked.await.unwrap().unwrap()
     }
@@ -184,11 +240,12 @@ impl Script {
     async fn check_in(&self, node: NodeId, new: CheckIn) -> Option<CheckInAnswer> {
         let asked = self
             .node(node)
-            .ask(async move |node| node.metadata.check_in(new).await.ok());
+            .ask(async move |node| node.metadata().check_in(new).await.ok());
         asked.await?
     }
 
-    fn others(&self, than: NodeId) -> [NodeId; 2] {
+    /// The other metadata nodes.
+    pub fn others(&self, than: NodeId) -> [NodeId; 2] {
         let others = NODES.into_iter().filter(|node| *node != than);
         others.collect::<Vec<_>>().try_into().unwrap()
     }
@@ -204,6 +261,7 @@ fn joining(number: u64, instance: u8) -> CheckIn {
             address: address(node_id),
             capacity: 1,
             failure_domain: FailureDomain::new(format!("domain-{number}")),
+            state: NodeState::Up,
         },
         epoch: Epoch::default(),
         time: Timestamp::default(),
@@ -235,7 +293,10 @@ fn two_nodes_that_join_at_the_same_moment_are_both_added() {
             script.check_in(leader, joining(5, 5)),
         );
         let newest = [fourth, fifth].map(|answer| match answer {
-            Some(CheckInAnswer::NewerMap(map)) => map,
+            Some(CheckInAnswer::Accepted(News {
+                newer_map: Some(map),
+                ..
+            })) => map,
             other => panic!("{other:?}"),
         });
         assert_ne!(newest[0], newest[1]);
@@ -255,7 +316,7 @@ fn two_nodes_that_join_at_the_same_moment_are_both_added() {
     });
 }
 
-fn health_of(status: &ClusterStatus, id: NodeId) -> Health {
+pub fn health_of(status: &ClusterStatus, id: NodeId) -> Health {
     let node = status.nodes.iter().find(|node| node.id == id);
     node.unwrap().health
 }
@@ -391,7 +452,7 @@ fn a_leader_that_dies_at_once_takes_the_blame_itself() {
             let second = script
                 .until("another node leads", async || {
                     for other in script.others(first) {
-                        let leads = async |node: &Running| node.metadata.leads();
+                        let leads = async |node: &Running| node.leads();
                         if script.node(other).ask(leads).await == Some(true) {
                             return Some(other);
                         }
@@ -480,7 +541,11 @@ fn a_leader_that_dies_while_it_adds_a_node_adds_it_once() {
                 .until("a survivor has the new node", async || {
                     for survivor in survivors {
                         let answer = script.check_in(survivor, joining(4, 4)).await;
-                        if let Some(CheckInAnswer::NewerMap(map)) = answer {
+                        if let Some(CheckInAnswer::Accepted(News {
+                            newer_map: Some(map),
+                            ..
+                        })) = answer
+                        {
                             return map.nodes.contains_key(&NodeId::new(4)).then_some(());
                         }
                     }
@@ -503,7 +568,7 @@ fn a_node_that_restarts_without_a_leader_still_serves_reads() {
         for node in NODES {
             script
                 .until("the node has the video itself", async || {
-                    let state = async |node: &Running| node.metadata.state();
+                    let state = async |node: &Running| node.metadata().state();
                     script.node(node).ask(state).await?.video(video)
                 })
                 .await;
@@ -611,7 +676,7 @@ const A_FEW_TICKS: Duration = Duration::from_millis(5);
 async fn hand_over(script: &Script, leader: NodeId) -> Duration {
     let start = script.env.clock.instant();
     let node = script.node(leader);
-    let asked = node.ask(async |node| node.metadata.hand_over().await);
+    let asked = node.ask(async |node| node.metadata().hand_over().await);
     asked.await.unwrap();
     start.elapsed()
 }
@@ -702,7 +767,7 @@ fn a_killed_leader_that_comes_back_leaves_the_next_one_alone() {
             let clock = &script.env.clock;
             let start = clock.instant();
             while start.elapsed() < Duration::from_secs(3) {
-                let leads = script.node(new).ask(async |node| node.metadata.leads());
+                let leads = script.node(new).ask(async |node| node.leads());
                 assert_eq!(leads.await, Some(true), "after {:?}", start.elapsed());
                 clock.sleep(POLL).await;
             }

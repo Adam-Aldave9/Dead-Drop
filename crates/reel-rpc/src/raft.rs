@@ -3,7 +3,7 @@ use std::{iter, sync::Arc, time::Duration};
 use bytes::Bytes;
 use futures_util::stream;
 use reel_env::{BoxFuture, Env};
-use reel_types::{InstanceId, NodeId, Timestamp};
+use reel_types::{InstanceId, LogPosition, NodeId, Timestamp};
 use serde::{Serialize, de::DeserializeOwned};
 use tonic::{Request, Response, Status, Streaming};
 use tracing::error;
@@ -60,6 +60,9 @@ pub type RaftReply<'a> = BoxFuture<'a, Result<Json, RaftError>>;
 pub trait Raft: Send + Sync {
     /// Messages for any other instance are refused before they get here.
     fn instance_id(&self) -> InstanceId;
+
+    /// How much of the log this node has applied.
+    fn position(&self) -> LogPosition;
 
     fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>>;
 

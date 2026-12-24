@@ -2,7 +2,7 @@ use bytes::Bytes;
 use openraft::{errors::RaftError as OpenRaftError, raft::StreamAppendResult};
 use reel_env::BoxFuture;
 use reel_rpc::{Identity, Json, Raft, RaftError, RaftReply};
-use reel_types::InstanceId;
+use reel_types::{InstanceId, LogPosition};
 
 use super::{RaftMetadata, Snapshot, TypeConfig};
 
@@ -16,6 +16,10 @@ fn stopped(error: impl Into<OpenRaftError<TypeConfig>>) -> RaftError {
 impl Raft for RaftMetadata {
     fn instance_id(&self) -> InstanceId {
         self.instance_id
+    }
+
+    fn position(&self) -> LogPosition {
+        self.state.position()
     }
 
     fn identify(&self) -> BoxFuture<'_, Result<Identity, RaftError>> {

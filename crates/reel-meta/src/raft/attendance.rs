@@ -1,26 +1,63 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use reel_env::Clock;
 use reel_types::{
-    CheckIn, ClusterMap, Counters, NodeId, Timestamp,
+    CheckIn, ClusterMap, Counters, Node, NodeId, NodeState, Timestamp,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
 };
 use tokio::time::Instant;
 
-/// Nodes check in once a second.
-const LONGEST_SILENCE: Duration = Duration::from_secs(5);
 /// By then, every healthy node has checked in with a new leader.
 const TIME_TO_TURN_UP: Duration = Duration::from_secs(2);
 /// 10 seconds, and one more because the last check-in can be that old.
 const RECENT: Duration = Duration::from_secs(11);
 
+/// How long a node may be silent. All metadata nodes need the same limits, because any can lead.
+#[derive(Debug, Clone, Copy)]
+pub struct SilenceLimits {
+    suspect_after: Duration,
+    down_after: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a node can be suspected after {TIME_TO_TURN_UP:?} at the earliest, and marked Down only after \
+     that"
+)]
+pub struct InvalidLimits;
+
+impl SilenceLimits {
+    /// After the first, gateways try the node last. After the second, it is marked Down and gets
+    /// no more chunks.
+    pub fn new(suspect_after: Duration, down_after: Duration) -> Result<Self, InvalidLimits> {
+        if suspect_after < TIME_TO_TURN_UP || down_after <= suspect_after {
+            return Err(InvalidLimits);
+        }
+        Ok(Self {
+            suspect_after,
+            down_after,
+        })
+    }
+}
+
+impl Default for SilenceLimits {
+    fn default() -> Self {
+        Self {
+            suspect_after: Duration::from_secs(5),
+            down_after: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
 /// What the other nodes have told this one, for as long as it leads.
-#[derive(Default)]
-pub(super) struct Attendance(Mutex<Records>);
+pub(super) struct Attendance {
+    limits: SilenceLimits,
+    records: Mutex<Records>,
+}
 
 #[derive(Default)]
 struct Records {
@@ -33,6 +70,7 @@ struct Records {
 
 struct Leading {
     term: u64,
+    /// Nobody is blamed for a silence before this.
     since: Instant,
     nodes: BTreeMap<NodeId, Record>,
 }
@@ -81,6 +119,13 @@ impl Record {
 }
 
 impl Attendance {
+    pub(super) fn new(limits: SilenceLimits) -> Self {
+        Self {
+            limits,
+            records: Mutex::default(),
+        }
+    }
+
     /// `term` is the one in which this node leads.
     pub(super) fn record(&self, term: u64, check_in: &CheckIn, clock: &dyn Clock) {
         let now = clock.instant();
@@ -126,12 +171,15 @@ impl Attendance {
             let leading = leading.as_deref();
             let record = leading.and_then(|leading| leading.nodes.get(&id));
             let last_heard = match (record, last_leader) {
-                (Some(record), _) => record.at,
+                (Some(record), _) => record.at.max(since),
                 (None, Some((last_leader, at))) if last_leader == id => at,
                 (None, _) => since,
             };
-            let is_silent = now.saturating_duration_since(last_heard) >= LONGEST_SILENCE;
-            let health = if id == leader {
+            let silence = now.saturating_duration_since(last_heard);
+            let is_silent = silence >= self.limits.suspect_after;
+            let health = if node.state == NodeState::Down {
+                Health::Down
+            } else if id == leader {
                 Health::Responding
             } else if is_silent {
                 Health::NotResponding
@@ -154,8 +202,50 @@ impl Attendance {
         }
     }
 
+    /// The nodes that gateways should try last. The arguments are those of [`status`](Self::status).
+    pub(super) fn suspects(
+        &self,
+        term: u64,
+        leader: NodeId,
+        map: &ClusterMap,
+        clock: &dyn Clock,
+    ) -> BTreeSet<NodeId> {
+        let nodes = self.status(term, leader, map, clock).nodes.into_iter();
+        let silent = nodes.filter(|node| node.health == Health::NotResponding);
+        silent.map(|node| node.id).collect()
+    }
+
+    /// A node that has to be marked Down. Unlike a suspect, it counts from when this node began to
+    /// lead at the earliest, even if it was the last leader.
+    pub(super) fn lost<'a>(
+        &self,
+        term: u64,
+        leader: NodeId,
+        map: &'a ClusterMap,
+        clock: &dyn Clock,
+    ) -> Option<(NodeId, &'a Node)> {
+        let now = clock.instant();
+        let mut records = self.records();
+        let leading = records.leading(term, now)?;
+        let is_lost = |id: NodeId, node: &Node| {
+            let record = leading.nodes.get(&id);
+            let last_heard = record.map_or(leading.since, |record| record.at.max(leading.since));
+            let silence = now.saturating_duration_since(last_heard);
+            id != leader && node.state == NodeState::Up && silence >= self.limits.down_after
+        };
+        let mut nodes = map.nodes.iter().map(|(id, node)| (*id, node));
+        nodes.find(|(id, node)| is_lost(*id, node))
+    }
+
+    /// Gives every node a fresh period, because this one could not have heard them.
+    pub(super) fn excuse_all(&self, clock: &dyn Clock) {
+        if let Some(leading) = &mut self.records().leading {
+            leading.since = clock.instant();
+        }
+    }
+
     fn records(&self) -> MutexGuard<'_, Records> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -164,7 +254,10 @@ pub(super) fn without_leader(map: &ClusterMap) -> ClusterStatus {
     let nodes = map.nodes.iter().map(|(id, node)| NodeStatus {
         id: *id,
         address: node.address.clone(),
-        health: Health::Unknown,
+        health: match node.state {
+            NodeState::Up => Health::Unknown,
+            NodeState::Down => Health::Down,
+        },
         last_check_in: None,
     });
     ClusterStatus {
@@ -213,6 +306,7 @@ mod tests {
             address: format!("reeld-{id}:7000"),
             capacity: 1,
             failure_domain: FailureDomain::new("rack-1"),
+            state: NodeState::Up,
         }
     }
 
@@ -252,7 +346,7 @@ mod tests {
     fn a_node_may_be_silent_for_just_under_5_seconds() {
         use Health::{NotResponding, Responding, Unknown};
         let clock = Fixed::start();
-        let attendance = Attendance::default();
+        let attendance = Attendance::new(SilenceLimits::default());
         attendance.record(1, &check_in(OTHER, &clock, 0), &clock);
         for (millis, expected) in [
             (0, [Responding, Responding, Unknown]),
@@ -268,11 +362,118 @@ mod tests {
         assert_eq!(now, [Responding, NotResponding, Responding]);
     }
 
+    fn map_of(states: [NodeState; 3]) -> ClusterMap {
+        let nodes = [LEADER, OTHER, THIRD].into_iter().zip(states);
+        ClusterMap {
+            epoch: Epoch::new(3),
+            nodes: nodes
+                .map(|(id, state)| {
+                    let node = node(id);
+                    (id, Node { state, ..node })
+                })
+                .collect(),
+        }
+    }
+
+    fn lost(attendance: &Attendance, term: u64, map: &ClusterMap, clock: &Fixed) -> Option<NodeId> {
+        let lost = attendance.lost(term, LEADER, map, clock);
+        lost.map(|(id, _)| id)
+    }
+
+    #[test]
+    fn a_node_is_lost_after_exactly_10_minutes() {
+        let start = Fixed::start();
+        let attendance = Attendance::new(SilenceLimits::default());
+        let up = map_of([NodeState::Up; 3]);
+        // Node 3 has never checked in, so it counts from here as well.
+        attendance.record(1, &check_in(OTHER, &start, 0), &start);
+        assert_eq!(lost(&attendance, 1, &up, &start.at(599_999)), None);
+        assert_eq!(lost(&attendance, 1, &up, &start.at(600_000)), Some(OTHER));
+
+        let one_down = map_of([NodeState::Up, NodeState::Down, NodeState::Up]);
+        let next = lost(&attendance, 1, &one_down, &start.at(600_000));
+        assert_eq!(next, Some(THIRD));
+        let both_down = map_of([NodeState::Up, NodeState::Down, NodeState::Down]);
+        assert_eq!(lost(&attendance, 1, &both_down, &start.at(900_000)), None);
+
+        let clock = start.at(600_000);
+        attendance.record(1, &check_in(OTHER, &clock, 0), &clock);
+        assert_eq!(
+            lost(&attendance, 1, &up, &start.at(1_199_999)),
+            Some(THIRD),
+            "node 2 has checked in"
+        );
+    }
+
+    #[test]
+    fn a_new_leader_gives_every_node_a_fresh_period() {
+        let start = Fixed::start();
+        let attendance = Attendance::new(SilenceLimits::default());
+        let up = map_of([NodeState::Up; 3]);
+        attendance.record(1, &check_in(OTHER, &start, 0), &start);
+        // Even the last leader, although this node knows how long that has been silent.
+        attendance.leader_answered(THIRD, &start);
+        assert_eq!(lost(&attendance, 5, &up, &start.at(599_000)), None);
+        assert_eq!(lost(&attendance, 5, &up, &start.at(1_198_999)), None);
+        let end = start.at(1_199_000);
+        assert_eq!(lost(&attendance, 5, &up, &end), Some(OTHER));
+    }
+
+    #[test]
+    fn a_leader_that_stood_still_blames_nobody() {
+        use Health::{NotResponding, Responding};
+        let start = Fixed::start();
+        let attendance = Attendance::new(SilenceLimits::default());
+        let up = map_of([NodeState::Up; 3]);
+        for id in [OTHER, THIRD] {
+            attendance.record(1, &check_in(id, &start, 0), &start);
+        }
+        let back = start.at(3_600_000);
+        attendance.excuse_all(&back);
+        assert_eq!(lost(&attendance, 1, &up, &back), None);
+        assert_eq!(health(&attendance, 1, &back), [Responding; 3]);
+        let later = start.at(3_605_000);
+        let silent = [Responding, NotResponding, NotResponding];
+        assert_eq!(health(&attendance, 1, &later), silent);
+        assert_eq!(lost(&attendance, 1, &up, &start.at(4_199_999)), None);
+        let end = start.at(4_200_000);
+        assert_eq!(lost(&attendance, 1, &up, &end), Some(OTHER));
+    }
+
+    #[test]
+    fn suspects_are_the_silent_nodes_that_are_not_down() {
+        let start = Fixed::start();
+        let attendance = Attendance::new(SilenceLimits::default());
+        attendance.record(1, &check_in(OTHER, &start, 0), &start);
+        let suspects =
+            |map: &ClusterMap, millis| attendance.suspects(1, LEADER, map, &start.at(millis));
+        let up = map_of([NodeState::Up; 3]);
+        assert_eq!(suspects(&up, 4_999), [].into());
+        assert_eq!(suspects(&up, 5_000), [OTHER, THIRD].into());
+        let down = map_of([NodeState::Up, NodeState::Up, NodeState::Down]);
+        assert_eq!(suspects(&down, 5_000), [OTHER].into());
+        let status = attendance.status(1, LEADER, &down, &start.at(5_000));
+        assert_eq!(status.nodes[2].health, Health::Down);
+        assert_eq!(without_leader(&down).nodes[2].health, Health::Down);
+    }
+
+    #[test]
+    fn a_node_is_suspected_before_it_is_down() {
+        let limits = |suspect, down| {
+            let [suspect, down] = [suspect, down].map(Duration::from_millis);
+            SilenceLimits::new(suspect, down)
+        };
+        assert!(limits(5_000, 20_000).is_ok());
+        assert!(limits(2_000, 2_001).is_ok());
+        assert_eq!(limits(1_999, 20_000).err(), Some(InvalidLimits));
+        assert_eq!(limits(5_000, 5_000).err(), Some(InvalidLimits));
+    }
+
     #[test]
     fn a_new_leader_knows_only_when_the_last_one_answered() {
         use Health::{NotResponding, Responding, Unknown};
         let clock = Fixed::start();
-        let attendance = Attendance::default();
+        let attendance = Attendance::new(SilenceLimits::default());
         attendance.record(1, &check_in(THIRD, &clock, 0), &clock);
         attendance.leader_answered(OTHER, &clock.at(60_000));
         for (millis, expected) in [
@@ -296,7 +497,7 @@ mod tests {
     fn a_new_leader_blames_nobody_for_2_seconds() {
         use Health::{NotResponding, Responding, Unknown};
         let clock = Fixed::start();
-        let attendance = Attendance::default();
+        let attendance = Attendance::new(SilenceLimits::default());
         attendance.leader_answered(OTHER, &clock);
         for (millis, expected) in [
             (60_000, [Responding, Unknown, Unknown]),
@@ -311,7 +512,7 @@ mod tests {
     #[test]
     fn only_the_reads_of_the_last_10_seconds_count() {
         let start = Fixed::start();
-        let attendance = Attendance::default();
+        let attendance = Attendance::new(SilenceLimits::default());
         // The leader is asked between two check-ins.
         let recent = |millis| {
             let status = status(&attendance, 1, &start.at(millis + 500));
@@ -338,7 +539,7 @@ mod tests {
     fn a_clock_is_compared_as_it_runs_on() {
         let start = Fixed::start();
         for ahead in [-90_000, 0, 90_000] {
-            let attendance = Attendance::default();
+            let attendance = Attendance::new(SilenceLimits::default());
             let mut check_in = check_in(OTHER, &start, 0);
             let time = check_in.time.as_millis().checked_add_signed(ahead);
             check_in.time = Timestamp::from_millis(time.unwrap());

@@ -10,7 +10,7 @@ use openraft::{
     storage::{EntryResponder, RaftStateMachine},
     type_config::alias::StoredMembershipOf,
 };
-use reel_types::Outcome;
+use reel_types::{LogPosition, Outcome};
 
 #[cfg(feature = "sim")]
 use super::Mistake;
@@ -35,12 +35,18 @@ struct Applied {
 }
 
 impl Applied {
+    fn position(&self) -> LogPosition {
+        let last = self.meta.last_log_id.as_ref();
+        LogPosition::new(last.map_or(0, LogId::index))
+    }
+
     fn apply(&mut self, entry: LogEntry) -> Option<Outcome> {
         let log_id = Some(entry.log_id);
         self.meta.last_log_id = log_id;
+        let position = self.position();
         match entry.payload {
             EntryPayload::Blank => None,
-            EntryPayload::Normal(entry) => Some(apply(&mut self.state, entry)),
+            EntryPayload::Normal(entry) => Some(apply(&mut self.state, position, entry)),
             EntryPayload::Membership(members) => {
                 self.meta.last_membership = StoredMembershipOf::<TypeConfig>::new(log_id, members);
                 None
@@ -60,6 +66,11 @@ impl StateMachine {
     /// Entries wait while `read` runs, so keep it short.
     pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
         read(&self.applied().state)
+    }
+
+    /// Everything up to here is in the state.
+    pub(super) fn position(&self) -> LogPosition {
+        self.applied().position()
     }
 
     fn applied(&self) -> RwLockReadGuard<'_, Applied> {

@@ -35,6 +35,8 @@ pub enum Malformed {
     TooLarge { size: u64, limit: u64 },
     #[error("the data does not have the {0} bytes that were announced")]
     WrongSize(usize),
+    #[error("the list of live chunks is damaged")]
+    LiveList,
     #[error(transparent)]
     Object(#[from] InvalidObject),
 }

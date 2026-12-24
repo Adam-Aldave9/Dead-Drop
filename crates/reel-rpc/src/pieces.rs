@@ -1,4 +1,5 @@
 use bytes::{Bytes, BytesMut};
+use reel_types::MAX_CHUNK_SIZE;
 use tonic::{Status, Streaming};
 
 use crate::Malformed;
@@ -21,7 +22,8 @@ pub(crate) async fn join<M, E>(
 where
     E: From<Status> + From<Malformed>,
 {
-    let mut joined = BytesMut::with_capacity(size);
+    // The other side may have announced any size.
+    let mut joined = BytesMut::with_capacity(size.min(MAX_CHUNK_SIZE as usize));
     while let Some(part) = parts.message().await? {
         let piece = data(part).ok_or(Malformed::Missing("data"))?;
         if piece.len() > size - joined.len() {

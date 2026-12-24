@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use openraft::{Instant, async_runtime::WatchReceiver};
 use reel_types::InstanceId;
@@ -37,15 +37,16 @@ impl RaftMetadata {
         }
     }
 
-    /// Of the nodes that still answer, the one with most of the log. `None` if this node does not
-    /// lead.
+    /// Of the voters that still answer, the one with most of the log. `None` if this node does not
+    /// lead. openraft would also let a node lead that only receives the log.
     fn best_follower(&self) -> Option<InstanceId> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow_watched();
         let (heartbeats, replicated) = (metrics.heartbeat.as_ref()?, metrics.replication.as_ref()?);
+        let voters: BTreeSet<_> = metrics.membership_config.voter_ids().collect();
         let answering = heartbeats.iter().filter(|(instance_id, answered)| {
             let answers = answered.is_some_and(|at| at.elapsed() < LONGEST_SILENCE);
-            answers && **instance_id != self.instance_id
+            answers && **instance_id != self.instance_id && voters.contains(*instance_id)
         });
         let best = answering.max_by_key(|(instance_id, _)| replicated.get(instance_id));
         best.map(|(instance_id, _)| *instance_id)

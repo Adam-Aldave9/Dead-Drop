@@ -9,7 +9,9 @@ use std::{
 
 use bytes::Bytes;
 use reel_sim::runs;
-use reel_types::{ChunkId, Chunks, MAX_CHUNK_SIZE, NodeId, StoreError};
+use reel_types::{
+    ChunkId, Chunks, ClusterMap, MAX_CHUNK_SIZE, News, NodeId, NodeState, StoreError,
+};
 
 use super::{
     CALL_TIME,
@@ -65,6 +67,62 @@ fn reads_are_spread_over_the_homes() {
             "{reads:?}"
         );
         assert_eq!(reads[3..], [0, 0]);
+    });
+}
+
+#[test]
+fn a_suspect_is_asked_only_if_no_other_node_can_help() {
+    play(NODES, async |script| {
+        let chunk = script.store(1_000, 1).await;
+        let [first, second, third] = script.homes(chunk.0);
+        script.map.hear(News {
+            suspects: [first, second].into(),
+            ..News::default()
+        });
+        script.read(&chunk, 20).await;
+        assert_eq!([first, second].map(|home| script.reads(home)), [0, 0]);
+        script.set(third, Mood::Broken);
+        script.read(&chunk, 1).await;
+
+        script.map.hear(News::default());
+        script.set(third, Mood::Normal);
+        script.wait(TIME_TO_RECOVER).await;
+        script.read(&chunk, 60).await;
+        assert!(script.reads(first) > 5 && script.reads(second) > 5);
+    });
+}
+
+#[test]
+fn a_node_that_is_down_is_asked_last_but_its_copies_still_count() {
+    play(NODES, async |script| {
+        let chunk = data(1_000, 1);
+        let ranked = script.ranked(chunk.0);
+        let (lost, others) = ranked.split_first().unwrap();
+        script
+            .only(*lost)
+            .put(chunk.0, chunk.1.clone())
+            .await
+            .unwrap();
+        let mut map = ClusterMap::clone(&script.map.current());
+        map.epoch = map.epoch.next();
+        map.nodes.get_mut(lost).unwrap().state = NodeState::Down;
+        script.tell_nodes(&map);
+        script.map.learn(map);
+        assert_eq!(script.ranked(chunk.0), others);
+
+        // It has the only copy. It may be that only the leader cannot reach it.
+        script.read(&chunk, 1).await;
+        assert_eq!(script.reads(*lost), 1);
+        for node in others {
+            assert_eq!(script.reads(*node), 1, "{node}");
+        }
+        script
+            .only(others[3])
+            .put(chunk.0, chunk.1.clone())
+            .await
+            .unwrap();
+        script.read(&chunk, 5).await;
+        assert_eq!(script.reads(*lost), 1);
     });
 }
 

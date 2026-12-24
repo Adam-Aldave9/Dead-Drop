@@ -7,13 +7,21 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets a simulation plant mistakes, and changes nothing else.
+sim = []
+
 [dependencies]
 bytes.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 reel-env.workspace = true
+reel-placement.workspace = true
+reel-rpc.workspace = true
 reel-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

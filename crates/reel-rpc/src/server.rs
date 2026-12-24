@@ -9,7 +9,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt};
 use reel_env::Connection;
-use reel_types::{Chunks, Metadata, StoreError};
+use reel_types::{LiveLists, Metadata, NodeChunks, StoreError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::{
     Status,
@@ -30,11 +30,28 @@ use crate::{
 
 /// What a node offers to the others.
 pub struct Services {
-    pub chunks: Arc<dyn Chunks>,
+    pub chunks: Arc<dyn NodeChunks>,
+    /// `None` for a node that keeps no metadata.
+    pub metadata: Option<MetadataServices>,
+    pub map: Arc<KnownMap>,
+}
+
+pub struct MetadataServices {
     pub metadata: Arc<dyn Metadata>,
     pub check_ins: Arc<dyn CheckIns>,
+    pub live_lists: Arc<dyn LiveLists>,
     pub raft: Arc<dyn Raft>,
-    pub map: Arc<KnownMap>,
+}
+
+impl MetadataServices {
+    pub fn of(node: &Arc<impl Metadata + CheckIns + LiveLists + Raft + 'static>) -> Self {
+        Self {
+            metadata: Arc::clone(node) as Arc<_>,
+            check_ins: Arc::clone(node) as Arc<_>,
+            live_lists: Arc::clone(node) as Arc<_>,
+            raft: Arc::clone(node) as Arc<_>,
+        }
+    }
 }
 
 /// Answers other nodes until `shutdown` completes, then waits for the calls that are still
@@ -44,24 +61,36 @@ pub async fn serve(
     services: Services,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), transport::Error> {
-    let raft = RaftServer::new(RaftService(services.raft));
-    let metadata = MetadataService {
-        metadata: services.metadata,
-        check_ins: services.check_ins,
-    };
+    let (raft, metadata) = services.metadata.map(serve_metadata).unzip();
     let chunks = ChunksService::new(services.chunks, services.map);
     // Without the pings, a caller that vanished would hold its half-sent chunk forever.
     Server::builder()
         .http2_keepalive_interval(Some(PING_AFTER))
         .http2_keepalive_timeout(Some(PING_TIME))
-        .add_service(raft.max_decoding_message_size(MAX_MESSAGE_SIZE))
-        .add_service(MetadataServer::new(metadata))
+        .add_optional_service(raft)
+        .add_optional_service(metadata)
         .add_service(ChunksServer::new(chunks))
         .serve_with_incoming_shutdown(
             connections.map(|connection| Ok::<_, Infallible>(Accepted(connection))),
             shutdown,
         )
         .await
+}
+
+fn serve_metadata(
+    services: MetadataServices,
+) -> (RaftServer<RaftService>, MetadataServer<MetadataService>) {
+    let raft = RaftServer::new(RaftService(Arc::clone(&services.raft)));
+    let metadata = MetadataService {
+        metadata: services.metadata,
+        check_ins: services.check_ins,
+        live_lists: services.live_lists,
+        raft: services.raft,
+    };
+    (
+        raft.max_decoding_message_size(MAX_MESSAGE_SIZE),
+        MetadataServer::new(metadata),
+    )
 }
 
 /// The caller only learns that it failed. The reason stays in this node's log.

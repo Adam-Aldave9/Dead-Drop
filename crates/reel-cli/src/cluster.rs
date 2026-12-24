@@ -82,6 +82,7 @@ fn row(status: &ClusterStatus, node: &NodeStatus) -> [String; COLUMNS] {
     let health = match node.health {
         Health::Responding => "responding",
         Health::NotResponding => "not responding",
+        Health::Down => "down",
         Health::Unknown => "unknown",
     };
     let nothing = || "-".to_owned();
@@ -169,6 +170,7 @@ mod tests {
                 node(1, Health::Responding, Some(last(412, 120, 0))),
                 node(2, Health::Responding, Some(last(0, 0, -7_200_000))),
                 node(3, Health::NotResponding, Some(last(75_000, 1_200, 3))),
+                node(4, Health::Down, None),
                 node(10, Health::Unknown, None),
             ],
         };
@@ -179,6 +181,7 @@ NODE  STATE           ADDRESS        LAST CHECK-IN  CHUNKS    STORED  READS IN 1
 1     responding      reeld-1:9000      412 ms ago     120  503.3 MB             12       -
 2     responding      reeld-2:9000        0 ms ago       0       0 B              0  -2.0 h
 3     not responding  reeld-3:9000     1.2 min ago    1200    5.0 GB            120   +3 ms
+4     down            reeld-4:9000               -       -         -              -       -
 10    unknown         reeld-10:9000              -       -         -              -       -
 ";
         assert_eq!(table(&status), expected);

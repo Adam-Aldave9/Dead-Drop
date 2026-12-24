@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use openraft::{
@@ -9,22 +15,26 @@ use openraft::{
 use reel_env::{Env, TimedOut};
 use reel_rpc::{InvalidAddress, RemoteRaft};
 use reel_types::{
-    Change, Command, Entry, InstanceId, Metadata, NodeId, Outcome, Reply, RequestId, StoreError,
-    Timestamp, Upload, UploadId, Video, VideoId,
+    Change, Command, Entry, InstanceId, LiveList, Metadata, NodeId, Outcome, Reply, RequestId,
+    StoreError, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use tracing::info;
 
 #[cfg(feature = "sim")]
 use super::Mistake;
 use super::{
-    RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, attendance::Attendance,
-    clocks::Clocks, group::FOUNDER, network::Network,
+    RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig,
+    attendance::{Attendance, SilenceLimits},
+    clocks::Clocks,
+    group::FOUNDER,
+    network::Network,
+    sightings::Sightings,
 };
 use crate::{State, propose};
 
 /// Other nodes wait 10 s for an answer. A leader that has reached no majority for half of that
 /// has most likely been replaced, so its caller should look for the new one.
-const ANSWER_TIME: Duration = Duration::from_secs(5);
+pub(super) const ANSWER_TIME: Duration = Duration::from_secs(5);
 const CLOCK_TIME: Duration = Duration::from_secs(2);
 
 pub struct RaftSettings {
@@ -33,6 +43,7 @@ pub struct RaftSettings {
     pub nodes: BTreeMap<NodeId, String>,
     /// How many log entries go by between two snapshots.
     pub snapshot_every: u64,
+    pub silence: SilenceLimits,
 }
 
 impl RaftSettings {
@@ -159,6 +170,9 @@ pub struct RaftMetadata {
     others: Vec<(NodeId, RemoteRaft)>,
     pub(super) clocks: Clocks,
     pub(super) attendance: Attendance,
+    pub(super) sightings: Sightings,
+    /// The list of live chunks that this node has built last.
+    pub(super) last_list: Mutex<Option<LiveList>>,
 }
 
 impl RaftMetadata {
@@ -200,7 +214,12 @@ impl RaftMetadata {
                 RaftError::Fatal(error) => RaftMetadataError::Stopped(error),
                 RaftError::APIError(error) => RaftMetadataError::Settings(error),
             })?;
-        let RaftSettings { node_id, nodes, .. } = settings;
+        let RaftSettings {
+            node_id,
+            nodes,
+            silence,
+            ..
+        } = settings;
         info!(%node_id, %instance_id, "metadata opened");
         Ok(Self {
             env,
@@ -211,7 +230,9 @@ impl RaftMetadata {
             state,
             others,
             clocks: Clocks::default(),
-            attendance: Attendance::default(),
+            attendance: Attendance::new(silence),
+            sightings: Sightings::default(),
+            last_list: Mutex::default(),
         })
     }
 
@@ -282,12 +303,16 @@ impl RaftMetadata {
         Ok(self.raft.as_leader()?.leader_id().term)
     }
 
+    /// Only an instance that votes. A lost disk and the one that replaces it have the same number.
     pub(super) fn instance_of(&self, node_id: NodeId) -> Option<InstanceId> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow_watched();
-        let mut members = metrics.membership_config.nodes();
-        let found = members.find(|(_, member)| member.node_id == node_id);
-        found.map(|(instance_id, _)| *instance_id)
+        let members = &metrics.membership_config;
+        let mut newest_voters = members.get_joint_config().last()?.iter().copied();
+        newest_voters.find(|voter| {
+            let member = members.get_node(voter);
+            member.is_some_and(|member| member.node_id == node_id)
+        })
     }
 
     /// The time, if this node leads and its clock is close to another metadata node's. A leader

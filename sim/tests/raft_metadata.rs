@@ -25,10 +25,11 @@ use reel_env::{
     Connection, Env,
     sim::{Fault, SimDisk},
 };
-use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings};
-use reel_rpc::{KnownMap, Services};
+use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits};
+use reel_rpc::{KnownMap, MetadataServices, Services};
 use reel_types::{
-    Change, ChunkId, Chunks, Metadata, NodeId, Object, Outcome, Reply, RequestId, StoreError,
+    Change, ChunkId, Chunks, Metadata, NodeChunks, NodeId, Object, Outcome, Reply, RequestId,
+    StoreError,
 };
 use tokio::sync::Notify;
 
@@ -51,6 +52,12 @@ impl Chunks for NoChunks {
     }
 }
 
+impl NodeChunks for NoChunks {
+    fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
+        Box::pin(pending())
+    }
+}
+
 async fn accept(env: &Env) -> impl Stream<Item = Connection> + use<> {
     let address = (Ipv4Addr::UNSPECIFIED, 9000).into();
     let listener = env.network.listen(address).await.unwrap();
@@ -66,14 +73,13 @@ async fn start(env: &Env) -> Arc<RaftMetadata> {
         node_id: NodeId::new(1),
         nodes: [(NodeId::new(1), "node:9000".into())].into(),
         snapshot_every: 5_000,
+        silence: SilenceLimits::default(),
     };
     let metadata = RaftMetadata::open(env.clone(), ROOT.into(), settings);
     let metadata = Arc::new(metadata.await.unwrap());
     let services = Services {
         chunks: Arc::new(NoChunks),
-        metadata: Arc::clone(&metadata) as Arc<_>,
-        check_ins: Arc::clone(&metadata) as Arc<_>,
-        raft: Arc::clone(&metadata) as Arc<_>,
+        metadata: Some(MetadataServices::of(&metadata)),
         map: Arc::new(KnownMap::new(env.clone())),
     };
     tokio::spawn(reel_rpc::serve(accept(env).await, services, pending()));

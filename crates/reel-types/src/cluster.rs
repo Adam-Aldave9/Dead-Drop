@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Epoch, InstanceId, NodeId, Timestamp};
+use crate::{Epoch, InstanceId, LogPosition, NodeId, Timestamp};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterMap {
@@ -18,6 +18,18 @@ pub struct Node {
     /// The most bytes of chunks that it keeps.
     pub capacity: u64,
     pub failure_domain: FailureDomain,
+    /// Logs and snapshots from before milestone 3 do not have it.
+    #[serde(default)]
+    pub state: NodeState,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeState {
+    #[default]
+    Up,
+    /// It was silent for too long. It gets no chunks until it checks in again.
+    Down,
 }
 
 /// Nodes that can fail together, such as those on one machine, share a failure domain.
@@ -57,8 +69,18 @@ pub struct Counters {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckInAnswer {
-    UpToDate,
-    NewerMap(ClusterMap),
+    Accepted(News),
     /// The map has this other instance under the node's number.
     NumberTaken(InstanceId),
+}
+
+/// What the leader tells every node that asks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct News {
+    /// `None` if the node has the newest map already.
+    pub newer_map: Option<ClusterMap>,
+    /// Nodes that have been silent for a while, but are not marked Down yet.
+    pub suspects: BTreeSet<NodeId>,
+    /// Whatever was read from an earlier position may be out of date.
+    pub last_video_change: LogPosition,
 }

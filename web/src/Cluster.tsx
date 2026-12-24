@@ -10,6 +10,7 @@ const JUST_NOW = 2_000;
 const HEALTH = {
   responding: { mark: "●", text: "Responding" },
   not_responding: { mark: "✕", text: "Not responding" },
+  down: { mark: "✕", text: "Down" },
   unknown: { mark: "○", text: "Unknown" },
 } as const;
 

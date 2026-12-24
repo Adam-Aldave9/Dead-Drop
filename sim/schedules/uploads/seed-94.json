@@ -1,0 +1,247 @@
+{
+  "seed": 94,
+  "faults": [
+    {
+      "at": 45,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "kill",
+            "down": 191
+          }
+        }
+      }
+    },
+    {
+      "at": 95,
+      "event": {
+        "split": {
+          "links": [
+            [
+              2,
+              3
+            ]
+          ],
+          "lasts": 2803
+        }
+      }
+    },
+    {
+      "at": 885,
+      "event": {
+        "change_disk": {
+          "node": 1,
+          "disk": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 2263
+          }
+        }
+      }
+    },
+    {
+      "at": 2233,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "kill",
+            "down": 1014
+          }
+        }
+      }
+    },
+    {
+      "at": 5217,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 2,
+          "calls": 166,
+          "crash": {
+            "kind": "kill",
+            "down": 2736
+          }
+        }
+      }
+    },
+    {
+      "at": 5423,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 2,
+          "calls": 115,
+          "crash": {
+            "kind": "kill",
+            "down": 1657
+          }
+        }
+      }
+    },
+    {
+      "at": 6348,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 809
+          }
+        }
+      }
+    },
+    {
+      "at": 6348,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 157
+          }
+        }
+      }
+    },
+    {
+      "at": 6348,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 738
+          }
+        }
+      }
+    },
+    {
+      "at": 6546,
+      "event": {
+        "split": {
+          "links": [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              3
+            ],
+            [
+              3,
+              1
+            ]
+          ],
+          "lasts": 3634
+        }
+      }
+    },
+    {
+      "at": 8982,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 328,
+          "crash": {
+            "kind": "power_cut",
+            "down": 1889
+          }
+        }
+      }
+    },
+    {
+      "at": 10688,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 131,
+          "crash": {
+            "kind": "kill",
+            "down": 2853
+          }
+        }
+      }
+    },
+    {
+      "at": 13201,
+      "event": {
+        "split": {
+          "links": [
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              2
+            ]
+          ],
+          "lasts": 5277
+        }
+      }
+    },
+    {
+      "at": 13749,
+      "event": {
+        "change_disk": {
+          "node": 1,
+          "disk": 0,
+          "crash": {
+            "kind": "power_cut",
+            "down": 900
+          }
+        }
+      }
+    },
+    {
+      "at": 16575,
+      "event": {
+        "change_disk": {
+          "node": 1,
+          "disk": 1,
+          "crash": {
+            "kind": "kill",
+            "down": 1261
+          }
+        }
+      }
+    },
+    {
+      "at": 17187,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 2090
+          }
+        }
+      }
+    },
+    {
+      "at": 17408,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 97,
+          "crash": {
+            "kind": "power_cut",
+            "down": 2823
+          }
+        }
+      }
+    }
+  ]
+}

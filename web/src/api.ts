@@ -21,7 +21,7 @@ export type ClusterStatus = {
 export type NodeStatus = {
   id: number;
   address: string;
-  health: "responding" | "not_responding" | "unknown";
+  health: "responding" | "not_responding" | "down" | "unknown";
   last_check_in: {
     millis_ago: number;
     chunks: number;

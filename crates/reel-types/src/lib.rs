@@ -3,16 +3,24 @@
 pub mod api;
 mod cluster;
 mod id;
+mod live_list;
 mod log;
 mod object;
 mod store;
 mod time;
 
-pub use cluster::{CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Node};
-pub use id::{
-    ChunkId, Epoch, InstanceId, InvalidId, NodeId, ObjectId, RequestId, UploadId, VideoId,
+pub use cluster::{
+    CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, News, Node, NodeState,
 };
+pub use id::{
+    ChunkId, Epoch, InstanceId, InvalidId, LogPosition, NodeId, ObjectId, RequestId, UploadId,
+    VideoId,
+};
+pub use live_list::LiveList;
 pub use log::{Command, Entry, MapChange};
 pub use object::{ChunkSlice, InvalidObject, MAX_CHUNK_SIZE, MAX_CHUNKS, Object, OutOfBounds};
-pub use store::{Change, Chunks, Cluster, Metadata, Outcome, Reply, StoreError, Upload, Video};
+pub use store::{
+    Change, Chunks, Cluster, LiveLists, Metadata, NodeChunks, Outcome, Reply, StoreError, Upload,
+    Video,
+};
 pub use time::Timestamp;

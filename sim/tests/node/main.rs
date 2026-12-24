@@ -11,6 +11,7 @@ mod api;
 mod client;
 mod clock;
 mod crashes;
+mod five;
 mod lifecycle;
 mod losses;
 mod put;
@@ -31,7 +32,7 @@ use reel_env::{
 };
 use reel_sim::CrashKind;
 use reel_types::{ChunkId, NodeId};
-use reeld::Config;
+use reeld::{Config, SilenceLimits, StorageConfig};
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
@@ -62,16 +63,20 @@ fn builder(seed: u64) -> turmoil::Builder {
 fn config(node: usize, capacity: u64, part_size: u32) -> Config {
     let numbered = (1..).map(NodeId::new).zip(NODES);
     Config {
-        node_id: NodeId::new(node as u64 + 1),
         metadata_nodes: numbered
             .map(|(id, host)| (id, format!("{host}:9000")))
             .collect(),
         listen: (Ipv4Addr::UNSPECIFIED, 8080).into(),
-        grpc_listen: (Ipv4Addr::UNSPECIFIED, 9000).into(),
-        data_dir: DATA_DIR.into(),
-        capacity,
+        storage: Some(StorageConfig {
+            node_id: NodeId::new(node as u64 + 1),
+            address: None,
+            grpc_listen: (Ipv4Addr::UNSPECIFIED, 9000).into(),
+            data_dir: DATA_DIR.into(),
+            capacity,
+            snapshot_every: SNAPSHOT_EVERY,
+            silence: SilenceLimits::default(),
+        }),
         part_size,
-        snapshot_every: SNAPSHOT_EVERY,
     }
 }
 

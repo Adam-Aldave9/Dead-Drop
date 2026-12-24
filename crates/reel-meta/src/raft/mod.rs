@@ -7,12 +7,17 @@ mod clocks;
 mod group;
 mod group_metadata;
 mod hand_over;
+mod live_list;
 mod log_store;
+mod lost_nodes;
 mod metadata;
 #[cfg(feature = "sim")]
 mod mistake;
 mod network;
+mod remote_group;
+mod replacement;
 mod server;
+mod sightings;
 mod state_machine;
 mod store;
 #[cfg(test)]
@@ -32,12 +37,14 @@ use reel_env::Env;
 use reel_types::{Entry, InstanceId, NodeId, Outcome};
 use serde::{Deserialize, Serialize};
 
+pub use attendance::{InvalidLimits, SilenceLimits};
 pub use check_in::Profile;
 pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
 #[cfg(feature = "sim")]
-pub use mistake::Mistake;
+pub use mistake::{Members, Mistake};
+pub use remote_group::RemoteGroup;
 pub use state_machine::StateMachine;
 pub use store::RaftStorageError;
 use store::Store;

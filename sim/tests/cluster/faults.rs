@@ -4,10 +4,14 @@ use reel_sim::{CrashKind, dice::Dice, millis};
 use reel_types::NodeId;
 use serde::{Deserialize, Serialize};
 
-use crate::nodes::NODES;
+use crate::nodes::{FIVE, NODES};
 
 /// No fault comes after this.
 const LAST: Duration = Duration::from_secs(20);
+/// The most milliseconds that one of three nodes stays away after a crash.
+const AWAY: u64 = 3_000;
+/// The same for one of five, which is long enough to be marked Down.
+const LONG_AWAY: u64 = 9_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fault {
@@ -28,6 +32,13 @@ pub enum Event {
     CrashInDiskJob {
         node: NodeId,
         calls: u64,
+        crash: Crash,
+    },
+    /// The node dies and comes back with another disk. The first one is number 0, and one that it
+    /// has not had before is empty.
+    ChangeDisk {
+        node: NodeId,
+        disk: u32,
         crash: Crash,
     },
     /// Nothing that the first node of a pair sends reaches the second.
@@ -65,7 +76,9 @@ impl Fault {
     pub fn end(&self) -> Duration {
         self.at
             + match &self.event {
-                Event::Crash { crash, .. } | Event::CrashInDiskJob { crash, .. } => crash.down,
+                Event::Crash { crash, .. }
+                | Event::CrashInDiskJob { crash, .. }
+                | Event::ChangeDisk { crash, .. } => crash.down,
                 Event::Split { lasts, .. }
                 | Event::Delay { lasts, .. }
                 | Event::WrongClock { lasts, .. } => *lasts,
@@ -76,13 +89,21 @@ impl Fault {
 /// In order of time. Many faults come soon after another, because it takes several at once to
 /// expose most mistakes.
 pub fn draw(seed: u64) -> Vec<Fault> {
+    draw_for(&NODES, AWAY, seed)
+}
+
+pub fn draw_for_five(seed: u64) -> Vec<Fault> {
+    draw_for(&FIVE, LONG_AWAY, seed)
+}
+
+fn draw_for(nodes: &[NodeId], away: u64, seed: u64) -> Vec<Fault> {
     let dice = Dice::new(seed);
     // Only one clock may be wrong, because two that agree would pass for right.
     let wrong_clock = *dice.pick(&NODES);
     let mut faults = Vec::new();
     let mut at = dice.millis(0..5_000);
     while at < LAST {
-        let events = draw_events(&dice, wrong_clock);
+        let events = draw_events(&dice, nodes, away, wrong_clock);
         faults.extend(events.into_iter().map(|event| Fault { at, event }));
         let soon = dice.percent(40);
         at += dice.millis(if soon { 0..300 } else { 300..4_000 });
@@ -90,21 +111,54 @@ pub fn draw(seed: u64) -> Vec<Fault> {
     faults
 }
 
-fn draw_events(dice: &Dice, wrong_clock: NodeId) -> Vec<Event> {
+/// The same faults, and in half of the runs one node also loses its disk, up to three times. It is
+/// always the same node, because the metadata is only safe on two of the three.
+pub fn draw_with_lost_disks(seed: u64) -> Vec<Fault> {
+    lose_disks(&NODES, AWAY, seed, draw(seed))
+}
+
+pub fn draw_for_five_with_lost_disks(seed: u64) -> Vec<Fault> {
+    lose_disks(&FIVE, LONG_AWAY, seed, draw_for_five(seed))
+}
+
+fn lose_disks(nodes: &[NodeId], away: u64, seed: u64, mut faults: Vec<Fault>) -> Vec<Fault> {
+    let dice = Dice::new(!seed);
+    if dice.percent(50) {
+        let node = *dice.pick(nodes);
+        let losses = 0..dice.number(1..4);
+        let mut times: Vec<_> = losses.map(|_| dice.millis(0..20_000)).collect();
+        times.sort();
+        for (at, new) in times.into_iter().zip(1..) {
+            // Now and then an earlier disk comes back.
+            let disk = if dice.percent(20) {
+                dice.number(0..u64::from(new)) as u32
+            } else {
+                new
+            };
+            let crash = draw_crash(&dice, away);
+            let event = Event::ChangeDisk { node, disk, crash };
+            faults.push(Fault { at, event });
+        }
+        faults.sort_by_key(|fault| fault.at);
+    }
+    faults
+}
+
+fn draw_events(dice: &Dice, nodes: &[NodeId], away: u64, wrong_clock: NodeId) -> Vec<Event> {
     const LASTS: Range<u64> = 100..6_000;
-    let node = *dice.pick(&NODES);
-    let others = NODES.into_iter().filter(|other| *other != node);
+    let node = *dice.pick(nodes);
+    let others = nodes.iter().copied().filter(|other| *other != node);
     let others: Vec<_> = others.collect();
     let other = *dice.pick(&others);
     match dice.number(0..100) {
         0..25 => vec![Event::Crash {
             node,
-            crash: draw_crash(dice),
+            crash: draw_crash(dice, away),
         }],
         25..45 => vec![Event::CrashInDiskJob {
             node,
             calls: dice.number(0..400),
-            crash: draw_crash(dice),
+            crash: draw_crash(dice, away),
         }],
         // The power fails for all of them.
         45..53 => {
@@ -115,7 +169,7 @@ fn draw_events(dice: &Dice, wrong_clock: NodeId) -> Vec<Event> {
                     down: dice.millis(0..1_000),
                 },
             };
-            NODES.map(crash).into()
+            nodes.iter().copied().map(crash).collect()
         }
         53..65 => vec![Event::Split {
             links: vec![(node, other)],
@@ -141,9 +195,9 @@ fn draw_events(dice: &Dice, wrong_clock: NodeId) -> Vec<Event> {
     }
 }
 
-fn draw_crash(dice: &Dice) -> Crash {
+fn draw_crash(dice: &Dice, away: u64) -> Crash {
     Crash {
         kind: *dice.pick(&[CrashKind::Kill, CrashKind::PowerCut]),
-        down: dice.millis(0..3_000),
+        down: dice.millis(0..away),
     }
 }

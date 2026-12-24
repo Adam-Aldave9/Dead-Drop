@@ -115,11 +115,13 @@ td.number {
   color: var(--good);
 }
 
-.not_responding {
+.not_responding,
+.down {
   font-weight: bold;
 }
 
-.not_responding span {
+.not_responding span,
+.down span {
   color: var(--critical);
 }
 

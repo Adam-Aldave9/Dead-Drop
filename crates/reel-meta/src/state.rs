@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use reel_types::{
-    ClusterMap, Command, Entry, Epoch, MapChange, Object, Outcome, RequestId, Timestamp, Upload,
-    UploadId, Video, VideoId,
+    ClusterMap, Command, Entry, Epoch, LogPosition, MapChange, Outcome, RequestId, Timestamp,
+    Upload, UploadId, Video, VideoId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,9 @@ pub struct State {
     videos: BTreeMap<VideoId, Arc<Video>>,
     answers: BTreeMap<RequestId, Answer>,
     cluster_map: ClusterMap,
+    /// The last commit or delete. Snapshots from before milestone 3 do not have it.
+    #[serde(default)]
+    last_video_change: LogPosition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +34,9 @@ struct Answer {
     kept_until: Timestamp,
 }
 
-/// Gives the same result on every node, so it uses nothing but its arguments.
-pub fn apply(state: &mut State, entry: Entry) -> Outcome {
+/// Gives the same result on every node, so it uses nothing but its arguments. `position` is that of
+/// the entry.
+pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome {
     state.advance(entry.proposed_at);
     if let Some(answer) = state.answers.get(&entry.request_id) {
         return answer.outcome.clone();
@@ -48,8 +52,17 @@ pub fn apply(state: &mut State, entry: Entry) -> Outcome {
             title,
             media_type,
             object,
-        } => state.commit_video(upload_id, video_id, title, media_type, object),
-        Command::DeleteVideo { video_id } => state.delete_video(video_id),
+        } => {
+            let video = Video {
+                id: video_id,
+                title,
+                media_type,
+                created_at: state.now,
+                original: object,
+            };
+            state.commit_video(position, upload_id, video)
+        }
+        Command::DeleteVideo { video_id } => state.delete_video(position, video_id),
         Command::UpdateClusterMap { epoch, change } => state.update_cluster_map(epoch, change),
     };
     let answer = Answer {
@@ -83,6 +96,10 @@ impl State {
         &self.cluster_map
     }
 
+    pub fn last_video_change(&self) -> LogPosition {
+        self.last_video_change
+    }
+
     #[cfg(feature = "sim")]
     pub(crate) fn forget_answer(&mut self, request_id: RequestId) {
         self.answers.remove(&request_id);
@@ -108,11 +125,9 @@ impl State {
 
     fn commit_video(
         &mut self,
+        position: LogPosition,
         upload_id: UploadId,
-        id: VideoId,
-        title: String,
-        media_type: String,
-        original: Object,
+        video: Video,
     ) -> Outcome {
         let Some(upload) = self.uploads.get_mut(&upload_id) else {
             return Outcome::NoSuchUpload;
@@ -120,22 +135,20 @@ impl State {
         if let Some(committed) = upload.video {
             return Outcome::VideoCommitted(committed);
         }
+        let id = video.id;
         upload.video = Some(id);
-        let video = Video {
-            id,
-            title,
-            media_type,
-            created_at: self.now,
-            original,
-        };
         self.videos.insert(id, Arc::new(video));
+        self.last_video_change = position;
         Outcome::VideoCommitted(id)
     }
 
     /// The upload still remembers the video, so repeating its commit does not bring it back.
-    fn delete_video(&mut self, id: VideoId) -> Outcome {
+    fn delete_video(&mut self, position: LogPosition, id: VideoId) -> Outcome {
         match self.videos.remove(&id) {
-            Some(_) => Outcome::VideoDeleted(id),
+            Some(_) => {
+                self.last_video_change = position;
+                Outcome::VideoDeleted(id)
+            }
             None => Outcome::NoSuchVideo,
         }
     }

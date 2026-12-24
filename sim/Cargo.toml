@@ -30,7 +30,7 @@ reel-gateway.workspace = true
 reel-meta = { workspace = true, features = ["sim"] }
 reel-placement.workspace = true
 reel-rpc.workspace = true
-reel-storage.workspace = true
+reel-storage = { workspace = true, features = ["sim"] }
 reel-types.workspace = true
 reeld.workspace = true
 tempfile.workspace = true

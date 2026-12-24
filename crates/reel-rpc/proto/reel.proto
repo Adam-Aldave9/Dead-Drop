@@ -14,27 +14,36 @@ service Raft {
   rpc InstallSnapshot(stream SnapshotPart) returns (RaftAnswer);
 }
 
+// Answers about videos carry a position in the metadata log. Every change up to there is in them.
 service Metadata {
   rpc Propose(ProposeRequest) returns (ProposeReply);
   rpc GetVideo(GetVideoRequest) returns (GetVideoReply);
-  // One message for each video, because all of them can be too large for one.
-  rpc ListVideos(ListVideosRequest) returns (stream Video);
+  // The first message is the position. One follows for each video, because all of them can be too
+  // large for one.
+  rpc ListVideos(ListVideosRequest) returns (stream ListVideosPart);
   rpc GetUpload(GetUploadRequest) returns (GetUploadReply);
   // Every node sends this to the leader once a second.
   rpc CheckIn(CheckInRequest) returns (CheckInReply);
+  // Sent once a second by a node that is only a gateway. It never appears on the map.
+  rpc GetNews(NewsRequest) returns (News);
   // What the check-ins have told the leader. Any other node refuses.
   rpc GetClusterStatus(ClusterStatusRequest) returns (ClusterStatus);
+  // Every chunk that a video uses. Any other node than the leader refuses. The first message is the
+  // header, and the others carry the list. If the caller has the newest one, that is all it hears.
+  rpc GetLiveList(LiveListRequest) returns (stream LiveListPart);
 }
 
 // Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
 // and returns that map. A node with an older map fetches the newer one first. Get needs no such
-// check, because the hash proves that the bytes are right.
+// check, because the hash proves that the bytes are right, and Have only says where to Get them.
 service Chunks {
   // The first message is the header, and the others carry the chunk.
   rpc Put(stream PutPart) returns (PutReply);
   // The first message is the header. If the chunk is stored, the others carry it.
   rpc Get(GetRequest) returns (stream GetPart);
   rpc Confirm(ConfirmRequest) returns (ConfirmReply);
+  // Unlike Confirm, this does not count as a use by an upload.
+  rpc Have(HaveRequest) returns (HaveReply);
 }
 
 message IdentifyRequest {}
@@ -105,6 +114,7 @@ message ProposeReply {
     // The epoch of the current map.
     uint64 wrong_epoch = 7;
   }
+  uint64 position = 8;
 }
 
 message NoSuchUpload {}
@@ -117,9 +127,17 @@ message GetVideoRequest {
 
 message GetVideoReply {
   optional Video video = 1;
+  uint64 position = 2;
 }
 
 message ListVideosRequest {}
+
+message ListVideosPart {
+  oneof part {
+    uint64 position = 1;
+    Video video = 2;
+  }
+}
 
 message GetUploadRequest {
   bytes id = 1;
@@ -146,14 +164,24 @@ message Counters {
 
 message CheckInReply {
   oneof answer {
-    UpToDate up_to_date = 1;
-    ClusterMap newer_map = 2;
+    News news = 1;
     // The other instance that has the node's number.
-    bytes number_taken = 3;
+    bytes number_taken = 2;
   }
 }
 
-message UpToDate {}
+message NewsRequest {
+  // The epoch of the newest map that the node has.
+  uint64 epoch = 1;
+}
+
+message News {
+  // Empty if the node has the newest map already.
+  optional ClusterMap newer_map = 1;
+  repeated uint64 suspects = 2;
+  // The position of the last commit or delete.
+  uint64 last_video_change = 3;
+}
 
 message ClusterStatusRequest {}
 
@@ -175,7 +203,32 @@ enum Health {
   HEALTH_RESPONDING = 1;
   HEALTH_NOT_RESPONDING = 2;
   HEALTH_UNKNOWN = 3;
+  HEALTH_DOWN = 4;
 }
+
+message LiveListRequest {
+  // The version of the list that the caller has.
+  optional uint64 known = 1;
+}
+
+message LiveListPart {
+  oneof part {
+    LiveListHeader header = 1;
+    // The IDs of the chunks one after another, in order.
+    bytes data = 2;
+    // The caller has the newest list already.
+    Unchanged unchanged = 3;
+  }
+}
+
+message LiveListHeader {
+  // The position of the last commit or delete.
+  uint64 version = 1;
+  // In bytes.
+  uint64 size = 2;
+}
+
+message Unchanged {}
 
 message CheckInStatus {
   uint64 millis_ago = 1;
@@ -196,6 +249,13 @@ message Node {
   string address = 3;
   uint64 capacity = 4;
   string failure_domain = 5;
+  NodeState state = 6;
+}
+
+enum NodeState {
+  NODE_STATE_UNSPECIFIED = 0;
+  NODE_STATE_UP = 1;
+  NODE_STATE_DOWN = 2;
 }
 
 message Upload {
@@ -246,6 +306,8 @@ enum PutResult {
 
 message GetRequest {
   bytes id = 1;
+  // A node sends only so many bytes a second for repair.
+  bool for_repair = 2;
 }
 
 message GetPart {
@@ -282,4 +344,13 @@ message StoredSizes {
 // Empty if the chunk is not stored.
 message StoredSize {
   optional uint32 size = 1;
+}
+
+message HaveRequest {
+  repeated bytes ids = 1;
+}
+
+message HaveReply {
+  // One for each ID, in the same order.
+  repeated bool stored = 1;
 }

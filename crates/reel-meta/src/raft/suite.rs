@@ -12,7 +12,7 @@ use openraft::{
 use reel_env::Env;
 use reel_types::{
     ChunkId, ClusterMap, Command, Entry, Epoch, FailureDomain, InstanceId, MapChange, Node, NodeId,
-    Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use tempfile::TempDir;
 
@@ -60,6 +60,7 @@ fn node() -> Node {
         address: "reeld-1:7000".into(),
         capacity: 1_000,
         failure_domain: FailureDomain::new("rack-1"),
+        state: NodeState::Up,
     }
 }
 

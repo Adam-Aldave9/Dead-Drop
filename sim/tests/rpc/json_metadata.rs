@@ -8,8 +8,8 @@ use std::{
 use reel_env::Env;
 use reel_meta::{State, apply};
 use reel_types::{
-    Change, Command, Entry, Metadata, Outcome, Reply, RequestId, StoreError, Upload, UploadId,
-    Video, VideoId,
+    Change, Command, Entry, LogPosition, Metadata, Outcome, Reply, RequestId, StoreError, Upload,
+    UploadId, Video, VideoId,
 };
 
 const PATH: &str = "/data/metadata.json";
@@ -76,7 +76,7 @@ impl Metadata for JsonMetadata {
         Box::pin(async move {
             let mut state = self.state.lock().unwrap();
             let mut next = state.clone();
-            let outcome = apply(&mut next, entry);
+            let outcome = apply(&mut next, LogPosition::default(), entry);
             self.save(&next)
                 .map_err(|error| StoreError::Failed(error.into()))?;
             *state = next;

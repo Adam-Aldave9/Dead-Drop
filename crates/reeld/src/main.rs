@@ -4,13 +4,14 @@ use std::{
     io::{self, IsTerminal},
     net::SocketAddr,
     path::PathBuf,
+    time::Duration,
 };
 
 use anyhow::{Context, bail};
 use clap::Parser;
 use reel_env::Env;
 use reel_types::{MAX_CHUNK_SIZE, NodeId};
-use reeld::Config;
+use reeld::{Config, SilenceLimits, StorageConfig};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -21,12 +22,21 @@ const SNAPSHOT_EVERY: u64 = 5_000;
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    /// This node's number, from the list of metadata nodes. It keeps the number for good.
-    #[arg(long, env = "REEL_NODE_ID", value_name = "NUMBER")]
-    node_id: u64,
+    /// This node's number, which it keeps for good. If it is on the list of metadata nodes, the
+    /// node keeps metadata as well as chunks. A node without a number stores nothing and is only a
+    /// gateway.
+    #[arg(
+        long,
+        env = "REEL_NODE_ID",
+        value_name = "NUMBER",
+        requires = "data_dir",
+        requires = "capacity"
+    )]
+    node_id: Option<u64>,
 
-    /// The number and gRPC address of each node, such as 1=reeld-1:9000,2=reeld-2:9000. The
-    /// list must be the same on every node, and node 1 must be on it.
+    /// The number and gRPC address of each node that keeps metadata, such as
+    /// 1=reeld-1:9000,2=reeld-2:9000. The list must be the same on every node, and node 1 must be
+    /// on it.
     #[arg(
         long,
         env = "REEL_METADATA_NODES",
@@ -36,6 +46,16 @@ struct Args {
         value_parser = metadata_node
     )]
     metadata_nodes: Vec<(NodeId, String)>,
+
+    /// Where the other nodes reach this one, such as reeld-4:9000. A node on the list of metadata
+    /// nodes does not need it.
+    #[arg(
+        long,
+        env = "REEL_ADDRESS",
+        value_name = "HOST:PORT",
+        requires = "node_id"
+    )]
+    address: Option<String>,
 
     /// Address to serve HTTP on. Reel has no user accounts, so keep it private.
     #[arg(long, env = "REEL_LISTEN", default_value = "127.0.0.1:8080")]
@@ -47,12 +67,37 @@ struct Args {
 
     /// Folder for everything the node stores. It must exist, and only one node can use it.
     #[arg(long, env = "REEL_DATA_DIR")]
-    data_dir: PathBuf,
+    data_dir: Option<PathBuf>,
 
     /// The most bytes of video to keep. Set it below the size of the disk, because the
     /// node cannot check that, and metadata needs room too.
-    #[arg(long, env = "REEL_CAPACITY", value_name = "BYTES")]
-    capacity: u64,
+    #[arg(
+        long,
+        env = "REEL_CAPACITY",
+        value_name = "BYTES",
+        requires = "node_id"
+    )]
+    capacity: Option<u64>,
+
+    /// Gateways try a node last once it has been silent for this long. It must be the same on
+    /// every metadata node.
+    #[arg(
+        long,
+        env = "REEL_SUSPECT_AFTER",
+        value_name = "SECONDS",
+        default_value_t = 5
+    )]
+    suspect_after: u64,
+
+    /// A node that has been silent for this long is marked Down, and its chunks belong to other
+    /// nodes until it returns. It must be the same on every metadata node.
+    #[arg(
+        long,
+        env = "REEL_DOWN_AFTER",
+        value_name = "SECONDS",
+        default_value_t = 600
+    )]
+    down_after: u64,
 }
 
 fn metadata_node(text: &str) -> Result<(NodeId, String), String> {
@@ -82,15 +127,25 @@ async fn main() -> anyhow::Result<()> {
     start_logging();
 
     let shutdown = shutdown_signal().context("cannot listen for shutdown signals")?;
+    let [suspect_after, down_after] =
+        [args.suspect_after, args.down_after].map(Duration::from_secs);
+    let silence = SilenceLimits::new(suspect_after, down_after)?;
+    // clap has made sure that a node with a number has the other two as well.
+    let storage = args.node_id.zip(args.data_dir).zip(args.capacity);
+    let storage = storage.map(|((node_id, data_dir), capacity)| StorageConfig {
+        node_id: NodeId::new(node_id),
+        address: args.address,
+        grpc_listen: args.grpc_listen,
+        data_dir,
+        capacity,
+        snapshot_every: SNAPSHOT_EVERY,
+        silence,
+    });
     let config = Config {
-        node_id: NodeId::new(args.node_id),
         metadata_nodes: all_different(args.metadata_nodes)?,
         listen: args.listen,
-        grpc_listen: args.grpc_listen,
-        data_dir: args.data_dir,
-        capacity: args.capacity,
+        storage,
         part_size: MAX_CHUNK_SIZE,
-        snapshot_every: SNAPSHOT_EVERY,
     };
     reeld::run(Env::real(), config, shutdown).await
 }

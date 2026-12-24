@@ -17,12 +17,13 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_meta::GroupMetadata;
-use reel_rpc::{ClusterChunks, KnownMap};
+use reel_rpc::ClusterChunks;
 use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
     Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
 };
+
+use crate::nodes::Group;
 
 pub const HTTP_PORT: u16 = 8080;
 /// The usual size of every part but the last.
@@ -78,8 +79,8 @@ impl Gateway {
     pub async fn start(
         &self,
         env: &Env,
-        metadata: Arc<GroupMetadata>,
-        map: Arc<KnownMap>,
+        metadata: Arc<dyn Group>,
+        chunks: Arc<ClusterChunks>,
     ) -> io::Result<()> {
         let address = (Ipv4Addr::UNSPECIFIED, HTTP_PORT).into();
         let clients = Arc::<Clients>::default();
@@ -89,7 +90,6 @@ impl Gateway {
             accepted: 0,
             clients,
         };
-        let chunks = ClusterChunks::new(env.clone(), map);
         let cluster = Arc::clone(&metadata);
         let metadata = Watched {
             metadata,
@@ -97,7 +97,7 @@ impl Gateway {
         };
         let router = reel_gateway::router(
             env.clone(),
-            Arc::new(chunks),
+            chunks,
             Arc::new(metadata),
             cluster,
             self.part_size,
@@ -140,7 +140,7 @@ fn find_files(env: &Env, folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<
 
 /// Notes every manifest before it is proposed.
 struct Watched {
-    metadata: Arc<GroupMetadata>,
+    metadata: Arc<dyn Group>,
     proposals: Proposals,
 }
 

@@ -73,8 +73,10 @@ pub struct NodeStatus {
 #[serde(rename_all = "snake_case")]
 pub enum Health {
     Responding,
-    /// It has not checked in for 5 seconds.
+    /// It has not checked in for a while, 5 seconds unless a setting says otherwise.
     NotResponding,
+    /// It has been silent for so long that the cluster map says so. It gets no chunks.
+    Down,
     /// There is no leader, or a new one that has not heard from the node yet.
     Unknown,
 }
@@ -137,6 +139,7 @@ mod tests {
                 node(1, Health::Responding, Some(last_check_in)),
                 node(2, Health::NotResponding, None),
                 node(3, Health::Unknown, None),
+                node(4, Health::Down, None),
             ],
         };
         let last_check_in = json!({
@@ -161,6 +164,7 @@ mod tests {
                 node(1, "responding", last_check_in),
                 node(2, "not_responding", json!(null)),
                 node(3, "unknown", json!(null)),
+                node(4, "down", json!(null)),
             ],
         });
         assert_eq!(serde_json::to_value(status).unwrap(), expected);

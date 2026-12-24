@@ -5,7 +5,10 @@
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use reel_env::Env;
@@ -225,6 +228,59 @@ async fn the_counters_say_what_is_stored_and_was_read() {
     drop(store);
     expected.reads = 0;
     assert_eq!(open(&folder, NO_LIMIT).await.counters(), expected);
+}
+
+#[tokio::test]
+async fn a_closed_store_only_reads() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder, NO_LIMIT).await;
+    let (id, data) = chunk(1, 10);
+    store.put(id, data.clone()).await.unwrap();
+    store.close().await.unwrap();
+
+    let closed = |result| matches!(result, Err(StoreError::Unavailable(_)));
+    assert!(closed(store.put(id, data.clone()).await));
+    assert!(closed(store.delete(id).await));
+    assert!(closed(store.confirm(vec![id]).await.map(drop)));
+    assert!(closed(store.have(vec![id]).await.map(drop)));
+    assert_eq!(store.get(id).await.unwrap(), data);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_start_uses_the_saved_ages_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let ages = folder.path().join("ages.json");
+    let store = open(&folder, NO_LIMIT).await;
+    let [(old, old_data), (new, new_data), (gone, _)] = [1, 2, 3].map(|fill| chunk(fill, 10));
+    store.put(old, old_data).await.unwrap();
+    store.put(new, new_data).await.unwrap();
+    drop(store);
+
+    let day = Duration::from_hours(24);
+    let saved = format!(r#"{{"{old}":{0},"{gone}":{0}}}"#, day.as_millis());
+    write(&ages, saved.as_bytes());
+    let store = open(&folder, NO_LIMIT).await;
+    assert!(store.unused_for(old) >= Some(day));
+    assert!(store.unused_for(new).unwrap() < day);
+    assert_eq!(store.unused_for(gone), None);
+    drop(store);
+
+    let store = open(&folder, NO_LIMIT).await;
+    assert!(store.unused_for(old).unwrap() < day);
+    drop(store);
+
+    for damaged in [
+        "",
+        "[]",
+        &saved[..saved.len() - 1],
+        &saved.replace(':', ":-"),
+    ] {
+        write(&ages, damaged.as_bytes());
+        let store = open(&folder, NO_LIMIT).await;
+        assert!(store.unused_for(old).unwrap() < day, "{damaged}");
+        assert!(!names(folder.path()).contains(&"ages.json".to_owned()));
+    }
 }
 
 #[tokio::test]

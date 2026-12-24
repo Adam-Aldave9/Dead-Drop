@@ -3,8 +3,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -12,7 +13,11 @@ use reel_env::{DirEntry, EntryKind};
 use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, Reply, StoreError};
 use tracing::{error, info, warn};
 
-use crate::{DataDir, OpenError, data_dir::ensure_folder, index::Index};
+use crate::{
+    DataDir, OpenError, ages,
+    data_dir::ensure_folder,
+    index::{Index, LastUse},
+};
 
 const FOLDERS: usize = 256;
 
@@ -25,14 +30,21 @@ pub struct ChunkStore {
 struct Files {
     data_dir: DataDir,
     index: Mutex<Index>,
-    /// Held while a chunk in the folder is written or deleted.
+    /// Held while a chunk in the folder is written or deleted, and while the node says whether it
+    /// has one.
     folders: [Mutex<()>; FOLDERS],
+    /// Changes only while all folders are locked.
+    closed: AtomicBool,
     reads: AtomicU64,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0} bytes are too many for one chunk")]
 struct TooLarge(usize);
+
+#[derive(Debug, thiserror::Error)]
+#[error("the chunk store is closed")]
+struct Closed;
 
 impl ChunkStore {
     /// `capacity` is the most bytes of chunks to keep. It must leave room on the disk
@@ -45,6 +57,25 @@ impl ChunkStore {
         Ok(Self {
             files: Arc::new(files),
         })
+    }
+
+    /// Saves how long no upload has used each chunk, for the next start. From then on the store
+    /// takes no writes and answers no questions, because those would change what it has saved.
+    pub async fn close(&self) -> Result<(), StoreError> {
+        self.run(Files::close).await
+    }
+
+    /// Whether each chunk is safely stored. Unlike [`confirm`](Chunks::confirm), this does not
+    /// count as a use by an upload.
+    pub async fn have(&self, ids: Vec<ChunkId>) -> Result<Vec<bool>, StoreError> {
+        self.run(move |files| files.answer(&ids, |index, id| index.size(id).is_some()))
+            .await
+    }
+
+    /// How long no upload has used the chunk, or `None` if it is not stored. The time that the
+    /// node was off does not count.
+    pub fn unused_for(&self, id: ChunkId) -> Option<Duration> {
+        self.files.index().age(id, self.files.now())
     }
 
     pub async fn delete(&self, id: ChunkId) -> Result<(), StoreError> {
@@ -88,10 +119,9 @@ impl Chunks for ChunkStore {
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
-        Box::pin(async move {
-            let index = self.files.index();
-            Ok(ids.into_iter().map(|id| index.size(id)).collect())
-        })
+        Box::pin(
+            self.run(move |files| files.answer(&ids, |index, id| index.mark_used(id, files.now()))),
+        )
     }
 }
 
@@ -113,14 +143,24 @@ impl Files {
             disk.sync_dir(folder)?;
         }
 
-        let mut index = Index::new(capacity);
+        let mut found = Vec::new();
         for folder in &folders {
             for entry in disk.read_dir(folder)? {
                 match chunk_file(&chunks, &entry) {
-                    Some((id, size)) => index.insert(id, size),
+                    Some(chunk) => found.push(chunk),
                     None => warn!(path = %entry.path.display(), "ignoring what is not a chunk"),
                 }
             }
+        }
+
+        // Comes last, so that a start that fails before this leaves the ages to the next one.
+        let ages = ages::take(&data_dir)?;
+        let now = now(&data_dir);
+        let mut index = Index::new(capacity);
+        for (id, size) in found {
+            // Without a saved age, the chunk counts as just used.
+            let age = ages.get(&id).copied().unwrap_or_default();
+            index.insert(id, size, LastUse::before(now, age));
         }
         info!(
             chunks = index.len(),
@@ -132,8 +172,42 @@ impl Files {
             data_dir,
             index: Mutex::new(index),
             folders: [const { Mutex::new(()) }; FOLDERS],
+            closed: AtomicBool::new(false),
             reads: AtomicU64::new(0),
         })
+    }
+
+    fn close(&self) -> Result<(), StoreError> {
+        let folders: Vec<_> = self.folders.iter().map(lock).collect();
+        self.closed.store(true, Ordering::Relaxed);
+        drop(folders);
+        let ages = self.index().ages(self.now());
+        let chunks = ages.len();
+        ages::save(&self.data_dir, ages).map_err(store_error)?;
+        info!(chunks, "saved the chunk ages");
+        Ok(())
+    }
+
+    /// Asks about each chunk while its folder is locked. It locks every folder only once, because
+    /// it may have to wait for a write each time.
+    fn answer<T: Default>(
+        &self,
+        ids: &[ChunkId],
+        ask: impl Fn(&mut Index, ChunkId) -> T,
+    ) -> Result<Vec<T>, StoreError> {
+        let mut answers: Vec<_> = ids.iter().map(|_| T::default()).collect();
+        let mut asked: Vec<_> = ids.iter().zip(&mut answers).collect();
+        asked.sort_unstable_by_key(|(id, _)| **id);
+        for same_folder in asked.chunk_by_mut(|(a, _), (b, _)| folder(**a) == folder(**b)) {
+            let Some((first, _)) = same_folder.first() else {
+                continue;
+            };
+            let _folder = self.lock_folder(**first)?;
+            for (id, answer) in same_folder {
+                **answer = ask(&mut self.index(), **id);
+            }
+        }
+        Ok(answers)
     }
 
     fn put(&self, id: ChunkId, data: &[u8]) -> Result<(), StoreError> {
@@ -143,10 +217,13 @@ impl Files {
             return Err(StoreError::WrongHash(id));
         }
 
-        let _folder = self.lock_folder(id);
+        let _folder = self.lock_folder(id)?;
         if self.index().size(id).is_some() {
             match self.load(id) {
-                Ok(Some(_)) => return Ok(()),
+                Ok(Some(_)) => {
+                    self.index().mark_used(id, self.now());
+                    return Ok(());
+                }
                 Ok(None) => self.forget_damaged(id),
                 Err(error) => warn!(chunk = %id, %error, "replacing a chunk that cannot be read"),
             }
@@ -158,7 +235,7 @@ impl Files {
         let mut index = self.index();
         index.end_write(size);
         written.map_err(store_error)?;
-        index.insert(id, size);
+        index.insert(id, size, LastUse::at(self.now()));
         Ok(())
     }
 
@@ -177,7 +254,7 @@ impl Files {
             return Ok(data);
         }
         // Another request may have replaced or deleted the copy since, so look again.
-        let _folder = self.lock_folder(id);
+        let _folder = self.lock_folder(id)?;
         if let Some(data) = self.load(id).map_err(store_error)? {
             return Ok(data);
         }
@@ -201,7 +278,7 @@ impl Files {
     }
 
     fn delete(&self, id: ChunkId) -> Result<(), StoreError> {
-        let _folder = self.lock_folder(id);
+        let _folder = self.lock_folder(id)?;
         self.index().remove(id);
         let path = chunk_path(&self.data_dir.chunks(), id);
         // No sync: after a power cut the chunk may be back, but it is still whole.
@@ -221,15 +298,33 @@ impl Files {
     }
 
     fn index(&self) -> MutexGuard<'_, Index> {
-        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.index)
     }
 
-    fn lock_folder(&self, id: ChunkId) -> MutexGuard<'_, ()> {
-        let [first_byte, ..] = *id.as_bytes();
-        self.folders[usize::from(first_byte)]
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock_folder(&self, id: ChunkId) -> Result<MutexGuard<'_, ()>, StoreError> {
+        let folder = lock(&self.folders[folder(id)]);
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(StoreError::Unavailable(Closed.into()));
+        }
+        Ok(folder)
     }
+
+    fn now(&self) -> Instant {
+        now(&self.data_dir)
+    }
+}
+
+fn now(data_dir: &DataDir) -> Instant {
+    data_dir.env.clock.instant().into_std()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn folder(id: ChunkId) -> usize {
+    let [first_byte, ..] = *id.as_bytes();
+    first_byte.into()
 }
 
 fn chunk_path(chunks: &Path, id: ChunkId) -> PathBuf {

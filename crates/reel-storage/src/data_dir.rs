@@ -77,22 +77,36 @@ impl DataDir {
             data_dir.replace(&data_dir.format_path(), &format)?;
         }
         ensure_folder(disk.as_ref(), &data_dir.chunks())?;
-        disk.sync_dir(&data_dir.root)?;
+        data_dir.sync()?;
         Ok(data_dir)
     }
 
     fn format(&self) -> Result<Option<Format>, OpenError> {
-        let file = match self.env.disk.open(&self.format_path()) {
+        let json = self.read(&self.format_path())?;
+        Ok(json.map(|json| serde_json::from_slice(&json)).transpose()?)
+    }
+
+    /// Returns `None` if there is no such file.
+    pub(crate) fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let file = match self.env.disk.open(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             file => file?,
         };
-        let mut json = vec![0; usize::try_from(file.size()?).map_err(io::Error::other)?];
-        file.read_at(0, &mut json)?;
-        Ok(Some(serde_json::from_slice(&json)?))
+        let mut data = vec![0; usize::try_from(file.size()?).map_err(io::Error::other)?];
+        file.read_at(0, &mut data)?;
+        Ok(Some(data))
+    }
+
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        self.env.disk.sync_dir(&self.root)
     }
 
     fn format_path(&self) -> PathBuf {
         self.root.join("format.json")
+    }
+
+    pub(crate) fn ages_path(&self) -> PathBuf {
+        self.root.join("ages.json")
     }
 
     fn tmp(&self) -> PathBuf {

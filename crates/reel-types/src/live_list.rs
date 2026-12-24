@@ -43,8 +43,16 @@ impl LiveList {
     }
 
     pub fn chunks(&self) -> impl Iterator<Item = ChunkId> {
-        let (ids, _) = self.chunks.as_chunks::<ID_SIZE>();
-        ids.iter().copied().map(ChunkId::from_bytes)
+        self.ids().iter().copied().map(ChunkId::from_bytes)
+    }
+
+    pub fn contains(&self, chunk: ChunkId) -> bool {
+        self.ids().binary_search(chunk.as_bytes()).is_ok()
+    }
+
+    fn ids(&self) -> &[[u8; ID_SIZE]] {
+        let (ids, _) = self.chunks.as_chunks();
+        ids
     }
 }
 
@@ -59,9 +67,12 @@ mod tests {
         let list = LiveList::new(version, ids.into());
         let sorted = [1, 2, 3].map(|byte| ChunkId::from_bytes([byte; 32]));
         assert_eq!(list.chunks().collect::<Vec<_>>(), sorted);
+        let contained = (0..=4).filter(|byte| list.contains(ChunkId::from_bytes([*byte; 32])));
+        assert_eq!(contained.collect::<Vec<_>>(), [1, 2, 3]);
         let copy = LiveList::from_bytes(version, list.as_bytes().clone());
         assert_eq!(copy, Some(list));
         let empty = LiveList::new(version, Vec::new());
+        assert!(!empty.contains(sorted[0]));
         assert_eq!(LiveList::from_bytes(version, Bytes::new()), Some(empty));
     }
 

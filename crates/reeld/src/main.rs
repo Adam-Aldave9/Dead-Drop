@@ -8,10 +8,10 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use reel_env::Env;
-use reel_types::{MAX_CHUNK_SIZE, NodeId};
-use reeld::{Config, SilenceLimits, StorageConfig};
+use reel_types::{GarbageLimits, MAX_CHUNK_SIZE, NodeId};
+use reeld::{Config, Deletion, SilenceLimits, StorageConfig};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -98,6 +98,31 @@ struct Args {
         default_value_t = 600
     )]
     down_after: u64,
+
+    /// What to do with the chunks that this node no longer needs.
+    #[arg(long, env = "REEL_DELETION", value_enum, default_value_t)]
+    deletion: DeletionMode,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+enum DeletionMode {
+    /// Keep them.
+    #[default]
+    Off,
+    /// Keep them, and log which ones could go.
+    Report,
+    /// Delete them once nothing can need them any more.
+    Delete,
+}
+
+impl From<DeletionMode> for Deletion {
+    fn from(mode: DeletionMode) -> Self {
+        match mode {
+            DeletionMode::Off => Self::Off,
+            DeletionMode::Report => Self::Report,
+            DeletionMode::Delete => Self::Delete,
+        }
+    }
 }
 
 fn metadata_node(text: &str) -> Result<(NodeId, String), String> {
@@ -140,6 +165,8 @@ async fn main() -> anyhow::Result<()> {
         capacity,
         snapshot_every: SNAPSHOT_EVERY,
         silence,
+        deletion: args.deletion.into(),
+        garbage: GarbageLimits::default(),
     });
     let config = Config {
         metadata_nodes: all_different(args.metadata_nodes)?,

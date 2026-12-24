@@ -36,7 +36,7 @@ use reel_rpc::{
     RemoteMetadata, RemoteRaft, RpcError, Services,
 };
 use reel_sim::trace;
-use reel_storage::{ChunkStore, DataDir};
+use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, LiveList,
     LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, News, NodeChunks, NodeId, Object,
@@ -62,7 +62,8 @@ async fn open_stores(env: &Env, capacity: u64) -> (Arc<ChunkStore>, Arc<JsonMeta
     }
     env.disk.sync_dir(Path::new("/")).unwrap();
     let data_dir = DataDir::open(env.clone(), ROOT.into()).await.unwrap();
-    let chunks = ChunkStore::open(data_dir, capacity).await.unwrap();
+    let chunks = ChunkStore::open(data_dir, capacity, Deletion::Off);
+    let chunks = chunks.await.unwrap();
     let metadata = JsonMetadata::open(env.clone());
     (Arc::new(chunks), Arc::new(metadata))
 }

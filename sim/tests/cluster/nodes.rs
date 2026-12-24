@@ -30,8 +30,8 @@ use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Repair};
 use reel_types::{
-    ChunkId, Chunks, Counters, FailureDomain, InstanceId, LiveLists, Metadata, Node as MapNode,
-    NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
+    ChunkId, Chunks, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists, Metadata,
+    Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -328,6 +328,7 @@ impl Node {
             live_lists: Arc::clone(&running.group) as Arc<_>,
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
+            limits: GarbageLimits::default(),
         };
         repair.keep_repairing().await
     }
@@ -358,6 +359,7 @@ impl Node {
             nodes,
             snapshot_every: SNAPSHOT_EVERY,
             silence: self.silence,
+            garbage: GarbageLimits::default(),
         };
         let env = self.env.clone();
         Ok(match self.mistake {

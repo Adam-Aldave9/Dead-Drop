@@ -23,7 +23,7 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_sim::runs::on_every_core;
-use reel_storage::{ChunkStore, DataDir, OpenError};
+use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
 use reel_types::{ChunkId, Chunks, NodeChunks, StoreError, Timestamp};
 
 const ROOT: &str = "/data";
@@ -93,7 +93,7 @@ where
 
 async fn open(env: &Env) -> Result<ChunkStore, OpenError> {
     let data_dir = DataDir::open(env.clone(), ROOT.into()).await?;
-    ChunkStore::open(data_dir, u64::MAX).await
+    ChunkStore::open(data_dir, u64::MAX, Deletion::Delete).await
 }
 
 fn chunk(number: u8) -> (ChunkId, Bytes) {
@@ -105,10 +105,13 @@ fn id(number: u8) -> ChunkId {
     chunk(number).0
 }
 
+fn hours(time: Duration) -> u64 {
+    (time.as_secs_f64() / HOUR.as_secs_f64()).round() as u64
+}
+
 /// The hours for which no upload has used the chunk.
 fn age(store: &ChunkStore, number: u8) -> Option<u64> {
-    let unused_for = store.unused_for(id(number))?;
-    Some((unused_for.as_secs_f64() / HOUR.as_secs_f64()).round() as u64)
+    store.unused_for(id(number)).map(hours)
 }
 
 const CHUNKS: u8 = 4;
@@ -122,6 +125,8 @@ enum Step {
     Have(Vec<u8>),
     Get(u8),
     Delete(u8),
+    /// Deletes the chunk only if no upload has used it for so long that repair could have made it.
+    DeleteUnused(u8),
     Wait(u64),
     /// The node stops cleanly and is off for some hours.
     Stop {
@@ -143,6 +148,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         3 => chunks().prop_map(Step::Have),
         2 => chunk().prop_map(Step::Get),
         2 => chunk().prop_map(Step::Delete),
+        4 => chunk().prop_map(Step::DeleteUnused),
         6 => (1..30_u64).prop_map(Step::Wait),
         2 => (0..30_u64, any::<bool>()).prop_map(|(off, power_cut)| Step::Stop { off, power_cut }),
         1 => any::<bool>().prop_map(|power_cut| Step::Crash { power_cut }),
@@ -199,7 +205,10 @@ async fn take_steps(env: &Env, steps: &mut VecDeque<Step>, expected: &mut Expect
             }
             Step::Fetch(number) => {
                 let (id, data) = chunk(number);
-                store.put_fetched(id, data).await.unwrap();
+                store
+                    .put_fetched(id, data, HOUR * UNUSED as u32)
+                    .await
+                    .unwrap();
                 expected.ages.entry(number).or_insert(UNUSED);
                 expected.deleted.remove(&number);
             }
@@ -226,8 +235,24 @@ async fn take_steps(env: &Env, steps: &mut VecDeque<Step>, expected: &mut Expect
                 Err(error) => panic!("{error:?}"),
             },
             Step::Delete(number) => {
-                store.delete(id(number)).await.unwrap();
+                let deleted = store.delete_if(id(number), |_| Decision::Delete).await;
+                assert!(deleted.unwrap());
                 if expected.ages.remove(&number).is_some() {
+                    expected.deleted.insert(number);
+                }
+            }
+            Step::DeleteUnused(number) => {
+                let deleted = store.delete_if(id(number), |unused_for| {
+                    if unused_for.map(hours) >= Some(UNUSED) {
+                        Decision::Delete
+                    } else {
+                        Decision::Keep
+                    }
+                });
+                let is_unused = expected.ages.get(&number) >= Some(&UNUSED);
+                assert_eq!(deleted.await.unwrap(), is_unused);
+                if is_unused {
+                    expected.ages.remove(&number);
                     expected.deleted.insert(number);
                 }
             }
@@ -290,7 +315,10 @@ fn a_damaged_copy_that_repair_replaces_keeps_its_age() {
         file.write_at(0, b"damaged").unwrap();
         file.sync().unwrap();
 
-        store.put_fetched(id, data.clone()).await.unwrap();
+        store
+            .put_fetched(id, data.clone(), HOUR * UNUSED as u32)
+            .await
+            .unwrap();
         assert_eq!(age(&store, 1), Some(3));
         assert_eq!(store.get(id).await.unwrap(), data);
         true

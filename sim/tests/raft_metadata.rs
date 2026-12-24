@@ -28,8 +28,8 @@ use reel_env::{
 use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits};
 use reel_rpc::{KnownMap, MetadataServices, Services};
 use reel_types::{
-    Change, ChunkId, Chunks, Metadata, NodeChunks, NodeId, Object, Outcome, Reply, RequestId,
-    StoreError,
+    Change, ChunkId, Chunks, GarbageLimits, Metadata, NodeChunks, NodeId, Object, Outcome, Reply,
+    RequestId, StoreError,
 };
 use tokio::sync::Notify;
 
@@ -74,6 +74,7 @@ async fn start(env: &Env) -> Arc<RaftMetadata> {
         nodes: [(NodeId::new(1), "node:9000".into())].into(),
         snapshot_every: 5_000,
         silence: SilenceLimits::default(),
+        garbage: GarbageLimits::default(),
     };
     let metadata = RaftMetadata::open(env.clone(), ROOT.into(), settings);
     let metadata = Arc::new(metadata.await.unwrap());

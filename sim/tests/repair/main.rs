@@ -35,10 +35,10 @@ use reel_env::{
 use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
 use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, DataDir, Repair};
+use reel_storage::{ChunkStore, DataDir, Deletion, Repair};
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, LiveList, LiveLists,
-    LogPosition, Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError,
+    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, GarbageLimits, InstanceId, LiveList,
+    LiveLists, LogPosition, Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError,
 };
 use turmoil::Sim;
 
@@ -194,7 +194,7 @@ impl Node {
         self.env.disk.sync_dir(Path::new("/"))?;
         self.intact.replace(self.look_for_chunks());
         let data_dir = DataDir::open(self.env.clone(), ROOT.into()).await?;
-        let store = ChunkStore::open(data_dir, self.capacity.get()).await?;
+        let store = ChunkStore::open(data_dir, self.capacity.get(), Deletion::Off).await?;
         for (id, data) in self.first_chunks.take() {
             store.put(id, data).await?;
         }
@@ -223,6 +223,7 @@ impl Node {
             live_lists: Arc::clone(&self.leader) as Arc<_>,
             chunks: Arc::new(ClusterChunks::new(self.env.clone(), Arc::clone(&map))),
             map: Arc::clone(&map),
+            limits: GarbageLimits::default(),
         };
         self.running.replace(Some(Running { store, map }));
         tokio::select! {

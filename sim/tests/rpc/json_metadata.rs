@@ -2,18 +2,16 @@ use std::{
     io,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use reel_env::Env;
 use reel_meta::{State, apply};
 use reel_types::{
-    Change, Command, Entry, LogPosition, Metadata, Outcome, Reply, RequestId, StoreError, Upload,
-    UploadId, Video, VideoId,
+    Change, Command, Entry, GarbageLimits, LogPosition, Metadata, Outcome, Reply, RequestId,
+    StoreError, Upload, UploadId, Video, VideoId,
 };
 
 const PATH: &str = "/data/metadata.json";
-const UPLOAD_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// Keeps everything in one file, for tests that need no group of nodes.
 pub struct JsonMetadata {
@@ -52,7 +50,7 @@ impl Metadata for JsonMetadata {
         let command = match change {
             Change::OpenUpload => Command::OpenUpload {
                 upload_id: UploadId::from_bytes(self.env.random_bytes()),
-                deadline: proposed_at.saturating_add(UPLOAD_LIFETIME),
+                deadline: proposed_at.saturating_add(GarbageLimits::default().upload()),
             },
             Change::CommitVideo {
                 upload_id,

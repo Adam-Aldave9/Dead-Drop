@@ -15,8 +15,8 @@ use openraft::{
 use reel_env::{Env, TimedOut};
 use reel_rpc::{InvalidAddress, RemoteRaft};
 use reel_types::{
-    Change, Command, Entry, InstanceId, LiveList, Metadata, NodeId, Outcome, Reply, RequestId,
-    StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    Change, Command, Entry, GarbageLimits, InstanceId, LiveList, Metadata, NodeId, Outcome, Reply,
+    RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use tracing::info;
 
@@ -44,6 +44,7 @@ pub struct RaftSettings {
     /// How many log entries go by between two snapshots.
     pub snapshot_every: u64,
     pub silence: SilenceLimits,
+    pub garbage: GarbageLimits,
 }
 
 impl RaftSettings {
@@ -173,6 +174,7 @@ pub struct RaftMetadata {
     pub(super) sightings: Sightings,
     /// The list of live chunks that this node has built last.
     pub(super) last_list: Mutex<Option<LiveList>>,
+    upload_lifetime: Duration,
 }
 
 impl RaftMetadata {
@@ -218,6 +220,7 @@ impl RaftMetadata {
             node_id,
             nodes,
             silence,
+            garbage,
             ..
         } = settings;
         info!(%node_id, %instance_id, "metadata opened");
@@ -233,6 +236,7 @@ impl RaftMetadata {
             attendance: Attendance::new(silence),
             sightings: Sightings::default(),
             last_list: Mutex::default(),
+            upload_lifetime: garbage.upload(),
         })
     }
 
@@ -260,8 +264,10 @@ impl RaftMetadata {
         request_id: RequestId,
         change: Change,
     ) -> Result<Outcome, RaftMetadataError> {
-        self.write(request_id, |now| propose::command(&self.env, now, change))
-            .await
+        self.write(request_id, |now| {
+            propose::command(&self.env, self.upload_lifetime, now, change)
+        })
+        .await
     }
 
     /// `command` is given the time of the entry.

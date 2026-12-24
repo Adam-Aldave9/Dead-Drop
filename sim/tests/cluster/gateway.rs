@@ -18,7 +18,7 @@ use std::{
 
 use reel_env::{Connection, EntryKind, Env, Listener};
 use reel_rpc::ClusterChunks;
-use reel_storage::{ChunkStore, DataDir};
+use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
 };
@@ -73,7 +73,7 @@ impl Gateway {
 
     pub async fn open_store(env: &Env, data_dir: &Path) -> Result<ChunkStore, Box<dyn Error>> {
         let data_dir = DataDir::open(env.clone(), data_dir.to_owned()).await?;
-        Ok(ChunkStore::open(data_dir, u64::MAX).await?)
+        Ok(ChunkStore::open(data_dir, u64::MAX, Deletion::Off).await?)
     }
 
     pub async fn start(

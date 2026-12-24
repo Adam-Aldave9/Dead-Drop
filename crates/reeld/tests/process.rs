@@ -438,6 +438,10 @@ fn settings_that_do_not_fit_together_are_refused() {
         (with(&["--address", "b:1"]), "node 1 is a:1 on the list"),
         (with(&["--suspect-after", "1"]), "can be suspected after 2s"),
         (with(&["--down-after", "5"]), "marked Down only after that"),
+        (
+            with(&["--deletion", "on"]),
+            "possible values: off, report, delete",
+        ),
         (vec!["--node-id", "1"], "--data-dir <DATA_DIR>"),
         (vec!["--capacity", "1000"], "--node-id <NUMBER>"),
         (vec!["--address", "a:1"], "--node-id <NUMBER>"),

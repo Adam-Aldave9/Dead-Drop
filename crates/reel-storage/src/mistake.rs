@@ -1,8 +1,9 @@
 use std::{collections::BTreeSet, time::Duration};
 
+use reel_types::GarbageLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::{Answers, Decision, Knowledge, Limits, decide};
+use crate::{Answers, Decision, Knowledge, decide};
 
 /// What a simulation can make a node do wrong, to show that it would notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -30,7 +31,7 @@ impl Mistake {
     ];
 
     /// Like [`decide`](crate::decide()), but the node makes this mistake.
-    pub fn decide(self, chunk: &Knowledge<'_>, limits: &Limits) -> Decision {
+    pub fn decide(self, chunk: &Knowledge<'_>, limits: &GarbageLimits) -> Decision {
         let mut chunk = *chunk;
         let (Some(list), Some(unused_for)) = (chunk.list, chunk.unused_for) else {
             return decide(&chunk, limits);
@@ -38,7 +39,7 @@ impl Mistake {
         if list.live == (self == Self::SweepAnyAge) {
             return decide(&chunk, limits);
         }
-        let looks_unused = Some(unused_for.saturating_add(limits.unused));
+        let looks_unused = Some(unused_for.saturating_add(limits.unused()));
         let everyone: BTreeSet<_> = chunk.homes.iter().copied().collect();
         match self {
             Self::SweepAnyAge | Self::MoveAnyAge => chunk.unused_for = looks_unused,

@@ -5,18 +5,13 @@ use std::{collections::BTreeSet, error::Error, future::ready, sync::Arc, time::D
 
 use futures_util::{StreamExt, stream};
 use reel_env::Env;
-use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap};
-use reel_types::{ChunkId, ClusterMap, LiveList, LiveLists, NodeId, StoreError};
+use reel_types::{ChunkId, Epoch, GarbageLimits, LiveLists, NodeId, StoreError};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use crate::{
-    ChunkStore,
-    decide::{Decision, Knowledge, LIMITS, List, decide},
-};
+use crate::{ChunkStore, decide::Decision, known::Known};
 
-const HOMES: usize = 3;
 /// A round starts this often, and whenever the cluster map changes. One that has more to fetch
 /// than fits into this time leaves the rest to the next, which looks at the newest list again.
 const EVERY: Duration = Duration::from_secs(30);
@@ -33,17 +28,11 @@ pub struct Repair {
     pub live_lists: Arc<dyn LiveLists>,
     pub chunks: Arc<ClusterChunks>,
     pub map: Arc<KnownMap>,
-}
-
-/// The last list that this node got.
-struct Known {
-    list: LiveList,
-    /// The list has every video that was committed before this.
-    asked_at: Instant,
+    pub limits: GarbageLimits,
 }
 
 struct Round {
-    map: Arc<ClusterMap>,
+    epoch: Epoch,
     ends_at: Instant,
 }
 
@@ -61,7 +50,7 @@ impl Repair {
             let started_at = self.env.clock.instant();
             self.refresh(&mut known).await;
             let round = Round {
-                map: self.map.current(),
+                epoch: self.map.current().epoch,
                 ends_at: started_at + EVERY,
             };
             let next = if let Some(known) = &known {
@@ -72,7 +61,7 @@ impl Repair {
             };
             tokio::select! {
                 () = self.env.clock.sleep(next - self.env.clock.instant()) => {}
-                () = self.map.newer_than(round.map.epoch) => {}
+                () = self.map.newer_than(round.epoch) => {}
             }
         }
     }
@@ -83,7 +72,16 @@ impl Repair {
         let version = known.as_ref().map(|known| known.list.version());
         let asked = self.live_lists.live_list(version);
         match self.env.timeout(LIST_TIME, asked).await {
-            Ok(Ok(Some(list))) => *known = Some(Known { list, asked_at }),
+            Ok(Ok(Some(list))) => {
+                *known = Some(Known {
+                    node: self.node_id,
+                    clock: Arc::clone(&self.env.clock),
+                    limits: self.limits,
+                    map: Arc::clone(&self.map),
+                    list,
+                    asked_at,
+                });
+            }
             Ok(Ok(None)) => {
                 if let Some(known) = known {
                     known.asked_at = asked_at;
@@ -98,7 +96,7 @@ impl Repair {
     }
 
     async fn fetch_missing(&self, known: &Known, round: &Round) {
-        let missing = self.missing(known, round).await;
+        let missing = self.missing(known).await;
         if missing.is_empty() {
             return;
         }
@@ -132,35 +130,17 @@ impl Repair {
     }
 
     fn goes_on(&self, round: &Round) -> bool {
-        self.env.clock.instant() < round.ends_at && self.map.current().epoch == round.map.epoch
+        self.env.clock.instant() < round.ends_at && self.map.current().epoch == round.epoch
     }
 
     /// The chunks that belong on this node and are not here.
-    async fn missing(&self, known: &Known, round: &Round) -> Vec<ChunkId> {
-        let list_age = self.env.clock.instant() - known.asked_at;
-        let (node, store) = (self.node_id, self.store.clone());
-        let (list, map) = (known.list.clone(), Arc::clone(&round.map));
+    async fn missing(&self, known: &Known) -> Vec<ChunkId> {
+        let (store, known) = (self.store.clone(), known.clone());
         let comparing = self.env.blocking(move || {
             let is_missing = |id: &ChunkId| {
-                if store.unused_for(*id).is_some() {
-                    return false;
-                }
-                let mut homes = rank(*id, &map.nodes);
-                homes.truncate(HOMES);
-                let knowledge = Knowledge {
-                    node,
-                    epoch: map.epoch,
-                    homes: &homes,
-                    unused_for: None,
-                    list: Some(List {
-                        age: list_age,
-                        live: true,
-                    }),
-                    answers: None,
-                };
-                decide(&knowledge, &LIMITS) == Decision::Fetch
+                store.unused_for(*id).is_none() && known.decide(*id, None, None) == Decision::Fetch
             };
-            list.chunks().filter(is_missing).collect()
+            known.list.chunks().filter(is_missing).collect()
         });
         comparing.await.unwrap_or_else(|error| {
             warn!(%error, "cannot compare the list of live chunks with the disk");
@@ -172,7 +152,7 @@ impl Repair {
         let fetched = self.chunks.fetch(id, &nodes).await;
         let data = fetched.map_err(|_| Failure::NoSource)?;
         self.store
-            .put_fetched(id, data)
+            .put_fetched(id, data, self.limits.unused())
             .await
             .map_err(Failure::Disk)
     }

@@ -11,16 +11,26 @@ use std::{
 use bytes::Bytes;
 use reel_env::{DirEntry, EntryKind};
 use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, NodeChunks, Reply, StoreError};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::{
     DataDir, OpenError, ages,
     data_dir::ensure_folder,
-    decide::LIMITS,
+    decide::Decision,
     index::{Index, LastUse},
 };
 
 const FOLDERS: usize = 256;
+
+/// Whether a node deletes the chunks that it no longer needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Deletion {
+    #[default]
+    Off,
+    /// Only logs what would go.
+    Report,
+    Delete,
+}
 
 /// One file per chunk, in the folder named by the first byte of its hash.
 #[derive(Clone)]
@@ -30,6 +40,7 @@ pub struct ChunkStore {
 
 struct Files {
     data_dir: DataDir,
+    deletion: Deletion,
     index: Mutex<Index>,
     /// Held while a chunk in the folder is written or deleted, and while the node says whether it
     /// has one.
@@ -43,7 +54,10 @@ struct Files {
 #[derive(Clone, Copy)]
 enum Origin {
     Upload,
-    Repair,
+    /// A chunk that is not here yet starts with this age.
+    Repair {
+        unused_for: Duration,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -57,10 +71,14 @@ struct Closed;
 impl ChunkStore {
     /// `capacity` is the most bytes of chunks to keep. It must leave room on the disk
     /// for metadata.
-    pub async fn open(data_dir: DataDir, capacity: u64) -> Result<Self, OpenError> {
+    pub async fn open(
+        data_dir: DataDir,
+        capacity: u64,
+        deletion: Deletion,
+    ) -> Result<Self, OpenError> {
         let env = data_dir.env.clone();
         let files = env
-            .blocking(move || Files::open(data_dir, capacity))
+            .blocking(move || Files::open(data_dir, capacity, deletion))
             .await??;
         Ok(Self {
             files: Arc::new(files),
@@ -73,10 +91,15 @@ impl ChunkStore {
         self.run(Files::close).await
     }
 
-    /// Stores a copy from another node. No upload relies on it, so it counts as unused from the
-    /// start. If the chunk is here already, that changes nothing.
-    pub async fn put_fetched(&self, id: ChunkId, data: Bytes) -> Result<(), StoreError> {
-        self.run(move |files| files.put(id, &data, Origin::Repair))
+    /// Stores a copy from another node. No upload relies on it, so it starts out as unused for this
+    /// long. If the chunk is here already, that changes nothing.
+    pub async fn put_fetched(
+        &self,
+        id: ChunkId,
+        data: Bytes,
+        unused_for: Duration,
+    ) -> Result<(), StoreError> {
+        self.run(move |files| files.put(id, &data, Origin::Repair { unused_for }))
             .await
     }
 
@@ -86,8 +109,16 @@ impl ChunkStore {
         self.files.index().age(id, self.files.now())
     }
 
-    pub async fn delete(&self, id: ChunkId) -> Result<(), StoreError> {
-        self.run(move |files| files.delete(id)).await
+    /// Deletes the chunk if that is the decision while its folder is locked. `decide` is given the
+    /// time for which no upload has used it, and no upload can use it before it is gone.
+    ///
+    /// Returns whether the chunk had to go. With [`Deletion::Report`] it is still here then.
+    pub async fn delete_if(
+        &self,
+        id: ChunkId,
+        decide: impl FnOnce(Option<Duration>) -> Decision + Send + 'static,
+    ) -> Result<bool, StoreError> {
+        self.run(move |files| files.delete_if(id, decide)).await
     }
 
     pub fn counters(&self) -> Counters {
@@ -140,7 +171,7 @@ impl NodeChunks for ChunkStore {
 }
 
 impl Files {
-    fn open(data_dir: DataDir, capacity: u64) -> io::Result<Self> {
+    fn open(data_dir: DataDir, capacity: u64, deletion: Deletion) -> io::Result<Self> {
         let disk = &data_dir.env.disk;
         let chunks = data_dir.chunks();
         let folders: Vec<_> = (0..=u8::MAX)
@@ -180,10 +211,12 @@ impl Files {
             chunks = index.len(),
             bytes = index.stored(),
             capacity,
+            ?deletion,
             "opened the chunk store"
         );
         Ok(Self {
             data_dir,
+            deletion,
             index: Mutex::new(index),
             folders: [const { Mutex::new(()) }; FOLDERS],
             closed: AtomicBool::new(false),
@@ -240,7 +273,7 @@ impl Files {
                         Origin::Upload => {
                             self.index().mark_used(id, self.now());
                         }
-                        Origin::Repair => {}
+                        Origin::Repair { .. } => {}
                     }
                     return Ok(());
                 }
@@ -259,7 +292,7 @@ impl Files {
         let last_use = match origin {
             Origin::Upload => LastUse::at(now),
             // An upload may still rely on the damaged copy that this one replaces.
-            Origin::Repair => last_use.unwrap_or(LastUse::before(now, LIMITS.unused)),
+            Origin::Repair { unused_for } => last_use.unwrap_or(LastUse::before(now, unused_for)),
         };
         index.insert(id, size, last_use);
         Ok(())
@@ -303,14 +336,39 @@ impl Files {
         Ok((ChunkId::of(&data) == id).then(|| data.into()))
     }
 
-    fn delete(&self, id: ChunkId) -> Result<(), StoreError> {
+    fn delete_if(
+        &self,
+        id: ChunkId,
+        decide: impl FnOnce(Option<Duration>) -> Decision,
+    ) -> Result<bool, StoreError> {
+        let only_reports = match self.deletion {
+            Deletion::Off => return Ok(false),
+            Deletion::Report => true,
+            Deletion::Delete => false,
+        };
         let _folder = self.lock_folder(id)?;
+        let unused_for = self.index().age(id, self.now());
+        match decide(unused_for) {
+            Decision::Delete => {}
+            Decision::Keep | Decision::Fetch | Decision::Ask => return Ok(false),
+        }
+        if only_reports {
+            debug!(chunk = %id, ?unused_for, "this node no longer needs a chunk");
+        } else {
+            self.delete(id).map_err(store_error)?;
+            debug!(chunk = %id, ?unused_for, "deleted a chunk");
+        }
+        Ok(true)
+    }
+
+    /// The caller holds the folder's lock.
+    fn delete(&self, id: ChunkId) -> io::Result<()> {
         self.index().remove(id);
         let path = chunk_path(&self.data_dir.chunks(), id);
         // No sync: after a power cut the chunk may be back, but it is still whole.
         match self.data_dir.env.disk.remove_file(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            removed => removed.map_err(store_error),
+            removed => removed,
         }
     }
 

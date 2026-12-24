@@ -88,6 +88,8 @@ impl Clocks {
 
 #[cfg(test)]
 mod tests {
+    use reel_types::GarbageLimits;
+
     use super::*;
 
     const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -116,6 +118,14 @@ mod tests {
 
     fn node(number: u64) -> NodeId {
         NodeId::new(number)
+    }
+
+    /// One leader may open an upload, and the next one commit it by another clock.
+    #[test]
+    fn garbage_collection_allows_for_clocks_that_disagree() {
+        let limits = GarbageLimits::default();
+        let left = limits.unused() - limits.upload() - limits.list();
+        assert!(left > MAX_DISTANCE * 2, "{left:?}");
     }
 
     #[test]

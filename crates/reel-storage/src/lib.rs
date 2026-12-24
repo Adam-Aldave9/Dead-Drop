@@ -5,13 +5,14 @@ mod chunk_store;
 mod data_dir;
 mod decide;
 mod index;
+mod known;
 #[cfg(feature = "sim")]
 mod mistake;
 mod repair;
 
-pub use chunk_store::ChunkStore;
+pub use chunk_store::{ChunkStore, Deletion};
 pub use data_dir::{DataDir, OpenError};
-pub use decide::{Answers, Decision, Knowledge, Limits, List, decide};
+pub use decide::{Answers, Decision, Knowledge, List, decide};
 #[cfg(feature = "sim")]
 pub use mistake::Mistake;
 pub use repair::Repair;

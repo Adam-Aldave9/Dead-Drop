@@ -12,7 +12,7 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::Env;
-use reel_storage::{ChunkStore, DataDir, OpenError};
+use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
 use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, NodeChunks, StoreError};
 use tempfile::TempDir;
 use tokio::task::JoinSet;
@@ -20,10 +20,18 @@ use tokio::task::JoinSet;
 const NO_LIMIT: u64 = u64::MAX;
 
 async fn open(folder: &TempDir, capacity: u64) -> ChunkStore {
+    open_with(folder, capacity, Deletion::Delete).await
+}
+
+async fn open_with(folder: &TempDir, capacity: u64, deletion: Deletion) -> ChunkStore {
     let data_dir = DataDir::open(Env::real(), folder.path().to_owned());
-    ChunkStore::open(data_dir.await.unwrap(), capacity)
+    ChunkStore::open(data_dir.await.unwrap(), capacity, deletion)
         .await
         .unwrap()
+}
+
+async fn delete(store: &ChunkStore, id: ChunkId) -> Result<bool, StoreError> {
+    store.delete_if(id, |_| Decision::Delete).await
 }
 
 fn chunk(fill: u8, size: usize) -> (ChunkId, Bytes) {
@@ -77,11 +85,30 @@ async fn chunks_are_kept_until_they_are_deleted() {
         [Some(10), None, Some(MAX_CHUNK_SIZE)]
     );
 
-    store.delete(first).await.unwrap();
-    store.delete(first).await.unwrap();
+    delete(&store, first).await.unwrap();
+    delete(&store, first).await.unwrap();
     assert!(is_missing(&store, first).await);
     drop(store);
     assert!(is_missing(&open(&folder, NO_LIMIT).await, first).await);
+}
+
+#[tokio::test]
+async fn only_the_decision_to_delete_deletes_and_only_if_that_is_switched_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let (id, data) = chunk(1, 10);
+    for deletion in [Deletion::default(), Deletion::Report, Deletion::Delete] {
+        let store = open_with(&folder, NO_LIMIT, deletion).await;
+        store.put(id, data.clone()).await.unwrap();
+        for decision in [Decision::Keep, Decision::Fetch, Decision::Ask] {
+            assert!(!store.delete_if(id, move |_| decision).await.unwrap());
+            assert_eq!(store.get(id).await.unwrap(), data);
+        }
+        let had_to_go = delete(&store, id).await.unwrap();
+        assert_eq!(had_to_go, deletion != Deletion::Off);
+        assert_eq!(is_missing(&store, id).await, deletion == Deletion::Delete);
+        assert_eq!(path(&folder, id).exists(), deletion != Deletion::Delete);
+    }
+    assert_eq!(Deletion::default(), Deletion::Off);
 }
 
 #[tokio::test]
@@ -185,7 +212,7 @@ async fn the_limit_counts_what_is_stored_now() {
     assert!(matches!(refused, Err(StoreError::Full)));
     store.put(first, first_data.clone()).await.unwrap();
 
-    store.delete(first).await.unwrap();
+    delete(&store, first).await.unwrap();
     store.put(second, second_data.clone()).await.unwrap();
     drop(store);
 
@@ -217,7 +244,7 @@ async fn the_counters_say_what_is_stored_and_was_read() {
 
     store.get(first).await.unwrap();
     store.get(second).await.unwrap();
-    store.delete(first).await.unwrap();
+    delete(&store, first).await.unwrap();
     assert!(is_missing(&store, first).await);
     expected = Counters {
         chunks: 1,
@@ -240,7 +267,7 @@ async fn a_closed_store_only_reads() {
 
     let closed = |result| matches!(result, Err(StoreError::Unavailable(_)));
     assert!(closed(store.put(id, data.clone()).await));
-    assert!(closed(store.delete(id).await));
+    assert!(closed(delete(&store, id).await.map(drop)));
     assert!(closed(store.confirm(vec![id]).await.map(drop)));
     assert!(closed(store.have(vec![id]).await.map(drop)));
     assert_eq!(store.get(id).await.unwrap(), data);

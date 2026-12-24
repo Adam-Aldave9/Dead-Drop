@@ -198,16 +198,19 @@ impl chunks_server::Chunks for ChunksService {
         };
         let id = chunk_id(&header.id)?;
         let size = chunk_size(header.size.into())?;
+        let data = pieces::join::<_, Status>(&mut parts, size as usize, |part| match part.part {
+            Some(put_part::Part::Data(data)) => Some(data),
+            Some(put_part::Part::Header(_)) | None => None,
+        });
+        // An answer before the end of the call would make h2 reset it, and remember that for
+        // 5 seconds of real time. Simulations could then not be repeated.
+        let data = data.await?;
         if let Some(newer) = self.newer_map(header.epoch).await? {
             return Ok(Response::new(PutReply {
                 answer: Some(put_reply::Answer::NewerMap(newer.into())),
             }));
         }
-        let data = pieces::join::<_, Status>(&mut parts, size as usize, |part| match part.part {
-            Some(put_part::Part::Data(data)) => Some(data),
-            Some(put_part::Part::Header(_)) | None => None,
-        });
-        let result = match self.chunks.put(id, data.await?).await {
+        let result = match self.chunks.put(id, data).await {
             Ok(()) => PutResult::Stored,
             Err(StoreError::WrongHash(_)) => PutResult::WrongHash,
             Err(StoreError::Full) => PutResult::Full,

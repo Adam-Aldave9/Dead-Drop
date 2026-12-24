@@ -50,6 +50,9 @@ impl Link {
             .http2_keep_alive_interval(PING_AFTER)
             .keep_alive_timeout(PING_TIME)
             .keep_alive_while_idle(true)
+            // h2 remembers cancelled calls for 5 seconds by the real clock, so simulations could
+            // not be repeated. Without that limit it still remembers at most 8,192.
+            .http2_reset_stream_duration(Duration::MAX)
             .connect_with_connector_lazy(connector);
         Ok(Self { env, channel })
     }

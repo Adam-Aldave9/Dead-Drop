@@ -32,6 +32,7 @@ use reel_rpc::{
     CheckIns, Identity, Json, KnownMap, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata,
     RemoteRaft, RpcError, Services,
 };
+use reel_sim::trace;
 use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, MAX_CHUNK_SIZE,
@@ -401,6 +402,24 @@ fn a_caller_with_an_old_map_gets_the_new_one_in_one_round_trip() {
             assert_eq!(stored, [Some(size as u32)]);
         }
     });
+}
+
+/// h2 would remember a call that it resets for 5 seconds of real time, which no seed controls.
+#[test]
+fn a_node_resets_no_call_when_it_refuses_an_old_map() {
+    let frames = trace::logged("off,h2::codec=debug", || {
+        let nodes = no_map();
+        nodes.learn(map_of(2));
+        call_with_maps(nodes, async |env| {
+            let chunks = RemoteChunks::new(env, NODE, no_map()).unwrap();
+            let (id, data) = data(MAX_CHUNK_SIZE as usize, 1);
+            let refused = rpc_error(chunks.put(id, data).await);
+            assert!(matches!(refused, RpcError::OldMap), "{refused:?}");
+        });
+    });
+    let count = |kind: &str| frames.iter().filter(|frame| frame.contains(kind)).count();
+    assert!(count("frame=Data") > 0, "{frames:#?}");
+    assert_eq!(count("frame=Reset"), 0, "{frames:#?}");
 }
 
 #[test]

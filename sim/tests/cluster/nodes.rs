@@ -6,11 +6,11 @@ use std::{
     future::pending,
     io::ErrorKind,
     net::Ipv4Addr,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicI64, Ordering},
     },
     time::Duration,
@@ -29,8 +29,8 @@ use reel_meta::{
 use reel_rpc::{KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
 use reel_types::{
-    ChunkId, Chunks, Counters, FailureDomain, Metadata, Node as MapNode, NodeId, NodeState, Reply,
-    StoreError, Timestamp,
+    ChunkId, Chunks, Counters, FailureDomain, InstanceId, Metadata, Node as MapNode, NodeId,
+    NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -50,7 +50,6 @@ pub const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 pub const FIVE: [NodeId; 5] = [NODES[0], NODES[1], NODES[2], NodeId::new(4), NodeId::new(5)];
 
 const PORT: u16 = 9000;
-const DATA_DIR: &str = "/data";
 /// Few enough for restarts and slow nodes to need them.
 const SNAPSHOT_EVERY: u64 = 20;
 const USUAL_DELAY: Duration = Duration::from_millis(20);
@@ -94,6 +93,7 @@ impl<T: Metadata + reel_types::Cluster> Group for T {}
 
 /// What a client can reach of a node that runs.
 pub struct Running {
+    pub instance_id: InstanceId,
     pub group: Arc<dyn Group>,
     /// `None` if the node keeps no metadata.
     pub raft: Option<Arc<RaftMetadata>>,
@@ -114,10 +114,15 @@ type Question = Box<dyn FnOnce(Rc<Running>) -> Pin<Box<dyn Future<Output = ()>>>
 
 pub struct Node {
     pub id: NodeId,
+    host: String,
     env: Env,
     clock: Arc<SettableClock>,
     disk: SimDisk,
     silence: SilenceLimits,
+    /// Which of its data directories the node uses. One that it has never used is empty, as after
+    /// the loss of a disk, and an earlier one is as the node left it.
+    data_disk: Cell<u32>,
+    metadata: RefCell<Weak<RaftMetadata>>,
     mistake: Option<Mistake>,
     /// Without one, the node only keeps metadata.
     pub gateway: Option<Gateway>,
@@ -140,10 +145,13 @@ impl Node {
         env.clock = Arc::clone(&clock) as Arc<_>;
         Self {
             id,
+            host: host(id),
             env,
             clock,
             disk,
             silence: SilenceLimits::default(),
+            data_disk: Cell::default(),
+            metadata: RefCell::default(),
             mistake: None,
             gateway: None,
             down: Cell::default(),
@@ -182,9 +190,18 @@ impl Node {
         self.disk_jobs_cut_short.get() + usize::from(self.disk.fault_reached())
     }
 
+    fn has_a_map(&self) -> bool {
+        let metadata = self.metadata.borrow().upgrade();
+        metadata.is_some_and(|metadata| !metadata.state().cluster_map().nodes.is_empty())
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        format!("/data-{}", self.data_disk.get()).into()
+    }
+
     async fn live(&self) -> ! {
         if let Some(gateway) = &self.gateway {
-            gateway.find_intact(&self.env, Path::new(DATA_DIR));
+            gateway.find_intact(&self.env, &self.data_dir());
         }
         self.env.clock.sleep(self.down.get()).await;
         let Err(error) = self.serve().await;
@@ -196,18 +213,21 @@ impl Node {
     }
 
     async fn serve(&self) -> Result<Infallible, Box<dyn Error>> {
-        match self.env.disk.create_dir(Path::new(DATA_DIR)) {
+        let data_dir = self.data_dir();
+        match self.env.disk.create_dir(&data_dir) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             created => created?,
         }
         self.env.disk.sync_dir(Path::new("/"))?;
         let chunks: Arc<dyn Chunks> = match self.gateway {
-            Some(_) => Arc::new(Gateway::open_store(&self.env, Path::new(DATA_DIR)).await?),
+            Some(_) => Arc::new(Gateway::open_store(&self.env, &data_dir).await?),
             None => Arc::new(OneChunk),
         };
         let has_metadata = NODES.contains(&self.id);
         let metadata = if has_metadata {
-            Some(Arc::new(self.open().await?))
+            let metadata = Arc::new(self.open(data_dir.clone()).await?);
+            self.metadata.replace(Arc::downgrade(&metadata));
+            Some(metadata)
         } else {
             None
         };
@@ -234,16 +254,17 @@ impl Node {
         let Some(metadata) = metadata else {
             let group = RemoteGroup::new(self.env.clone(), &addresses(), Arc::clone(&map))?;
             let group = Arc::new(group);
-            let storage = RaftStorage::open(self.env.clone(), DATA_DIR.into()).await?;
+            let storage = RaftStorage::open(self.env.clone(), data_dir).await?;
             let node = MapNode {
                 instance_id: storage.instance_id,
-                address: address(self.id),
+                address: self.address(),
                 capacity: CAPACITY,
-                failure_domain: FailureDomain::new(host(self.id)),
+                failure_domain: FailureDomain::new(&*self.host),
                 state: NodeState::Up,
             };
             drop(storage);
             let running = Running {
+                instance_id: node.instance_id,
                 group: Arc::clone(&group) as Arc<_>,
                 raft: None,
                 map,
@@ -255,14 +276,15 @@ impl Node {
         };
         let group = Arc::new(GroupMetadata::new(Arc::clone(&metadata))?);
         let running = Running {
+            instance_id: metadata.instance_id(),
             group: Arc::clone(&group) as Arc<_>,
             raft: Some(Arc::clone(&metadata)),
             map: Arc::clone(&map),
         };
         let profile = Profile {
-            address: address(self.id),
+            address: self.address(),
             capacity: CAPACITY,
-            failure_domain: FailureDomain::new(host(self.id)),
+            failure_domain: FailureDomain::new(&*self.host),
         };
         let create_group = async {
             match metadata.create_group().await {
@@ -274,6 +296,7 @@ impl Node {
             error = metadata.stopped() => Err(error.into()),
             error = create_group => Err(error.into()),
             never = metadata.watch_nodes() => never,
+            never = metadata.replace_lost_disks() => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
             failed = self.answer(running) => failed,
         }
@@ -294,14 +317,20 @@ impl Node {
         Err("nobody can ask any more".into())
     }
 
-    async fn open(&self) -> Result<RaftMetadata, Box<dyn Error>> {
+    fn address(&self) -> String {
+        format!("{}:{PORT}", self.host)
+    }
+
+    async fn open(&self, folder: PathBuf) -> Result<RaftMetadata, Box<dyn Error>> {
+        let mut nodes = addresses();
+        nodes.insert(self.id, self.address());
         let settings = RaftSettings {
             node_id: self.id,
-            nodes: addresses(),
+            nodes,
             snapshot_every: SNAPSHOT_EVERY,
             silence: self.silence,
         };
-        let (env, folder) = (self.env.clone(), DATA_DIR.into());
+        let env = self.env.clone();
         Ok(match self.mistake {
             None => RaftMetadata::open(env, folder, settings).await?,
             Some(mistake) => {
@@ -359,6 +388,8 @@ pub struct Cluster {
     delays: Vec<Delay>,
     wrong_clocks: Vec<WrongClock>,
     cut_links: BTreeSet<(NodeId, NodeId)>,
+    /// Until then, node 1 can have the only copy of the group. No node could replace that disk.
+    anything_committed: bool,
 }
 
 impl Cluster {
@@ -410,11 +441,7 @@ impl Cluster {
     fn start_nodes<const SIZE: usize>(sim: &mut Sim<'_>, nodes: [Node; SIZE]) -> Self {
         let nodes = nodes.map(Rc::new);
         for node in &nodes {
-            let living = Rc::clone(node);
-            sim.host(host(node.id), move || {
-                let node = Rc::clone(&living);
-                async move { node.live().await }
-            });
+            Self::start_node(sim, node);
         }
         Self {
             nodes: nodes.into(),
@@ -422,7 +449,27 @@ impl Cluster {
             delays: Vec::new(),
             wrong_clocks: Vec::new(),
             cut_links: BTreeSet::new(),
+            anything_committed: false,
         }
+    }
+
+    fn start_node(sim: &mut Sim<'_>, node: &Rc<Node>) {
+        let living = Rc::clone(node);
+        sim.host(&*node.host, move || {
+            let node = Rc::clone(&living);
+            async move { node.live().await }
+        });
+    }
+
+    /// Starts another machine with the number of a node, and with an empty disk.
+    pub fn start_twin(sim: &mut Sim<'_>, seed: u64, id: NodeId) -> Rc<Node> {
+        let twin = Node {
+            host: format!("twin-{id}"),
+            ..Node::new(id, !seed)
+        };
+        let twin = Rc::new(twin);
+        Self::start_node(sim, &twin);
+        twin
     }
 
     pub fn node(&self, id: NodeId) -> Rc<Node> {
@@ -433,6 +480,13 @@ impl Cluster {
         let until = fault.end();
         match &fault.event {
             Event::Crash { node, crash } => self.crash(sim, &self.node(*node), *crash),
+            Event::ChangeDisk { node, disk, crash } => {
+                let node = self.node(*node);
+                self.crash(sim, &node, *crash);
+                if self.anything_committed {
+                    node.data_disk.set(*disk);
+                }
+            }
             Event::CrashInDiskJob { node, calls, crash } => {
                 let node = self.node(*node);
                 node.after_disk_job.set(Some(*crash));
@@ -471,6 +525,9 @@ impl Cluster {
                     .set(node.disk_jobs_cut_short.get() + 1);
                 self.crash(sim, &node, crash);
             }
+        }
+        if !self.anything_committed {
+            self.anything_committed = self.nodes.iter().any(|node| node.has_a_map());
         }
         let (now, before) = (sim.elapsed(), self.cuts.len() + self.delays.len());
         self.cuts.retain(|cut| cut.until > now);

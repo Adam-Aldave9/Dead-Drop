@@ -22,6 +22,7 @@ use super::{
     clocks::Clocks,
     group::FOUNDER,
     network::Network,
+    sightings::Sightings,
 };
 use crate::{State, propose};
 
@@ -163,6 +164,7 @@ pub struct RaftMetadata {
     others: Vec<(NodeId, RemoteRaft)>,
     pub(super) clocks: Clocks,
     pub(super) attendance: Attendance,
+    pub(super) sightings: Sightings,
 }
 
 impl RaftMetadata {
@@ -221,6 +223,7 @@ impl RaftMetadata {
             others,
             clocks: Clocks::default(),
             attendance: Attendance::new(silence),
+            sightings: Sightings::default(),
         })
     }
 
@@ -291,12 +294,16 @@ impl RaftMetadata {
         Ok(self.raft.as_leader()?.leader_id().term)
     }
 
+    /// Only an instance that votes. A lost disk and the one that replaces it have the same number.
     pub(super) fn instance_of(&self, node_id: NodeId) -> Option<InstanceId> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow_watched();
-        let mut members = metrics.membership_config.nodes();
-        let found = members.find(|(_, member)| member.node_id == node_id);
-        found.map(|(instance_id, _)| *instance_id)
+        let members = &metrics.membership_config;
+        let mut newest_voters = members.get_joint_config().last()?.iter().copied();
+        newest_voters.find(|voter| {
+            let member = members.get_node(voter);
+            member.is_some_and(|member| member.node_id == node_id)
+        })
     }
 
     /// The time, if this node leads and its clock is close to another metadata node's. A leader

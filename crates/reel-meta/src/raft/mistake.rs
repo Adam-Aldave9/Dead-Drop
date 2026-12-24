@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
+use openraft::async_runtime::WatchReceiver;
 use reel_env::Env;
+use reel_types::InstanceId;
 use serde::{Deserialize, Serialize};
 
 use super::{RaftMetadata, RaftMetadataError, RaftSettings, RaftStorage};
@@ -32,6 +34,14 @@ impl Mistake {
     ];
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Members {
+    /// Two sets while one instance replaces another.
+    pub voters: Vec<BTreeSet<InstanceId>>,
+    pub learners: BTreeSet<InstanceId>,
+    pub are_committed: bool,
+}
+
 impl RaftMetadata {
     /// Like [`open`](Self::open), but the node makes this mistake from then on.
     pub async fn open_with_mistake(
@@ -52,5 +62,21 @@ impl RaftMetadata {
 
     pub fn leads(&self) -> bool {
         self.raft.is_leader()
+    }
+
+    pub fn instance_id(&self) -> InstanceId {
+        self.instance_id
+    }
+
+    /// The members of the group, as far as this node knows.
+    pub fn members(&self) -> Members {
+        let metrics = self.raft.metrics();
+        let metrics = metrics.borrow_watched();
+        let newest = &metrics.membership_config;
+        Members {
+            voters: newest.get_joint_config().clone(),
+            learners: newest.membership().non_write_voter_ids().collect(),
+            are_committed: newest.log_id() == metrics.committed_membership_config.log_id(),
+        }
     }
 }

@@ -1,16 +1,17 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 
 use reel_env::{Env, sim::SimDisk};
-use reel_meta::State;
+use reel_meta::{Members, State};
 use reel_sim::dice::Dice;
 use reel_types::{
-    Change, ChunkId, NodeState, Object, Outcome, RequestId, StoreError, UploadId, VideoId,
+    Change, ChunkId, ClusterMap, NodeState, Object, Outcome, RequestId, StoreError, UploadId,
+    VideoId,
 };
 use tokio::task::JoinSet;
 
 use crate::{
     history::{Answer, History, Question},
-    nodes::{Node, Running},
+    nodes::{NODES, Node, Running},
 };
 
 const CLIENTS: u64 = 4;
@@ -141,7 +142,8 @@ impl Clients {
     }
 
     /// Waits until every metadata node has the same state, and all nodes are up on the cluster map
-    /// that each of them knows.
+    /// that each of them knows. The metadata nodes on the map must also be the only members of the
+    /// group.
     pub async fn settle(&self) -> State {
         loop {
             if let Some(state) = self.agreed_state().await {
@@ -155,20 +157,33 @@ impl Clients {
         let (mut states, mut maps) = (Vec::new(), Vec::new());
         for node in &self.nodes {
             let known = async |node: &Running| {
-                let state = node.raft.as_ref().map(|raft| raft.state());
+                let raft = node.raft.as_ref();
+                let state = raft.map(|raft| (raft.state(), raft.members()));
                 (state, node.map.current())
             };
             let (state, map) = node.ask(known).await?;
             states.extend(state);
             maps.push(map);
         }
-        let state = states.pop()?;
+        let (state, members) = states.pop()?;
         let map = state.cluster_map();
-        let agree = states.iter().all(|other| *other == state)
+        let agree = states.iter().all(|(other, _)| *other == state)
+            && states.iter().all(|(_, other)| *other == members)
+            && members == only_members(map)
             && maps.iter().all(|known| **known == *map)
             && map.nodes.keys().eq(self.nodes.iter().map(|node| &node.id))
             && map.nodes.values().all(|node| node.state == NodeState::Up);
         agree.then_some(state)
+    }
+}
+
+/// What the group has to look like if nobody is missing and nothing is left to do.
+pub fn only_members(map: &ClusterMap) -> Members {
+    let instances = NODES.iter().filter_map(|id| map.nodes.get(id));
+    Members {
+        voters: vec![instances.map(|node| node.instance_id).collect()],
+        learners: BTreeSet::new(),
+        are_committed: true,
     }
 }
 

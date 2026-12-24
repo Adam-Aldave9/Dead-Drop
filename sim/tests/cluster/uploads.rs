@@ -62,7 +62,7 @@ impl Putter {
         video
     }
 
-    async fn play(&self, video: &VideoInfo) -> Bytes {
+    pub async fn play(&self, video: &VideoInfo) -> Bytes {
         let path = format!("/v1/videos/{}/original", video.id);
         let answer = self.send(Method::GET, &path, Bytes::new()).await;
         assert_eq!(answer.status(), StatusCode::OK);

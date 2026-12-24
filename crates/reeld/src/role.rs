@@ -160,6 +160,7 @@ impl Role {
                         anyhow::Error::new(error).context("the metadata has failed")
                     }
                     never = metadata.watch_nodes() => never,
+                    never = metadata.replace_lost_disks() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,
                 }
             }

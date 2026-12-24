@@ -14,7 +14,9 @@ mod metadata;
 mod mistake;
 mod network;
 mod remote_group;
+mod replacement;
 mod server;
+mod sightings;
 mod state_machine;
 mod store;
 #[cfg(test)]
@@ -40,7 +42,7 @@ pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
 #[cfg(feature = "sim")]
-pub use mistake::Mistake;
+pub use mistake::{Members, Mistake};
 pub use remote_group::RemoteGroup;
 pub use state_machine::StateMachine;
 pub use store::RaftStorageError;

@@ -30,7 +30,7 @@ use reel_cli::Progress;
 use reel_env::{BoxFuture, Connection, Env, File, Listener, Network};
 use reel_types::{
     ChunkId, MAX_CHUNK_SIZE, NodeId,
-    api::{ClusterStatus, CommitUpload, MissingParts, OpenedUpload, StoredPart, VideoInfo},
+    api::{ClusterStatus, CommitUpload, Health, MissingParts, OpenedUpload, StoredPart, VideoInfo},
 };
 use tempfile::TempDir;
 use tokio::{
@@ -150,6 +150,20 @@ impl Node {
             }
         };
         env.timeout(LIMIT, waiting).await.unwrap()
+    }
+
+    async fn wait_for(&self, node: usize, health: Health) {
+        let env = Env::real();
+        let waiting = async {
+            loop {
+                let status = self.wait_for_cluster().await;
+                if status.nodes[node].health == health {
+                    return;
+                }
+                env.clock.sleep(POLL).await;
+            }
+        };
+        env.timeout(LIMIT, waiting).await.unwrap();
     }
 
     /// Returns once the process is gone, and with it the lock on its folder.
@@ -352,6 +366,47 @@ async fn only_a_clean_stop_carries_the_ages_of_chunks_to_the_next_start() {
     node.wait_for_cluster().await;
     node.kill();
     assert_eq!(saved_ages(&data_dir), None);
+}
+
+/// The leader loses its disk. After that, each of the other two is down once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_lost_its_disk_gets_its_place_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let (path, _) = create_file(folder.path(), 10);
+    let cluster = Cluster::new().await;
+    let mut nodes = cluster.start_all().await;
+    let put = async |port: u16| {
+        let gateways = format!("http://127.0.0.1:{port}").parse().unwrap();
+        let uploaded = reel_cli::put(Env::real(), gateways, &path, |_| {}).await;
+        format!("/v1/videos/{}/original", uploaded.unwrap().video.id)
+    };
+    let mut videos = vec![put(nodes[0].port).await];
+
+    let lost = nodes[0].wait_for_cluster().await.leader.unwrap();
+    let lost = lost.get() as usize - 1;
+    let others = [(lost + 1) % NODES, (lost + 2) % NODES];
+    nodes[lost].kill();
+    nodes[others[0]].wait_for(lost, Health::NotResponding).await;
+    let disk = Env::real().disk;
+    let data_dir = cluster.data_dir(lost);
+    disk.rename(&data_dir, &data_dir.with_extension("lost"))
+        .unwrap();
+    disk.create_dir(&data_dir).unwrap();
+    nodes[lost] = cluster.start(lost);
+    // The leader takes no note of a check-in before the node is back on the map.
+    nodes[others[0]].wait_for(lost, Health::Responding).await;
+
+    for down in others {
+        nodes[down].kill();
+        videos.push(put(nodes[lost].port).await);
+        for video in &videos {
+            let (status, body) = nodes[lost].send(Method::GET, video, "").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.len(), 10 * MIB);
+        }
+        nodes[down] = cluster.start(down);
+        nodes[lost].wait_for(down, Health::Responding).await;
+    }
 }
 
 #[test]

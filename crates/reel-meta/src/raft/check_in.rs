@@ -38,11 +38,14 @@ impl RaftMetadata {
     async fn register(&self, check_in: CheckIn) -> Result<CheckInAnswer, RaftMetadataError> {
         let term = self.leading_term()?;
         let (node_id, epoch) = (check_in.node_id, check_in.epoch);
+        let instance = check_in.node.instance_id;
+        self.sightings.record(term, &check_in, &*self.env.clock);
         for attempt in 0..=ATTEMPTS {
             let map = self.state.read(|state| state.cluster_map().clone());
             let known = map.nodes.get(&node_id);
             if let Some(known) = known
-                && known.instance_id != check_in.node.instance_id
+                && known.instance_id != instance
+                && !self.has_replaced(term, node_id, known.instance_id, instance)
             {
                 return Ok(CheckInAnswer::NumberTaken(known.instance_id));
             }
@@ -187,8 +190,8 @@ impl GroupMetadata {
         }
     }
 
-    /// Asks every other node if this one knows no leader. A node that lost its disk never does,
-    /// because the group does not talk to it.
+    /// Asks every other node if this one knows no leader. A node that lost its disk does not, until
+    /// the leader lets it into the group.
     pub(super) async fn check_in(&self, check_in: CheckIn) -> Result<CheckInAnswer, StoreError> {
         let clock = &*self.local.env.clock;
         let answer = self.local.register(check_in.clone()).await;
@@ -267,7 +270,7 @@ impl Trouble {
     }
 }
 
-fn describe(error: &dyn Error) -> String {
+pub(super) fn describe(error: &dyn Error) -> String {
     match error.source() {
         Some(source) => format!("{error}: {}", describe(source)),
         None => error.to_string(),

@@ -38,7 +38,7 @@ use turmoil::Sim;
 
 use crate::{
     clients::Clients,
-    faults::Fault,
+    faults::{Event, Fault},
     nodes::{Cluster, FIVE},
 };
 
@@ -53,14 +53,20 @@ fn run(run: &Run<Fault>, mistake: Option<Mistake>) -> usize {
     cut_short
 }
 
-/// Returns how often a node was marked Down.
+/// Returns how often a node was marked Down. That is a little too high if one has lost its disk.
 fn run_five(run: &Run<Fault>) -> u64 {
     let (_, state) = play(run, |sim| {
         Cluster::start_five(sim, run.seed, short_silence())
     });
-    // Every node joins once. After that, only a node that is marked Down can return.
+    // Every node joins once. After that, only a node that is marked Down or loses its disk can
+    // return.
     let changes = state.cluster_map().epoch.get() - FIVE.len() as u64;
-    assert_eq!(changes % 2, 0, "a change to the map was made twice");
+    let mut events = run.faults.iter().map(|fault| &fault.event);
+    let has_lost_a_disk = events.any(|event| matches!(event, Event::ChangeDisk { .. }));
+    assert!(
+        has_lost_a_disk || changes.is_multiple_of(2),
+        "a change to the map was made twice"
+    );
     changes / 2
 }
 
@@ -121,7 +127,7 @@ fn nothing_is_lost_when_nodes_fail_at_random_moments() {
     let mistake = env::var("REEL_MISTAKE").ok();
     let mistake = mistake.map(|name| serde_json::from_value(name.into()).unwrap());
     let disk_jobs_cut_short = AtomicUsize::new(0);
-    let runs = runs::check("cluster", 0..100, faults::draw, |drawn| {
+    let runs = runs::check("cluster", 0..100, faults::draw_with_lost_disks, |drawn| {
         disk_jobs_cut_short.fetch_add(run(drawn, mistake), Ordering::Relaxed);
     });
     let cut_short = disk_jobs_cut_short.into_inner();
@@ -133,9 +139,14 @@ fn nothing_is_lost_when_nodes_fail_at_random_moments() {
 #[test]
 fn nothing_is_lost_when_five_nodes_fail_at_random_moments() {
     let times_down = AtomicU64::new(0);
-    let runs = runs::check("five", 0..60, faults::draw_for_five, |drawn| {
-        times_down.fetch_add(run_five(drawn), Ordering::Relaxed);
-    });
+    let runs = runs::check(
+        "five",
+        0..60,
+        faults::draw_for_five_with_lost_disks,
+        |drawn| {
+            times_down.fetch_add(run_five(drawn), Ordering::Relaxed);
+        },
+    );
     let times_down = times_down.into_inner();
     println!("{runs} runs marked a node Down {times_down} times");
     assert!(runs < 50 || times_down > runs as u64, "{times_down}");
@@ -176,8 +187,9 @@ fn every_planted_mistake_is_caught() {
 
 #[test]
 fn a_seed_always_gives_the_same_run() {
-    check_replays(0..10, faults::draw, |drawn| trace::of(|| run(drawn, None)));
-    check_replays(0..5, faults::draw_for_five, |drawn| {
+    let draw = faults::draw_with_lost_disks;
+    check_replays(0..10, draw, |drawn| trace::of(|| run(drawn, None)));
+    check_replays(0..5, faults::draw_for_five_with_lost_disks, |drawn| {
         trace::of(|| run_five(drawn))
     });
 }

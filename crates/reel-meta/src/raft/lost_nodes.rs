@@ -8,7 +8,7 @@ use super::{RaftMetadata, RaftMetadataError};
 const EVERY: Duration = Duration::from_secs(1);
 /// If a round comes later than this, the node itself stood still, like a laptop that slept. It has
 /// heard from nobody in the meantime, so the silence says nothing about the others.
-const LONGEST_PAUSE: Duration = Duration::from_secs(3);
+pub(super) const LONGEST_PAUSE: Duration = Duration::from_secs(3);
 
 impl RaftMetadata {
     /// While this node leads, marks others as Down on the cluster map once they have been silent

@@ -1,6 +1,8 @@
 //! Nodes join the cluster map and keep up with it, a node with a wrong clock does not lead, and a
 //! leader hands over before it stops and does not disturb the next one when it comes back.
 
+mod lost_disks;
+
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use bytes::Bytes;
@@ -29,6 +31,10 @@ pub const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
 pub enum Act {
     Kill(NodeId),
     Start(NodeId),
+    /// It dies, and starts again at once with another one of its disks.
+    ChangeDisk(NodeId, u32),
+    /// Another machine starts with the same number.
+    StartTwin(NodeId),
     /// It runs on, but for this long nothing reaches it, and nothing that it sends arrives.
     CutOff(NodeId, Duration),
     /// Like [`Act::CutOff`] for good, but it does not even refuse a connection.
@@ -40,6 +46,7 @@ pub enum Act {
 /// Lets a test act on what it sees, unlike the faults of a run, which have fixed times.
 pub struct Script {
     pub nodes: Vec<Rc<Node>>,
+    twin: RefCell<Option<Rc<Node>>>,
     acts: RefCell<Vec<Act>>,
     pub env: Env,
 }
@@ -55,47 +62,75 @@ pub fn play_with(
 ) {
     let mut sim = reel_sim::builder(seed).simulation_duration(FOREVER).build();
     let mut cluster = start(&mut sim);
-    let script = Rc::new(Script {
-        nodes: cluster.nodes.clone(),
-        acts: RefCell::default(),
-        env: Env::simulated(!seed, SimDisk::new()),
-    });
+    let script = Rc::new(Script::new(&cluster, seed));
     let playing = Rc::clone(&script);
     sim.client("test", async move {
         test(playing).await;
         Ok(())
     });
-    while !sim.step().unwrap() {
-        cluster.watch(&mut sim);
-        for act in script.acts.take() {
-            let mut crash = |node, down| {
-                let kind = CrashKind::Kill;
-                cluster.crash(&mut sim, &cluster.node(node), Crash { kind, down });
-            };
-            let (links, lasts) = match act {
-                Act::Kill(node) => {
-                    crash(node, FOREVER);
-                    continue;
-                }
-                Act::Start(node) => {
-                    crash(node, Duration::ZERO);
-                    continue;
-                }
-                Act::Freeze(node) => {
-                    cluster.freeze(&sim, node);
-                    continue;
-                }
-                Act::CutOff(node, lasts) => (cluster.links_of(node), lasts),
-                Act::CutLink(one, other, lasts) => (vec![(one, other), (other, one)], lasts),
-            };
-            let event = Event::Split { links, lasts };
-            let at = sim.elapsed();
-            cluster.inject(&mut sim, &Fault { at, event });
-        }
-    }
+    script.run(&mut sim, &mut cluster, seed);
 }
 
 impl Script {
+    fn new(cluster: &Cluster, seed: u64) -> Self {
+        Self {
+            nodes: cluster.nodes.clone(),
+            twin: RefCell::default(),
+            acts: RefCell::default(),
+            env: Env::simulated(!seed, SimDisk::new()),
+        }
+    }
+
+    fn run(&self, sim: &mut Sim<'_>, cluster: &mut Cluster, seed: u64) {
+        while !sim.step().unwrap() {
+            cluster.watch(sim);
+            for act in self.acts.take() {
+                self.carry_out(act, sim, cluster, seed);
+            }
+        }
+    }
+
+    fn carry_out(&self, act: Act, sim: &mut Sim<'_>, cluster: &mut Cluster, seed: u64) {
+        let crash = |down| Crash {
+            kind: CrashKind::Kill,
+            down,
+        };
+        let event = match act {
+            Act::Kill(node) => Event::Crash {
+                node,
+                crash: crash(FOREVER),
+            },
+            Act::Start(node) => Event::Crash {
+                node,
+                crash: crash(Duration::ZERO),
+            },
+            Act::ChangeDisk(node, disk) => Event::ChangeDisk {
+                node,
+                disk,
+                crash: crash(Duration::ZERO),
+            },
+            Act::CutOff(node, lasts) => Event::Split {
+                links: cluster.links_of(node),
+                lasts,
+            },
+            Act::CutLink(one, other, lasts) => Event::Split {
+                links: vec![(one, other), (other, one)],
+                lasts,
+            },
+            Act::Freeze(node) => {
+                cluster.freeze(sim, node);
+                return;
+            }
+            Act::StartTwin(node) => {
+                self.twin
+                    .replace(Some(Cluster::start_twin(sim, seed, node)));
+                return;
+            }
+        };
+        let at = sim.elapsed();
+        cluster.inject(sim, &Fault { at, event });
+    }
+
     pub fn act(&self, act: Act) {
         self.acts.borrow_mut().push(act);
     }

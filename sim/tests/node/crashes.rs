@@ -1,4 +1,4 @@
-//! The real `reel put` uploads a file while the node crashes again and again.
+//! The real `reel put` uploads a file while one node after another crashes.
 //!
 //! A seed draws a list of crashes, and the run then follows that list.
 
@@ -11,10 +11,7 @@ use std::{
     time::Duration,
 };
 
-use reel_env::{
-    Env,
-    sim::{Fault, SimDisk},
-};
+use reel_env::sim::Fault;
 use reel_sim::{
     CrashKind,
     dice::Dice,
@@ -23,13 +20,14 @@ use reel_sim::{
 };
 use reel_types::{
     ChunkId,
-    api::{MissingParts, VideoInfo, VideoList},
+    api::{MissingParts, VideoInfo},
 };
 use serde::{Deserialize, Serialize};
+use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use crate::{
-    NO_LIMIT, chunk_path,
+    Machine, NO_LIMIT, NODES, builder, chunk_path,
     client::{Client, original},
     config, create_data_dir, file,
     put::{Cli, part_number},
@@ -37,15 +35,16 @@ use crate::{
 };
 
 const PART: u32 = 4_096;
-/// 25 different parts, the last of them short. That is enough for several crashes to come
+/// 98 different parts, the last of them short. That is enough for several crashes to come
 /// before the last one is stored.
-const SIZE: usize = 100_000;
+const SIZE: usize = 400_000;
 const BLOCK: u64 = 512;
 /// A node lives this long if its crash waits for a disk call that never comes. The CLI
 /// pauses for at most five seconds.
 const LONGEST_LIFE: Duration = Duration::from_secs(8);
-/// turmoil's own default.
-const LONGEST_DELAY: Duration = Duration::from_millis(100);
+/// Between the CLI and the nodes, so that an upload takes long enough.
+const SLOW_LINK: Duration = Duration::from_millis(100);
+const SAFE_COPIES: usize = 2;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +61,8 @@ enum Moment {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Crash {
+    /// Counts from zero.
+    node: usize,
     moment: Moment,
     kind: CrashKind,
     /// How long the node then stays away.
@@ -72,8 +73,9 @@ struct Crash {
 fn draw_crashes(seed: u64) -> Vec<Crash> {
     let dice = Dice::new(seed);
     let crash = |_| Crash {
+        node: dice.number(0..NODES.len() as u64) as usize,
         moment: match dice.number(0..5) {
-            0 => Moment::After(dice.millis(0..6_000)),
+            0 => Moment::After(dice.millis(0..3_000)),
             1 => Moment::WhileStarting(dice.number(0..850)),
             2 => Moment::WhileCommitting(dice.number(0..12)),
             _ => Moment::WhileServing(dice.number(0..100)),
@@ -86,38 +88,95 @@ fn draw_crashes(seed: u64) -> Vec<Crash> {
 }
 
 struct Node {
-    env: Env,
-    disk: SimDisk,
-    parts: Vec<ChunkId>,
-    /// Everything that the CLI has heard from the node.
-    exchanges: Exchanges,
+    number: usize,
+    machine: Machine,
+    parts: Rc<[ChunkId]>,
     down: Cell<Duration>,
     fault_while_starting: Cell<Option<u64>>,
     started: Cell<bool>,
+    /// The parts that it had after its last power cut, so it may never lose them.
+    synced: RefCell<BTreeSet<usize>>,
+    lost_power: Cell<bool>,
 }
 
 impl Node {
     async fn live(&self) -> ! {
-        self.env.clock.sleep(self.down.get()).await;
-        self.check_promised_parts();
-        create_data_dir(&self.env);
+        let Machine { env, disk, .. } = &self.machine;
+        env.clock.sleep(self.down.get()).await;
+        self.check_synced_parts();
+        create_data_dir(env);
         if let Some(calls) = self.fault_while_starting.take() {
-            self.disk.break_after(calls, Fault::Stop);
+            disk.break_after(calls, Fault::Stop);
         }
         self.started.set(true);
-        let result = reeld::run(self.env.clone(), config(NO_LIMIT, PART), pending()).await;
-        assert!(self.disk.fault_reached(), "the node gave up: {result:?}");
+        let config = config(self.number, NO_LIMIT, PART);
+        let result = reeld::run(env.clone(), config, pending()).await;
+        assert!(disk.fault_reached(), "the node gave up: {result:?}");
         pending().await
     }
 
-    /// The parts that the node has acknowledged or confirmed.
+    fn check_synced_parts(&self) {
+        let has = |part: &usize| {
+            let hash = self.parts[*part];
+            let read = || {
+                let file = self.machine.env.disk.open(&chunk_path(hash))?;
+                let mut data = vec![0; file.size()? as usize];
+                file.read_at(0, &mut data)?;
+                std::io::Result::Ok(data)
+            };
+            read().is_ok_and(|data| ChunkId::of(&data) == hash)
+        };
+        let found: BTreeSet<_> = (0..self.parts.len()).filter(has).collect();
+        let lost: Vec<_> = self.synced.borrow().difference(&found).copied().collect();
+        assert!(lost.is_empty(), "{} lost {lost:?}", NODES[self.number]);
+        if self.lost_power.get() {
+            self.synced.replace(found);
+        }
+    }
+}
+
+struct Cluster {
+    nodes: [Rc<Node>; 3],
+    parts: Rc<[ChunkId]>,
+    /// Everything that the CLI has heard from the nodes.
+    exchanges: Exchanges,
+}
+
+impl Cluster {
+    fn start(sim: &mut Sim<'_>, seed: u64, parts: Rc<[ChunkId]>, exchanges: Exchanges) -> Self {
+        let nodes = [0, 1, 2].map(|number| {
+            let node = Rc::new(Node {
+                number,
+                machine: Machine::new(seed.rotate_left(32) ^ (number as u64 + 1)),
+                parts: Rc::clone(&parts),
+                down: Cell::default(),
+                fault_while_starting: Cell::default(),
+                started: Cell::default(),
+                synced: RefCell::default(),
+                lost_power: Cell::default(),
+            });
+            let living = Rc::clone(&node);
+            sim.host(NODES[number], move || {
+                let node = Rc::clone(&living);
+                async move { node.live().await }
+            });
+            node
+        });
+        Self {
+            nodes,
+            parts,
+            exchanges,
+        }
+    }
+
+    /// The parts that a gateway has acknowledged or confirmed.
     fn promised_parts(&self) -> BTreeSet<usize> {
         let mut promised = BTreeSet::new();
         for exchange in &*self.exchanges.lock().unwrap() {
             let exchange = exchange.lock().unwrap();
             let request = &exchange.request;
             match (part_number(request), exchange.answer()) {
-                (_, None | Some((500, _))) => {}
+                (_, None | Some((500 | 503, _))) => {}
                 (Some(part), Some((200, _))) => {
                     promised.insert(part);
                 }
@@ -128,7 +187,7 @@ impl Node {
                     let confirmed = |part: &usize| !missing.missing.contains(&self.parts[*part]);
                     promised.extend((0..self.parts.len()).filter(confirmed));
                 }
-                // This includes 404, which would mean that the node forgot an upload.
+                // This includes 404, which would mean that the nodes forgot an upload.
                 (_, Some((status, _))) => panic!("{status} for {request}"),
             }
         }
@@ -143,64 +202,82 @@ impl Node {
             .count()
     }
 
-    fn check_promised_parts(&self) {
-        for part in self.promised_parts() {
-            let hash = self.parts[part];
-            let read = || {
-                let file = self.env.disk.open(&chunk_path(hash))?;
-                let mut data = vec![0; file.size()? as usize];
-                file.read_at(0, &mut data)?;
-                std::io::Result::Ok(data)
-            };
-            let kept = read().is_ok_and(|data| ChunkId::of(&data) == hash);
-            assert!(kept, "part {part} was promised, but is lost");
-        }
-    }
-
-    /// Runs the node until its next crash. Returns whether a disk job was cut short.
+    /// Runs the nodes until this crash is due. Returns whether a disk job was cut short.
     fn run_until(&self, crash: Crash, sim: &mut Sim<'_>) -> bool {
+        let node = &self.nodes[crash.node];
+        let disk = &node.machine.disk;
         if let Moment::WhileStarting(calls) = crash.moment {
-            self.fault_while_starting.set(Some(calls));
+            node.fault_while_starting.set(Some(calls));
+            if node.started.get() {
+                self.crash(node, CrashKind::Kill, Duration::ZERO, sim);
+            }
         }
-        while !self.started.get() {
+        while !node.started.get() {
             sim.step().unwrap();
         }
         let mut limit = LONGEST_LIFE;
         match crash.moment {
             Moment::After(time) => limit = time,
             Moment::WhileStarting(_) | Moment::WhileCommitting(_) => {}
-            Moment::WhileServing(calls) => self.disk.break_after(calls, Fault::Stop),
+            Moment::WhileServing(calls) => disk.break_after(calls, Fault::Stop),
         }
         let end = sim.elapsed() + limit;
         let mut commits = self.count_commits();
-        while sim.elapsed() < end && !self.disk.fault_reached() {
+        while sim.elapsed() < end && !disk.fault_reached() {
             sim.step().unwrap();
             if let Moment::WhileCommitting(calls) = crash.moment
                 && self.count_commits() > commits
             {
                 commits = self.count_commits();
                 if self.promised_parts().len() == self.parts.len() {
-                    self.disk.break_after(calls, Fault::Stop);
+                    disk.break_after(calls, Fault::Stop);
                 }
             }
         }
-        self.disk.fault_reached()
+        disk.fault_reached()
     }
 
-    fn crash(&self, kind: CrashKind, down: Duration, sim: &mut Sim<'_>) {
-        self.started.set(false);
-        self.down.set(down);
+    /// tokio drops the open connections of a dead node in an order that no seed controls. The
+    /// other nodes hear nothing of it until they send something. The CLI hears of all of them at
+    /// once, so it makes no difference to it.
+    fn crash(&self, node: &Node, kind: CrashKind, down: Duration, sim: &mut Sim<'_>) {
+        node.started.set(false);
+        node.down.set(down);
+        node.lost_power.set(kind == CrashKind::PowerCut);
         // redb would otherwise save its state while the node is dropped.
-        self.disk.break_after(0, Fault::Stop);
-        // tokio drops the open connections in an order that no seed controls. It makes no
-        // difference if the CLI hears of all of them at once.
-        sim.set_link_latency("cli", "node", Duration::ZERO);
-        if kind == CrashKind::PowerCut {
-            sim.crash("node");
+        node.machine.disk.break_after(0, Fault::Stop);
+        let host = NODES[node.number];
+        let others = NODES.into_iter().filter(|other| *other != host);
+        for other in others.clone() {
+            sim.partition(host, other);
         }
-        sim.bounce("node");
-        sim.set_link_max_message_latency("cli", "node", LONGEST_DELAY);
-        self.disk.repair();
+        sim.set_link_latency("cli", host, Duration::ZERO);
+        with_default(NoSubscriber::default(), || {
+            if kind == CrashKind::PowerCut {
+                sim.crash(host);
+            }
+            sim.bounce(host);
+        });
+        sim.set_link_max_message_latency("cli", host, SLOW_LINK);
+        for other in others {
+            sim.repair(host, other);
+        }
+        node.machine.disk.repair();
+    }
+
+    /// Leaves only what is synced, and checks that it holds every promise.
+    fn cut_all_power(&self, sim: &mut Sim<'_>) {
+        for node in &self.nodes {
+            self.crash(node, CrashKind::PowerCut, Duration::ZERO, sim);
+        }
+        while !self.nodes.iter().all(|node| node.started.get()) {
+            sim.step().unwrap();
+        }
+        for part in self.promised_parts() {
+            let has = |node: &&Rc<Node>| node.synced.borrow().contains(&part);
+            let copies = self.nodes.iter().filter(has).count();
+            assert!(copies >= SAFE_COPIES, "part {part} has {copies} copies");
+        }
     }
 }
 
@@ -212,28 +289,14 @@ struct Report {
 
 fn run(run: &Run<Crash>) -> Report {
     let seed = run.seed;
-    let mut builder = reel_sim::builder(seed);
-    builder.simulation_duration(Duration::from_secs(600));
+    let mut builder = builder(seed);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
 
     let data = file(SIZE);
-    let cli = Cli::seeded(!seed);
-    let disk = SimDisk::new();
-    let node = Rc::new(Node {
-        env: Env::simulated(seed.rotate_left(32) ^ 1, disk.clone()),
-        disk,
-        parts: data.chunks(PART as usize).map(ChunkId::of).collect(),
-        exchanges: cli.exchanges.clone(),
-        down: Cell::default(),
-        fault_while_starting: Cell::default(),
-        started: Cell::default(),
-    });
-    let living = Rc::clone(&node);
-    sim.host("node", move || {
-        let node = Rc::clone(&living);
-        async move { node.live().await }
-    });
+    let cli = Cli::seeded(!seed, &NODES);
+    let parts = data.chunks(PART as usize).map(ChunkId::of).collect();
+    let cluster = Cluster::start(&mut sim, seed, parts, cli.exchanges.clone());
     let video = Rc::new(RefCell::new(None::<VideoInfo>));
     let output = Rc::clone(&video);
     sim.client("cli", async move {
@@ -243,35 +306,39 @@ fn run(run: &Run<Crash>) -> Report {
         Ok(())
     });
 
+    for node in NODES {
+        sim.set_link_max_message_latency("cli", node, SLOW_LINK);
+    }
+
     let mut report = Report::default();
     for crash in &run.faults {
-        let cut_short = node.run_until(*crash, &mut sim);
+        let cut_short = cluster.run_until(*crash, &mut sim);
         report.disk_jobs_cut_short += usize::from(cut_short);
-        let (time, promised) = (sim.elapsed(), node.promised_parts());
+        let (time, promised) = (sim.elapsed(), cluster.promised_parts());
         report
             .trace
             .push(format!("{time:?} {crash:?} {cut_short} {promised:?}"));
-        node.crash(crash.kind, crash.down, &mut sim);
+        cluster.crash(&cluster.nodes[crash.node], crash.kind, crash.down, &mut sim);
     }
     while video.borrow().is_none() {
         sim.step().unwrap();
     }
 
     // Whatever is only in memory by now would be lost.
-    node.crash(CrashKind::PowerCut, Duration::ZERO, &mut sim);
+    cluster.cut_all_power(&mut sim);
     let video = video.take().unwrap();
     report.trace.push(format!("{:?} {video:?}", sim.elapsed()));
-    let client = Client::new();
     sim.client("viewer", async move {
-        client.wait(1).await;
-        let list: VideoList = client.get("/v1/videos").await.json();
-        assert_eq!(list.videos, std::slice::from_ref(&video));
-        assert!(client.get(&original(video.id)).await.body == data);
+        Client::new().ready().await;
+        for client in NODES.map(Client::of) {
+            assert_eq!(client.videos().await, std::slice::from_ref(&video));
+            assert!(client.get(&original(video.id)).await.body == data);
+        }
         Ok(())
     });
     sim.run().unwrap();
 
-    for exchange in &*node.exchanges.lock().unwrap() {
+    for exchange in &*cluster.exchanges.lock().unwrap() {
         let exchange = exchange.lock().unwrap();
         let answer = exchange.answer();
         let answer = answer.map(|(status, body)| (status, String::from_utf8_lossy(body)));

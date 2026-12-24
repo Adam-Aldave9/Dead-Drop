@@ -7,7 +7,8 @@ use std::{
 use reel_env::{Disk, Env, JobLost, Lock};
 use serde::{Deserialize, Serialize};
 
-const LAYOUT_VERSION: u32 = 1;
+/// Version 1 was a single node, which kept its metadata in `meta.redb`.
+const LAYOUT_VERSION: u32 = 2;
 
 /// A node's folder. It stays locked until the last clone is dropped.
 #[derive(Clone)]

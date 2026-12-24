@@ -262,9 +262,14 @@ async fn only_one_node_can_use_a_folder() {
 async fn an_unknown_layout_is_refused_and_left_alone() {
     let folder = tempfile::tempdir().unwrap();
     let format = folder.path().join("format.json");
-    write(&format, br#"{"version":2,"node":7}"#);
-    let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;
-    assert!(matches!(refused, Err(OpenError::UnknownLayout(2))));
+    for version in [1, 3] {
+        write(
+            &format,
+            format!(r#"{{"version":{version},"node":7}}"#).as_bytes(),
+        );
+        let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;
+        assert!(matches!(refused, Err(OpenError::UnknownLayout(found)) if found == version));
+    }
 
     write(&format, b"");
     let refused = DataDir::open(Env::real(), folder.path().to_owned()).await;

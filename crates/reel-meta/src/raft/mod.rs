@@ -6,6 +6,7 @@ mod check_in;
 mod clocks;
 mod group;
 mod group_metadata;
+mod hand_over;
 mod log_store;
 mod metadata;
 #[cfg(feature = "sim")]

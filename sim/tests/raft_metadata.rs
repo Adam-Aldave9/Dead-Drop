@@ -28,8 +28,9 @@ use reel_env::{
 use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings};
 use reel_rpc::{KnownMap, Services};
 use reel_types::{
-    Change, ChunkId, Chunks, Metadata, NodeId, Outcome, Reply, RequestId, StoreError,
+    Change, ChunkId, Chunks, Metadata, NodeId, Object, Outcome, Reply, RequestId, StoreError,
 };
+use tokio::sync::Notify;
 
 const ROOT: &str = "/data";
 const REQUESTS: u8 = 4;
@@ -84,8 +85,25 @@ async fn start(env: &Env) -> Arc<RaftMetadata> {
 }
 
 async fn open_upload(metadata: &RaftMetadata, request: u8) -> Result<Outcome, StoreError> {
+    propose(metadata, request, Change::OpenUpload).await
+}
+
+async fn propose(
+    metadata: &RaftMetadata,
+    request: u8,
+    change: Change,
+) -> Result<Outcome, StoreError> {
     let request_id = RequestId::from_bytes([request; 16]);
-    Metadata::propose(metadata, request_id, Change::OpenUpload).await
+    Metadata::propose(metadata, request_id, change).await
+}
+
+/// Waits until Raft has noticed that its disk failed.
+async fn assert_stops(env: &Env, metadata: &RaftMetadata) {
+    let stopped = env.timeout(Duration::from_secs(1), metadata.stopped());
+    let RaftMetadataError::Stopped(reason) = stopped.await.unwrap() else {
+        panic!("it only completes once Raft has stopped");
+    };
+    assert!(matches!(reason, Fatal::StorageError(_)), "{reason:?}");
 }
 
 /// Returns whether the disk failed before all requests were done.
@@ -129,11 +147,7 @@ fn survives(calls: u64, fault: Fault) -> bool {
             }
             if disk.fault_reached() {
                 reached.set(true);
-                let stopped = env.timeout(Duration::from_secs(1), metadata.stopped());
-                let RaftMetadataError::Stopped(reason) = stopped.await? else {
-                    panic!("it only completes once Raft has stopped");
-                };
-                assert!(matches!(reason, Fatal::StorageError(_)), "{reason:?}");
+                assert_stops(&env, &metadata).await;
             } else {
                 assert_eq!(acknowledged.borrow().len(), usize::from(REQUESTS));
             }
@@ -164,4 +178,67 @@ fn a_node_whose_disk_fails_stops_and_a_restart_brings_everything_back() {
             });
         }
     });
+}
+
+#[test]
+fn a_full_disk_stops_the_node_but_loses_nothing() {
+    const ROOM: u64 = 4 * 1024 * 1024;
+    let mut sim = reel_sim::builder(1)
+        .simulation_duration(Duration::from_secs(60))
+        .build();
+    let acknowledged = Rc::new(RefCell::new(Vec::new()));
+    let full = Rc::new(Notify::new());
+    let (outcomes, is_full) = (Rc::clone(&acknowledged), Rc::clone(&full));
+    sim.host("node", move || {
+        let (acknowledged, full) = (Rc::clone(&outcomes), Rc::clone(&is_full));
+        async move {
+            let earlier = acknowledged.take();
+            if !earlier.is_empty() {
+                // Someone has made room.
+                let metadata = start(&Env::simulated(2, SimDisk::new())).await;
+                for (request, (change, outcome)) in (1..).zip(earlier) {
+                    let repeated = propose(&metadata, request, change).await;
+                    assert_eq!(repeated.unwrap(), outcome);
+                }
+                full.notify_one();
+                return Ok(());
+            }
+            let env = Env::simulated(1, SimDisk::with_capacity(ROOM));
+            env.disk.create_dir(Path::new(ROOT))?;
+            env.disk.sync_dir(Path::new("/"))?;
+            let metadata = start(&env).await;
+            let mut change = Change::OpenUpload;
+            for request in 1.. {
+                let Ok(outcome) = propose(&metadata, request, change.clone()).await else {
+                    break;
+                };
+                let next = match &outcome {
+                    Outcome::UploadOpened(upload) => Change::CommitVideo {
+                        upload_id: upload.id,
+                        title: "Talk".into(),
+                        media_type: "video/mp4".into(),
+                        object: Object::new(5_000, 1, vec![ChunkId::of(b"chunk"); 5_000])?,
+                    },
+                    Outcome::VideoCommitted(_) => Change::OpenUpload,
+                    other => panic!("{other:?}"),
+                };
+                acknowledged.borrow_mut().push((change, outcome));
+                change = next;
+            }
+            assert_stops(&env, &metadata).await;
+            assert!(acknowledged.borrow().len() > 2);
+            full.notify_one();
+            pending().await
+        }
+    });
+    for life in 0..2 {
+        let full = Rc::clone(&full);
+        sim.client(format!("observer-{life}"), async move {
+            full.notified().await;
+            Ok(())
+        });
+        sim.run().unwrap();
+        sim.crash("node");
+        sim.bounce("node");
+    }
 }

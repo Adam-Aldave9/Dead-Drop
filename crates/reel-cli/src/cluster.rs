@@ -3,8 +3,9 @@ use std::{array, iter, time::Duration};
 use reel_env::Env;
 use reel_types::api::{ClusterStatus, Health, NodeStatus};
 
-use crate::{Gateway, StatusError, client::Client};
+use crate::{Gateways, StatusError, client::Client};
 
+const STATUS_PATH: &str = "/v1/cluster";
 const COLUMNS: usize = 8;
 const HEADINGS: [&str; COLUMNS] = [
     "NODE",
@@ -20,10 +21,25 @@ const HEADINGS: [&str; COLUMNS] = [
 const FIRST_NUMBER: usize = 3;
 const SIZE_UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
 
-/// Asks one node, once, how the cluster is.
-pub async fn cluster_status(env: Env, gateway: Gateway) -> Result<ClusterStatus, StatusError> {
-    let client = Client::new(env, gateway, Box::new(|_| {}));
-    client.get("/v1/cluster").await
+/// Asks one gateway after another how the cluster is, until one knows the leader. Without a
+/// leader, the first answer counts.
+pub async fn cluster_status(env: Env, gateways: Gateways) -> Result<ClusterStatus, StatusError> {
+    let client = Client::new(env, gateways.clone(), Box::new(|_| {}));
+    let knows_leader = |status: &ClusterStatus| status.leader.is_some();
+    let mut best = client.get(gateways.turn(0), STATUS_PATH).await;
+    for gateway in gateways.iter().skip(1) {
+        if best.as_ref().is_ok_and(knows_leader) {
+            break;
+        }
+        let next = client.get(gateway, STATUS_PATH).await;
+        if next
+            .as_ref()
+            .is_ok_and(|status| knows_leader(status) || best.is_err())
+        {
+            best = next;
+        }
+    }
+    best
 }
 
 /// The status as text, with one line for each node.

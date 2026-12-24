@@ -21,7 +21,7 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
       - run: cargo test --locked -p reel-sim --test node --test cluster --no-run
-      - name: Break one node and three nodes with seeds that were never tried
+      - name: Break nodes with seeds that were never tried
         run: |
           first=$((GITHUB_RUN_NUMBER * 1000000))
           end=$((SECONDS + SECONDS_TO_TRY))

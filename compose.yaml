@@ -1,25 +1,59 @@
-# Reel has no user accounts, so ports are published on this machine only.
+# Reel has no user accounts, so ports are published on this machine only. The nodes trust each
+# other, so the port between them is not published at all.
+x-reeld: &reeld
+  build: .
+  # Longer than a node needs to finish its streams (10 seconds) and to hand over.
+  stop_grace_period: 20s
+  # Whoever asks for `reeld` reaches any node that runs.
+  networks:
+    default:
+      aliases: [reeld]
+  healthcheck:
+    test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
+    start_period: 10s
+    start_interval: 500ms
+  develop:
+    watch:
+      - action: rebuild
+        path: crates
+      - action: rebuild
+        path: Cargo.lock
+
+x-environment: &environment
+  # The same on every node.
+  REEL_METADATA_NODES: 1=reeld-1:9000,2=reeld-2:9000,3=reeld-3:9000
+  REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB for each node
+
 services:
-  reeld:
-    build: .
+  reeld-1:
+    <<: *reeld
     environment:
-      REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB
-    # Longer than the 10 seconds that a node gives its open streams.
-    stop_grace_period: 15s
+      <<: *environment
+      REEL_NODE_ID: 1
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8080"
     volumes:
-      - data:/var/lib/reel
-    healthcheck:
-      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
-      start_period: 10s
-      start_interval: 500ms
-    develop:
-      watch:
-        - action: rebuild
-          path: crates
-        - action: rebuild
-          path: Cargo.lock
+      - data-1:/var/lib/reel
+
+  reeld-2:
+    <<: *reeld
+    environment:
+      <<: *environment
+      REEL_NODE_ID: 2
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - data-2:/var/lib/reel
+
+  reeld-3:
+    <<: *reeld
+    environment:
+      <<: *environment
+      REEL_NODE_ID: 3
+    ports:
+      - "127.0.0.1:8083:8080"
+    volumes:
+      - data-3:/var/lib/reel
 
   web:
     build: web
@@ -28,8 +62,10 @@ services:
     ports:
       - "127.0.0.1:5173:5173"
     depends_on:
-      reeld:
+      reeld-1: &healthy
         condition: service_healthy
+      reeld-2: *healthy
+      reeld-3: *healthy
     develop:
       watch:
         - action: rebuild
@@ -39,4 +75,6 @@ services:
           target: /app
 
 volumes:
-  data:
+  data-1:
+  data-2:
+  data-3:

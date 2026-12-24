@@ -545,19 +545,40 @@ fn a_node_that_was_away_for_long_gets_a_snapshot() {
 #[test]
 fn a_leader_hands_over_when_asked() {
     let cluster = Cluster::started(RARELY);
-    // openraft asks only once, and a node that is still behind may not take over.
+    // A node that is still behind may not take over, and openraft asks only once.
     cluster.open_upload(1);
     cluster.settle();
-    let (from, to) = (cluster.leader(), cluster.follower());
-    let successor = cluster.running[&to].metadata.instance_id;
-    let leader = &cluster.running[&from];
-    let trigger = leader.metadata.raft.trigger();
-    let asked = leader.runtime.block_on(trigger.transfer_leader(successor));
-    asked.unwrap();
-    cluster.wait("the other node leads", |cluster| {
-        cluster.running[&to].leads().then_some(())
+    let hand_over = |number| {
+        let node = &cluster.running[&number];
+        node.runtime.block_on(node.metadata.hand_over());
+    };
+    let first = cluster.leader();
+    hand_over(cluster.follower());
+    assert_eq!(cluster.leader(), first);
+    hand_over(first);
+    cluster.wait("another node leads", |cluster| {
+        (cluster.leader() != first).then_some(())
     });
     cluster.open_upload(2);
+}
+
+#[test]
+fn the_metadata_nodes_must_include_the_one_that_creates_the_group() {
+    let folder = tempfile::tempdir().unwrap();
+    let settings = RaftSettings {
+        node_id: NodeId::new(2),
+        nodes: [2, 3]
+            .map(|n| (NodeId::new(n), format!("reeld-{n}:9000")))
+            .into(),
+        snapshot_every: RARELY,
+    };
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let opening = RaftMetadata::open(Env::real(), folder.path().to_owned(), settings);
+    let refused = runtime.block_on(opening).err().unwrap();
+    assert!(
+        matches!(refused, RaftMetadataError::NoFounder),
+        "{refused:?}"
+    );
 }
 
 #[test]

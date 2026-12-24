@@ -8,6 +8,7 @@
 )]
 
 mod cluster_chunks;
+mod json_metadata;
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,7 +30,6 @@ use reel_env::{
     BoxFuture, Connection, Env,
     sim::{Fault, SimDisk},
 };
-use reel_meta::LocalMetadata;
 use reel_rpc::{
     CheckIns, Identity, Json, KnownMap, Raft, RaftError, RaftReply, RemoteChunks, RemoteMetadata,
     RemoteRaft, RpcError, Services,
@@ -44,6 +44,8 @@ use reel_types::{
 use tokio::sync::Notify;
 use turmoil::Sim;
 
+use json_metadata::JsonMetadata;
+
 const NODE: &str = "node:9000";
 const ROOT: &str = "/data";
 const INSTANCE: InstanceId = InstanceId::from_bytes([7; 16]);
@@ -51,7 +53,7 @@ const NO_LIMIT: u64 = u64::MAX;
 const CALL_TIME: Duration = Duration::from_secs(10);
 const TIME_TO_NOTICE: Duration = Duration::from_secs(5);
 
-async fn open_stores(env: &Env, capacity: u64) -> (Arc<ChunkStore>, Arc<LocalMetadata>) {
+async fn open_stores(env: &Env, capacity: u64) -> (Arc<ChunkStore>, Arc<JsonMetadata>) {
     match env.disk.create_dir(Path::new(ROOT)) {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         created => created.unwrap(),
@@ -59,7 +61,7 @@ async fn open_stores(env: &Env, capacity: u64) -> (Arc<ChunkStore>, Arc<LocalMet
     env.disk.sync_dir(Path::new("/")).unwrap();
     let data_dir = DataDir::open(env.clone(), ROOT.into()).await.unwrap();
     let chunks = ChunkStore::open(data_dir, capacity).await.unwrap();
-    let metadata = LocalMetadata::open(env.clone(), ROOT.into()).await.unwrap();
+    let metadata = JsonMetadata::open(env.clone());
     (Arc::new(chunks), Arc::new(metadata))
 }
 
@@ -928,7 +930,7 @@ fn a_node_that_went_silent_is_noticed_in_5_seconds() {
 
 /// Commits a video but keeps the first answer to itself.
 struct LosesAnAnswer {
-    metadata: Arc<LocalMetadata>,
+    metadata: Arc<JsonMetadata>,
     commits: Arc<Mutex<Vec<RequestId>>>,
 }
 

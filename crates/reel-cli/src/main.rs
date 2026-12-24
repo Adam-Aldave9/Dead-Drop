@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Context;
 use clap::{Args as Arguments, Parser, Subcommand};
-use reel_cli::{Gateway, Progress};
+use reel_cli::{Gateways, Progress};
 use reel_env::Env;
 
 #[derive(Parser)]
@@ -43,14 +43,15 @@ enum ClusterCommand {
 
 #[derive(Arguments)]
 struct Server {
-    /// Address of a Reel node.
+    /// Address of a Reel node, or of several with commas between them. When one fails, the next
+    /// one takes over.
     #[arg(
         long,
         env = "REEL_GATEWAY",
         default_value = "http://127.0.0.1:8080",
         value_name = "URL"
     )]
-    gateway: Gateway,
+    gateway: Gateways,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -61,19 +62,20 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn status(gateway: Gateway) -> anyhow::Result<()> {
-    let status = reel_cli::cluster_status(Env::real(), gateway.clone()).await;
-    let status = status.with_context(|| format!("cannot ask {gateway} about the cluster"))?;
+async fn status(gateways: Gateways) -> anyhow::Result<()> {
+    let status = reel_cli::cluster_status(Env::real(), gateways.clone()).await;
+    let status = status.with_context(|| format!("cannot ask {gateways} about the cluster"))?;
     print(&reel_cli::table(&status))
 }
 
-async fn put(file: PathBuf, gateway: Gateway) -> anyhow::Result<()> {
-    let result = reel_cli::put(Env::real(), gateway.clone(), &file, show).await;
+async fn put(file: PathBuf, gateways: Gateways) -> anyhow::Result<()> {
+    let result = reel_cli::put(Env::real(), gateways, &file, show).await;
     if io::stderr().is_terminal() {
         eprintln!();
     }
-    let video = result.with_context(|| format!("cannot upload {}", file.display()))?;
-    print(&format!("{gateway}/v1/videos/{}/original\n", video.id))
+    let uploaded = result.with_context(|| format!("cannot upload {}", file.display()))?;
+    let (gateway, id) = (uploaded.gateway, uploaded.video.id);
+    print(&format!("{gateway}/v1/videos/{id}/original\n"))
 }
 
 /// Unlike `print!`, it does not panic if nobody reads the output.

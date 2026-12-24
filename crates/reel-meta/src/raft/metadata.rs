@@ -18,7 +18,7 @@ use tracing::info;
 use super::Mistake;
 use super::{
     RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, attendance::Attendance,
-    clocks::Clocks, network::Network,
+    clocks::Clocks, group::FOUNDER, network::Network,
 };
 use crate::{State, propose};
 
@@ -43,6 +43,9 @@ impl RaftSettings {
             election_timeout_min: 500,
             election_timeout_max: 1_000,
             enable_pre_vote: Some(true),
+            // Otherwise a former leader that comes back starts an election at once, without a
+            // pre-vote, and often replaces a leader that works.
+            enable_leader_restore: Some(false),
             max_payload_entries: 32,
             // Enough for the largest snapshot at 5 MB/s.
             install_snapshot_timeout: 300_000,
@@ -60,6 +63,8 @@ pub enum RaftMetadataError {
     Storage(#[from] RaftStorageError),
     #[error("the Raft settings are not valid")]
     Settings(#[from] ConfigError),
+    #[error("the metadata nodes need a node {FOUNDER}, because that one creates the group")]
+    NoFounder,
     #[error(transparent)]
     Address(#[from] InvalidAddress),
     #[error("Raft has stopped")]
@@ -131,6 +136,7 @@ impl From<RaftMetadataError> for StoreError {
             | RaftMetadataError::MapKeepsChanging => Self::Unavailable(error.into()),
             RaftMetadataError::Storage(_)
             | RaftMetadataError::Settings(_)
+            | RaftMetadataError::NoFounder
             | RaftMetadataError::Address(_)
             | RaftMetadataError::Refused(_)
             | RaftMetadataError::NoOutcome => Self::Failed(error.into()),
@@ -172,6 +178,9 @@ impl RaftMetadata {
         storage: RaftStorage,
     ) -> Result<Self, RaftMetadataError> {
         let config = Arc::new(settings.config()?);
+        if !settings.nodes.contains_key(&FOUNDER) {
+            return Err(RaftMetadataError::NoFounder);
+        }
         let RaftStorage {
             instance_id,
             log,

@@ -16,7 +16,7 @@ use reel_types::{
     api::{CommitUpload, MissingParts, OpenedUpload, StoredPart, VideoInfo},
 };
 
-use crate::{Gateway, PutError, RequestError, client::Client, source::Source};
+use crate::{Gateway, Gateways, PutError, RequestError, client::Client, source::Source};
 
 #[derive(Debug)]
 pub enum Progress<'a> {
@@ -28,17 +28,24 @@ pub enum Progress<'a> {
     Waiting(&'a RequestError),
 }
 
-/// Uploads a file as a new video. If it fails, calling it again sends only the parts that
-/// the server still lacks.
+#[derive(Debug)]
+pub struct Uploaded {
+    pub video: VideoInfo,
+    /// The one that answered last, so the video can be played through it.
+    pub gateway: Gateway,
+}
+
+/// Uploads a file as a new video. When a gateway fails, the next one takes over. If this
+/// fails, calling it again sends only the parts that the server still lacks.
 pub async fn put(
     env: Env,
-    gateway: Gateway,
+    gateways: Gateways,
     path: &Path,
     report: impl Fn(Progress<'_>) + Send + Sync + 'static,
-) -> Result<VideoInfo, PutError> {
+) -> Result<Uploaded, PutError> {
     let put = Put {
         source: Source::open(env.clone(), path.to_owned()).await?,
-        client: Client::new(env, gateway, Box::new(report)),
+        client: Client::new(env, gateways, Box::new(report)),
         title: path
             .file_stem()
             .unwrap_or_default()
@@ -47,7 +54,11 @@ pub async fn put(
         media_type: media_type(path),
         stored: Mutex::default(),
     };
-    put.run().await
+    let video = put.run().await?;
+    Ok(Uploaded {
+        video,
+        gateway: put.client.gateway().clone(),
+    })
 }
 
 struct Put {

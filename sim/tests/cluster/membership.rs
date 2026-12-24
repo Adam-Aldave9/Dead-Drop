@@ -1,4 +1,5 @@
-//! Nodes join the cluster map and keep up with it, and a node with a wrong clock does not lead.
+//! Nodes join the cluster map and keep up with it, a node with a wrong clock does not lead, and a
+//! leader hands over before it stops and does not disturb the next one when it comes back.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
@@ -600,4 +601,138 @@ async fn elect_a_wrong_clock(script: &Script, hours: i64) {
     );
     script.map(&NODES, 3).await;
     assert!(script.find_video(right, late).await.is_some());
+}
+
+/// Raft waits longer than this before it elects a leader that nobody asked for.
+const SHORTER_THAN_AN_ELECTION: Duration = Duration::from_millis(500);
+const A_FEW_TICKS: Duration = Duration::from_millis(5);
+
+/// Asks the leader to hand over. Returns how long that took it.
+async fn hand_over(script: &Script, leader: NodeId) -> Duration {
+    let start = script.env.clock.instant();
+    let node = script.node(leader);
+    let asked = node.ask(async |node| node.metadata.hand_over().await);
+    asked.await.unwrap();
+    start.elapsed()
+}
+
+#[test]
+fn a_leader_hands_over_sooner_than_the_others_would_elect_one() {
+    let seeds: Vec<_> = (0..20).collect();
+    reel_sim::runs::on_every_core(&seeds, |&seed| {
+        play(seed, async |script| {
+            script.map(&NODES, 3).await;
+            let leader = script.leader().await;
+            let [follower, _] = script.others(leader);
+            assert!(hand_over(&script, follower).await < A_FEW_TICKS);
+            assert_eq!(script.leader().await, leader);
+
+            let took = hand_over(&script, leader).await;
+            assert!(took < SHORTER_THAN_AN_ELECTION, "{took:?}");
+            script.act(Act::Kill(leader));
+            let upload = script.open_upload(follower).await;
+            assert_ne!(script.leader().await, leader);
+            let found = script.find_upload(follower, upload.id).await;
+            assert_eq!(found.unwrap(), Some(upload));
+        });
+    });
+}
+
+/// One of the two followers is the one that was asked to take over.
+#[test]
+fn a_group_goes_on_if_a_follower_dies_during_a_hand_over() {
+    let moments = (0..80).step_by(5).map(Duration::from_millis);
+    let runs: Vec<_> = moments
+        .flat_map(|moment| [0, 1].map(|victim| (moment, victim)))
+        .collect();
+    reel_sim::runs::on_every_core(&runs, |&(moment, victim)| {
+        play(1, async move |script| {
+            script.map(&NODES, 3).await;
+            let leader = script.leader().await;
+            let before = script.open_upload(leader).await;
+            let killed = script.others(leader)[victim];
+            let kill = async {
+                script.env.clock.sleep(moment).await;
+                script.act(Act::Kill(killed));
+            };
+            let (took, ()) = tokio::join!(hand_over(&script, leader), kill);
+            assert!(took < Duration::from_millis(1_100), "{took:?}");
+
+            for node in script.others(killed) {
+                script.open_upload(node).await;
+                let found = script.find_upload(node, before.id).await;
+                assert_eq!(found.unwrap().as_ref(), Some(&before));
+            }
+        });
+    });
+}
+
+#[test]
+fn a_leader_that_nobody_answers_waits_for_no_successor() {
+    play(1, async |script| {
+        script.map(&NODES, 3).await;
+        let leader = script.leader().await;
+        for other in script.others(leader) {
+            script.act(Act::Kill(other));
+        }
+        let clock = &script.env.clock;
+        clock.sleep(Duration::from_millis(700)).await;
+        assert!(hand_over(&script, leader).await < A_FEW_TICKS);
+    });
+}
+
+/// Kills the leader and waits until another node leads.
+async fn replace_leader(script: &Script) -> [NodeId; 2] {
+    script.map(&NODES, 3).await;
+    let old = script.leader().await;
+    script.act(Act::Kill(old));
+    script.env.clock.sleep(POLL).await;
+    let new = script.leader().await;
+    script.open_upload(new).await;
+    [old, new]
+}
+
+#[test]
+fn a_killed_leader_that_comes_back_leaves_the_next_one_alone() {
+    let seeds: Vec<_> = (0..100).collect();
+    reel_sim::runs::on_every_core(&seeds, |&seed| {
+        play(seed, async |script| {
+            let [old, new] = replace_leader(&script).await;
+            script.act(Act::Start(old));
+            let clock = &script.env.clock;
+            let start = clock.instant();
+            while start.elapsed() < Duration::from_secs(3) {
+                let leads = script.node(new).ask(async |node| node.metadata.leads());
+                assert_eq!(leads.await, Some(true), "after {:?}", start.elapsed());
+                clock.sleep(POLL).await;
+            }
+            script.map(&NODES, 3).await;
+        });
+    });
+}
+
+#[test]
+fn a_group_goes_on_if_the_next_leader_dies_as_the_old_one_comes_back() {
+    let moments = (0..1_000).step_by(50).map(Duration::from_millis);
+    let runs: Vec<_> = moments.zip(0..).collect();
+    reel_sim::runs::on_every_core(&runs, |&(moment, seed)| {
+        play(seed, async move |script| {
+            let [old, new] = replace_leader(&script).await;
+            let before = script.open_upload(new).await;
+            script.act(Act::Start(old));
+            let clock = &script.env.clock;
+            clock.sleep(moment).await;
+            script.act(Act::Kill(new));
+
+            let start = clock.instant();
+            let [_, other] = script.others(new);
+            script.open_upload(other).await;
+            let paused = start.elapsed();
+            assert!(paused < Duration::from_secs(3), "{paused:?}");
+            for node in script.others(new) {
+                let found = script.find_upload(node, before.id).await;
+                assert_eq!(found.unwrap().as_ref(), Some(&before));
+            }
+        });
+    });
 }

@@ -9,5 +9,5 @@ mod source;
 
 pub use cluster::{cluster_status, table};
 pub use error::{PutError, Refusal, RequestError, StatusError};
-pub use gateway::{Gateway, InvalidGateway};
-pub use put::{Progress, put};
+pub use gateway::{Gateway, Gateways, InvalidGateway};
+pub use put::{Progress, Uploaded, put};

@@ -53,7 +53,7 @@ impl Putter {
         let gateway = format!("http://{}:{HTTP_PORT}", host(self.gateway));
         let gateway = gateway.parse().unwrap();
         let video = reel_cli::put(self.env.clone(), gateway, Path::new(VIDEO), |_| {}).await;
-        let video = video.unwrap_or_else(|error| panic!("{error:?}"));
+        let video = video.unwrap_or_else(|error| panic!("{error:?}")).video;
         assert_eq!(video.size, data.len() as u64);
         video
     }

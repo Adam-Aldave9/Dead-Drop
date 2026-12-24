@@ -12,10 +12,17 @@ use std::{
 };
 
 use reel_env::Env;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    task::JoinHandle,
+};
 
-/// Runs `reel cluster status` against a node that gives this answer.
-async fn cluster_status(status: &str, body: &str, stdout: Stdio) -> Output {
+const NOBODY: &str = "http://127.0.0.1:1";
+/// The answer of a node that finds no leader.
+const ALONE: &str = r#"{"epoch":0,"leader":null,"nodes":[]}"#;
+
+/// Starts a node that gives this answer to one request.
+async fn node(status: &str, body: &str) -> (String, JoinHandle<()>) {
     let any = (Ipv4Addr::LOCALHOST, 0).into();
     let listener = Env::real().network.listen(any).await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -26,12 +33,15 @@ async fn cluster_status(status: &str, body: &str, stdout: Stdio) -> Output {
         let _ = connection.read(&mut [0; 1_024]).await.unwrap();
         connection.write_all(answer.as_bytes()).await.unwrap();
     });
-    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-        .args(["cluster", "status", "--gateway", &gateway])
+    (gateway, answering)
+}
+
+fn cluster_status(gateways: &[&str], stdout: Stdio) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_reel"))
+        .args(["cluster", "status", "--gateway", &gateways.join(",")])
         .stdout(stdout)
-        .output();
-    answering.await.unwrap();
-    output.unwrap()
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -52,10 +62,7 @@ fn a_failed_upload_is_reported() {
 
 #[test]
 fn a_node_that_cannot_be_reached_is_reported() {
-    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
-        .args(["cluster", "status", "--gateway", "http://127.0.0.1:1"])
-        .output()
-        .unwrap();
+    let output = cluster_status(&[NOBODY], Stdio::piped());
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let message = String::from_utf8(output.stderr).unwrap();
@@ -69,7 +76,9 @@ fn a_node_that_cannot_be_reached_is_reported() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_status_is_reported() {
     let body = r#"{"error":"it is stopping"}"#;
-    let output = cluster_status("503 Service Unavailable", body, Stdio::piped()).await;
+    let (gateway, answering) = node("503 Service Unavailable", body).await;
+    let output = cluster_status(&[&gateway], Stdio::piped());
+    answering.await.unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let message = String::from_utf8(output.stderr).unwrap();
@@ -78,10 +87,29 @@ async fn a_refused_status_is_reported() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_that_nobody_reads_is_an_error() {
-    let body = r#"{"epoch":0,"leader":null,"nodes":[]}"#;
+    let (gateway, answering) = node("200 OK", ALONE).await;
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
-    let output = cluster_status("200 OK", body, writer.into()).await;
+    let output = cluster_status(&[&gateway], writer.into());
+    answering.await.unwrap();
     let message = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_comes_from_a_gateway_that_knows_the_leader() {
+    let leader = r#"{"epoch":3,"leader":2,"nodes":[]}"#;
+    let (alone, asked_first) = node("200 OK", ALONE).await;
+    let (follower, asked_next) = node("200 OK", leader).await;
+    let output = cluster_status(&[NOBODY, &alone, &follower, NOBODY], Stdio::piped());
+    asked_first.await.unwrap();
+    asked_next.await.unwrap();
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert!(shown.starts_with("epoch 3, node 2 leads"), "{shown}");
+
+    let (alone, asked) = node("200 OK", ALONE).await;
+    let output = cluster_status(&[NOBODY, &alone, NOBODY], Stdio::piped());
+    asked.await.unwrap();
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert!(shown.starts_with("epoch 0, no leader"), "{shown}");
 }

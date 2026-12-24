@@ -43,12 +43,24 @@ use turmoil::Sim;
 use crate::{
     faults::{Crash, Event, Fault},
     gateway::{Gateway, Proposals},
+    uploads::FOREVER,
 };
 
 /// They keep the metadata.
 pub const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 /// The last two only store chunks and serve clients.
 pub const FIVE: [NodeId; 5] = [NODES[0], NODES[1], NODES[2], NodeId::new(4), NodeId::new(5)];
+
+/// The last four join later.
+pub const SEVEN: [NodeId; 7] = [
+    FIVE[0],
+    FIVE[1],
+    FIVE[2],
+    FIVE[3],
+    FIVE[4],
+    NodeId::new(6),
+    NodeId::new(7),
+];
 
 const PORT: u16 = 9000;
 /// Few enough for restarts and slow nodes to need them.
@@ -475,6 +487,27 @@ impl Cluster {
         Self::start_nodes(sim, FIVE.map(node))
     }
 
+    /// Only the first three are there from the start. Each of the others joins once it is started.
+    pub fn start_growing(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        part_size: u32,
+        proposals: &Proposals,
+        silence: SilenceLimits,
+    ) -> Self {
+        let node = |id| Node {
+            gateway: Some(Gateway::new(Arc::clone(proposals), part_size)),
+            silence,
+            down: Cell::new(if NODES.contains(&id) {
+                Duration::ZERO
+            } else {
+                FOREVER
+            }),
+            ..Node::new(id, seed)
+        };
+        Self::start_nodes(sim, SEVEN.map(node))
+    }
+
     fn start_nodes<const SIZE: usize>(sim: &mut Sim<'_>, nodes: [Node; SIZE]) -> Self {
         let nodes = nodes.map(Rc::new);
         for node in &nodes {
@@ -626,6 +659,14 @@ impl Cluster {
     pub fn freeze(&mut self, sim: &Sim<'_>, node: NodeId) {
         for (from, to) in self.links_of(node) {
             sim.hold(host(from), host(to));
+        }
+        self.set_links(sim);
+    }
+
+    /// Everything that was sent to the frozen node or by it now arrives.
+    pub fn thaw(&mut self, sim: &Sim<'_>, node: NodeId) {
+        for (from, to) in self.links_of(node) {
+            sim.release(host(from), host(to));
         }
         self.set_links(sim);
     }

@@ -18,12 +18,12 @@ use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
 use reel_storage::ChunkStore;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, Node as MapNode, NodeChunks,
-    NodeId, NodeState, Reply, StoreError,
+    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, News, Node as MapNode,
+    NodeChunks, NodeId, NodeState, Reply, StoreError,
 };
 use turmoil::Sim;
 
-use super::{CALL_TIME, NO_LIMIT, ROOT, Silent, accept, caller, data, no_map, open_stores};
+use super::{CALL_TIME, NO_LIMIT, ROOT, Silent, accept, caller, data, heard, no_map, open_stores};
 
 pub const NODES: u64 = 5;
 /// Far more than a call takes when nothing is wrong, and far less than a slow one.
@@ -32,6 +32,9 @@ pub const SOON: Duration = Duration::from_secs(1);
 pub const DELAY: Duration = Duration::from_millis(10);
 /// The same as in the client.
 const LATE_WRITES: usize = 16;
+const PATIENCE: Duration = Duration::from_secs(1);
+/// How long a node waits for a newer map.
+const FETCH_TIME: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mood {
@@ -54,6 +57,7 @@ struct Moody {
     chunks: Arc<ChunkStore>,
     mood: Arc<Mutex<Mood>>,
     reads: Arc<AtomicUsize>,
+    confirmed: Arc<Mutex<Vec<ChunkId>>>,
 }
 
 impl Moody {
@@ -105,6 +109,7 @@ impl Chunks for Moody {
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
+        self.confirmed.lock().unwrap().extend(&ids);
         self.chunks.confirm(ids)
     }
 }
@@ -119,6 +124,7 @@ pub struct Node {
     mood: Arc<Mutex<Mood>>,
     map: Arc<KnownMap>,
     reads: Arc<AtomicUsize>,
+    confirmed: Arc<Mutex<Vec<ChunkId>>>,
 }
 
 impl Node {
@@ -164,17 +170,18 @@ pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
     for number in 1..=NODES {
         let mood = Arc::new(Mutex::new(Mood::Normal));
         let reads = Arc::new(AtomicUsize::new(0));
-        let map = no_map();
-        map.learn(map_of(1, 1..=mapped));
+        let confirmed = Arc::new(Mutex::default());
+        let map = heard(map_of(1, 1..=mapped));
         nodes.push(Node {
             mood: Arc::clone(&mood),
             map: Arc::clone(&map),
             reads: Arc::clone(&reads),
+            confirmed: Arc::clone(&confirmed),
         });
         let env = Env::simulated(number, SimDisk::new());
         sim.host(host(NodeId::new(number)), move || {
             let (env, mood, map) = (env.clone(), Arc::clone(&mood), Arc::clone(&map));
-            let reads = Arc::clone(&reads);
+            let (reads, confirmed) = (Arc::clone(&reads), Arc::clone(&confirmed));
             async move {
                 let (chunks, metadata) = open_stores(&env, NO_LIMIT).await;
                 let connections = accept(&env).await;
@@ -183,6 +190,7 @@ pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
                     chunks,
                     mood,
                     reads,
+                    confirmed,
                 };
                 let services = Services {
                     chunks: Arc::new(chunks),
@@ -240,6 +248,12 @@ impl Script {
 
     pub fn reads(&self, node: NodeId) -> usize {
         self.nodes[node.get() as usize - 1].reads()
+    }
+
+    /// Whether an upload asked the node about the chunk since the last time.
+    fn was_asked(&self, node: NodeId, id: ChunkId) -> bool {
+        let asked = &self.nodes[node.get() as usize - 1].confirmed;
+        std::mem::take(&mut *asked.lock().unwrap()).contains(&id)
     }
 
     pub fn tell_nodes(&self, map: &ClusterMap) {
@@ -322,7 +336,7 @@ fn a_chunk_goes_to_its_three_homes_and_to_no_other_node() {
 
 #[test]
 fn two_copies_are_enough_and_the_third_follows() {
-    play(NODES, async |script| {
+    play(3, async |script| {
         for (seed, slow) in [0, 1, 2].into_iter().enumerate() {
             let (id, data) = data(300_000, seed as u8);
             let homes = script.homes(id);
@@ -341,7 +355,7 @@ fn two_copies_are_enough_and_the_third_follows() {
 
 #[test]
 fn a_write_needs_two_copies_whatever_the_third_home_does() {
-    play(NODES, async |script| {
+    play(3, async |script| {
         let (id, data) = data(1_000, 1);
         let [first, second, third] = script.homes(id);
 
@@ -560,5 +574,250 @@ fn a_node_is_reached_at_its_new_address() {
         script.chunks.put(id, chunk).await.unwrap();
         script.wait(SOON).await;
         assert_eq!(script.holders(id).await, [2, 3, 4].map(NodeId::new));
+    });
+}
+
+#[test]
+fn another_node_takes_the_place_of_a_home_that_does_not_store_a_chunk() {
+    type Trouble = fn(&Script, NodeId);
+    let troubles: [(Trouble, Duration); 3] = [
+        (|_, node| vanish(node), SOON),
+        (|script, node| script.set(node, Mood::Full), SOON),
+        (|_, node| go_silent(node), PATIENCE + SOON),
+    ];
+    for (trouble, limit) in troubles {
+        for lost in 1..=2 {
+            play(NODES, async move |script| {
+                let (id, chunk) = data(300_000, 1);
+                let ranked = script.ranked(id);
+                ranked[..lost]
+                    .iter()
+                    .for_each(|node| trouble(script, *node));
+                let (stored, took) = script.time(script.chunks.put(id, chunk)).await;
+                stored.unwrap();
+                assert!(took < limit, "{took:?}");
+                script.wait(PATIENCE * 3).await;
+                let present = &ranked[lost..];
+                for (place, node) in present.iter().enumerate() {
+                    let stored = script.only(*node).confirm(vec![id]).await.unwrap();
+                    assert_eq!(stored[0].is_some(), place < 3, "{lost} lost, {place}");
+                }
+
+                // The others know by now, so nothing waits for the lost nodes any more.
+                let same_homes = |id: ChunkId| script.ranked(id)[..lost] == ranked[..lost];
+                let mut chunks = (2..).map(|seed| data(1_000, seed));
+                let (id, chunk) = chunks.find(|(id, _)| same_homes(*id)).unwrap();
+                let (stored, took) = script.time(script.chunks.put(id, chunk)).await;
+                stored.unwrap();
+                assert!(took < SOON, "{took:?}");
+                let (sizes, took) = script.time(script.chunks.confirm(vec![id])).await;
+                assert_eq!(sizes.unwrap(), [Some(1_000)]);
+                assert!(took < SOON, "{took:?}");
+            });
+        }
+    }
+}
+
+#[test]
+fn a_chunk_goes_to_a_suspect_only_if_too_few_others_are_left() {
+    play(NODES, async |script| {
+        let suspect = |suspects: &[NodeId]| {
+            script.map.hear(News {
+                suspects: suspects.iter().copied().collect(),
+                ..News::default()
+            });
+        };
+        for suspects in 1..=4 {
+            let (id, chunk) = data(1_000, suspects as u8);
+            let ranked = script.ranked(id);
+            suspect(&ranked[..suspects]);
+            script.chunks.put(id, chunk).await.unwrap();
+            script.wait(SOON).await;
+            let last = ranked[suspects..].iter().chain(&ranked[..suspects]);
+            let expected: Vec<_> = last.take(3).copied().collect();
+            assert_eq!(script.holders(id).await, sorted(expected));
+        }
+    });
+}
+
+#[test]
+fn a_node_that_is_down_gets_no_chunk_and_no_question() {
+    play(NODES, async |script| {
+        let (id, chunk) = data(1_000, 1);
+        let before = script.ranked(id);
+        let mut map = map_of(2, 1..=NODES);
+        for lost in &before[..2] {
+            map.nodes.get_mut(lost).unwrap().state = NodeState::Down;
+            go_silent(*lost);
+        }
+        script.tell_nodes(&map);
+        script.map.learn(map);
+        assert_eq!(script.homes(id)[..], before[2..]);
+        let (stored, took) = script.time(script.chunks.put(id, chunk)).await;
+        stored.unwrap();
+        assert!(took < SOON, "{took:?}");
+        let (sizes, took) = script.time(script.chunks.confirm(vec![id])).await;
+        assert_eq!(sizes.unwrap(), [Some(1_000)]);
+        assert!(took < SOON, "{took:?}");
+        // Without a third copy, the new homes would have to wait for repair.
+        script.wait(SOON).await;
+        for home in script.homes(id) {
+            let stored = script.only(home).confirm(vec![id]).await.unwrap();
+            assert_eq!(stored, [Some(1_000)]);
+        }
+    });
+}
+
+#[test]
+fn copies_that_are_not_on_a_home_count_but_are_asked_for_only_if_needed() {
+    play(NODES, async |script| {
+        let copies: [(&[usize], bool); 7] = [
+            (&[0, 1, 2], true),
+            (&[0, 2], true),
+            (&[0, 3], true),
+            (&[2, 4], true),
+            (&[3, 4], true),
+            (&[1], false),
+            (&[4], false),
+        ];
+        for (seed, (places, is_safe)) in copies.into_iter().enumerate() {
+            let (id, chunk) = data(1_000, seed as u8);
+            let ranked = script.ranked(id);
+            for place in places {
+                let node = script.only(ranked[*place]);
+                node.put(id, chunk.clone()).await.unwrap();
+            }
+            let sizes = script.chunks.confirm(vec![id]).await.unwrap();
+            assert_eq!(sizes, [is_safe.then_some(1_000)], "{places:?}");
+            let on_homes = places.iter().filter(|place| **place < 3).count();
+            let asked = ranked.iter().map(|node| script.was_asked(*node, id));
+            let others = asked.skip(3).filter(|was_asked| *was_asked).count();
+            assert_eq!(others > 0, on_homes < 2, "{places:?}");
+        }
+    });
+}
+
+#[test]
+fn a_silent_home_delays_a_commit_only_until_it_is_suspected() {
+    play(NODES, async |script| {
+        let [(stored, stored_data), (missing, _)] = [data(1_000, 1), data(1_000, 2)];
+        let silent = script.homes(stored)[0];
+        for node in &script.ranked(stored)[1..3] {
+            let node = script.only(*node);
+            node.put(stored, stored_data.clone()).await.unwrap();
+        }
+        go_silent(silent);
+        let ids = vec![stored, missing];
+        let (sizes, took) = script.time(script.chunks.confirm(ids.clone())).await;
+        assert_eq!(sizes.unwrap(), [Some(1_000), None]);
+        assert!(took < PATIENCE * 2 + SOON, "{took:?}");
+        script.map.hear(News {
+            suspects: [silent].into(),
+            ..News::default()
+        });
+        let (sizes, took) = script.time(script.chunks.confirm(ids)).await;
+        assert_eq!(sizes.unwrap(), [Some(1_000), None]);
+        assert!(took < SOON, "{took:?}");
+    });
+}
+
+#[test]
+fn only_homes_with_the_same_map_say_that_a_copy_may_go() {
+    play(NODES, async |script| {
+        let (id, chunk) = data(1_000, 1);
+        let (gone, _) = data(1_000, 2);
+        let homes = script.homes(id);
+        for home in homes {
+            script.only(home).put(id, chunk.clone()).await.unwrap();
+            script.was_asked(home, id);
+        }
+        let ask = async || script.chunks.copies_on_homes(vec![id, gone]).await.unwrap();
+        let answers = ask().await;
+        assert_eq!(answers.epoch, Epoch::new(1));
+        assert_eq!(answers.copies[&id], homes.into());
+        assert_eq!(answers.copies[&gone], [].into());
+        // It is not an upload, so the homes do not keep their copies any longer for it.
+        assert!(!homes.iter().any(|home| script.was_asked(*home, id)));
+
+        // One home is ahead. The answers of the others are still for the old map.
+        let [ahead, behind, _] = homes;
+        let node = |id: NodeId| &script.nodes[id.get() as usize - 1];
+        node(ahead).map.learn(map_of(2, 1..=NODES));
+        let answers = ask().await;
+        assert_eq!(answers.epoch, Epoch::new(1));
+        assert!(!answers.copies[&id].contains(&ahead));
+        assert_eq!(script.map.current().epoch, Epoch::new(2));
+
+        // Now one is behind, and cannot fetch the new map.
+        for home in homes.into_iter().filter(|home| *home != behind) {
+            node(home).map.learn(map_of(2, 1..=NODES));
+        }
+        let (answers, took) = script.time(ask()).await;
+        assert_eq!(answers.epoch, Epoch::new(2));
+        let others = homes.into_iter().filter(|home| *home != behind);
+        assert_eq!(answers.copies[&id], others.collect());
+        assert!(took < FETCH_TIME * 2 + SOON, "{took:?}");
+    });
+}
+
+#[test]
+fn a_read_waits_for_the_map_that_names_the_new_homes() {
+    for is_told in [true, false] {
+        play(3, async move |script| {
+            let map = map_of(2, 1..=NODES);
+            script.tell_nodes(&map);
+            let (id, chunk) = data(1_000, 1);
+            let fifth = script.only(NodeId::new(5));
+            assert_unavailable(fifth.put(id, chunk.clone()).await);
+            let writer = Script::new(Rc::clone(&script.nodes), NODES);
+            writer.map.learn(map.clone());
+            writer
+                .only(NodeId::new(5))
+                .put(id, chunk.clone())
+                .await
+                .unwrap();
+
+            let map_of_reader = heard(map_of(1, 1..=3));
+            let reader = ClusterChunks::new(script.env.clone(), Arc::clone(&map_of_reader));
+            let news = async {
+                map_of_reader.outdated().await;
+                script.wait(SOON).await;
+                if is_told {
+                    map_of_reader.learn(map);
+                }
+            };
+            let ((read, took), ()) = tokio::join!(script.time(reader.get(id)), news);
+            if is_told {
+                assert_eq!(read.unwrap(), chunk);
+                assert!(took < SOON * 2, "{took:?}");
+            } else {
+                assert_unavailable(read);
+            }
+        });
+    }
+}
+
+#[test]
+fn a_chunk_that_moves_during_a_read_is_still_found() {
+    play(NODES, async |script| {
+        for seed in 0..5 {
+            let (id, chunk) = data(1_000, seed);
+            let ranked = script.ranked(id);
+            let last = ranked[4];
+            script.only(last).put(id, chunk.clone()).await.unwrap();
+            // The first home gets the chunk after it was asked, and the last node then loses it.
+            script.set(last, Mood::Damaging);
+            let before = script.reads(ranked[0]);
+            let moving = async {
+                while script.reads(ranked[0]) == before {
+                    script.wait(Duration::from_millis(1)).await;
+                }
+                script.only(ranked[0]).put(id, chunk.clone()).await.unwrap();
+            };
+            let (read, ()) = tokio::join!(script.chunks.get(id), moving);
+            assert_eq!(read.unwrap(), chunk);
+            assert_eq!(script.holders(id).await, [ranked[0]]);
+            script.set(last, Mood::Normal);
+        }
     });
 }

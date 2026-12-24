@@ -34,15 +34,17 @@ service Metadata {
 }
 
 // Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
-// and returns that map. A node with an older map fetches the newer one first. Get needs no such
-// check, because the hash proves that the bytes are right, and Have only says where to Get them.
+// and returns that map. A node with an older map fetches the newer one first, and so does one that
+// has not heard from the leader since it started. Get needs no such check, because the hash proves
+// that the bytes are right.
 service Chunks {
   // The first message is the header, and the others carry the chunk.
   rpc Put(stream PutPart) returns (PutReply);
   // The first message is the header. If the chunk is stored, the others carry it.
   rpc Get(GetRequest) returns (stream GetPart);
   rpc Confirm(ConfirmRequest) returns (ConfirmReply);
-  // Unlike Confirm, this does not count as a use by an upload.
+  // Unlike Confirm, this does not count as a use by an upload. Repair asks without an epoch, because
+  // it only wants to know where to Get a chunk.
   rpc Have(HaveRequest) returns (HaveReply);
 }
 
@@ -348,9 +350,19 @@ message StoredSize {
 
 message HaveRequest {
   repeated bytes ids = 1;
+  // Set by a node that will delete its own copies if the homes have theirs. It is then checked as
+  // in Put.
+  optional uint64 epoch = 2;
 }
 
 message HaveReply {
+  oneof answer {
+    StoredChunks stored = 1;
+    ClusterMap newer_map = 2;
+  }
+}
+
+message StoredChunks {
   // One for each ID, in the same order.
   repeated bool stored = 1;
 }

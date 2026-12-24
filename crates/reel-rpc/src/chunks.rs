@@ -27,8 +27,9 @@ use crate::{
     pieces,
     proto::{
         self, ConfirmReply, ConfirmRequest, GetHeader, GetPart, GetRequest, HaveReply, HaveRequest,
-        PutHeader, PutPart, PutReply, PutResult, StoredSize, StoredSizes,
-        chunks_client::ChunksClient, chunks_server, confirm_reply, get_part, put_part, put_reply,
+        PutHeader, PutPart, PutReply, PutResult, StoredChunks, StoredSize, StoredSizes,
+        chunks_client::ChunksClient, chunks_server, confirm_reply, get_part, have_reply, put_part,
+        put_reply,
     },
     server::failure,
 };
@@ -36,14 +37,34 @@ use crate::{
 /// More writes than this wait for their turn at the disk.
 const WRITES: usize = 32;
 
-/// Reads avoid a node for this long after it failed.
+/// A node is avoided for this long after it failed.
 const TIME_TO_RECOVER: Duration = Duration::from_secs(5);
 
 /// The chunks of one other node.
 pub struct RemoteChunks {
     link: Link,
     map: Arc<KnownMap>,
-    last_failure: Mutex<Option<Instant>>,
+    pub(crate) failed_read: LastFailure,
+    /// Kept apart, because a full disk still serves reads, and a slow read says little about writes.
+    pub(crate) failed_write: LastFailure,
+}
+
+/// When a node last failed at something, or took too long.
+#[derive(Default)]
+pub(crate) struct LastFailure(Mutex<Option<Instant>>);
+
+impl LastFailure {
+    pub(crate) fn note(&self, now: Instant) {
+        *self.lock() = Some(now);
+    }
+
+    pub(crate) fn is_recent(&self, now: Instant) -> bool {
+        self.lock().is_some_and(|last| now < last + TIME_TO_RECOVER)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl RemoteChunks {
@@ -52,27 +73,13 @@ impl RemoteChunks {
         Ok(Self {
             link: Link::new(env, address)?,
             map,
-            last_failure: Mutex::default(),
+            failed_read: LastFailure::default(),
+            failed_write: LastFailure::default(),
         })
     }
 
     pub(crate) fn running_calls(&self) -> usize {
         self.link.running_calls()
-    }
-
-    pub(crate) fn note_failure(&self, now: Instant) {
-        *self.last_failure() = Some(now);
-    }
-
-    pub(crate) fn has_failed_lately(&self, now: Instant) -> bool {
-        self.last_failure()
-            .is_some_and(|last| now < last + TIME_TO_RECOVER)
-    }
-
-    fn last_failure(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.last_failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn epoch(&self) -> Epoch {
@@ -169,9 +176,14 @@ impl RemoteChunks {
         Ok(sizes.into_iter().map(|stored| stored.size).collect())
     }
 
-    async fn ask_for_copies(&self, ids: &[ChunkId]) -> Result<Vec<bool>, RpcError> {
+    async fn ask_for_copies(
+        &self,
+        epoch: Option<Epoch>,
+        ids: &[ChunkId],
+    ) -> Result<Vec<bool>, RpcError> {
         let request = HaveRequest {
             ids: ids.iter().map(|id| bytes(id.as_bytes())).collect(),
+            epoch: epoch.map(Epoch::get),
         };
         let reply = self
             .link
@@ -179,7 +191,10 @@ impl RemoteChunks {
                 Ok(ChunksClient::new(channel).have(request).await?.into_inner())
             })
             .await?;
-        Ok(one_for_each(ids, reply.stored)?)
+        match reply.answer.ok_or(Malformed::Missing("answer"))? {
+            have_reply::Answer::Stored(stored) => Ok(one_for_each(ids, stored.stored)?),
+            have_reply::Answer::NewerMap(newer) => Err(self.old_map(newer)),
+        }
     }
 
     /// `epoch` is that of the map which made this node a home of the chunk.
@@ -203,6 +218,15 @@ impl RemoteChunks {
         ids: &[ChunkId],
     ) -> Result<Vec<Option<u32>>, StoreError> {
         Ok(self.ask(epoch, ids).await?)
+    }
+
+    /// With an epoch, the node answers only if its own map has the same one. Without, it always does.
+    pub(crate) async fn have_at(
+        &self,
+        epoch: Option<Epoch>,
+        ids: &[ChunkId],
+    ) -> Result<Vec<bool>, StoreError> {
+        Ok(self.ask_for_copies(epoch, ids).await?)
     }
 }
 
@@ -228,7 +252,7 @@ impl Chunks for RemoteChunks {
 
 impl NodeChunks for RemoteChunks {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
-        Box::pin(async move { Ok(self.ask_for_copies(&ids).await?) })
+        Box::pin(async move { self.have_at(None, &ids).await })
     }
 }
 
@@ -310,12 +334,14 @@ impl ChunksService {
         }
     }
 
-    /// Returns the newer map if the caller's is old. If this node's is old, it fetches the newer
-    /// one first.
+    /// Returns the newer map if the caller's is old. If this node's is old, or has not been confirmed
+    /// since its start, it asks the leader first.
     async fn newer_map(&self, callers: u64) -> Result<Option<ClusterMap>, Status> {
         let callers = Epoch::new(callers);
         let map = self.map.reach(callers).await.map_err(|_| {
-            Status::unavailable(format!("cannot fetch the cluster map of epoch {callers}"))
+            Status::unavailable(format!(
+                "cannot get a cluster map of epoch {callers} or later from the leader"
+            ))
         })?;
         Ok((map.epoch > callers).then(|| ClusterMap::clone(&map)))
     }
@@ -421,11 +447,21 @@ impl chunks_server::Chunks for ChunksService {
     }
 
     async fn have(&self, request: Request<HaveRequest>) -> Result<Response<HaveReply>, Status> {
-        let ids = request.into_inner().ids;
+        let HaveRequest { ids, epoch } = request.into_inner();
         let ids = ids.iter().map(chunk_id).collect::<Result<_, _>>()?;
-        let stored = self.chunks.have(ids).await;
+        let newer = match epoch {
+            Some(epoch) => self.newer_map(epoch).await?,
+            None => None,
+        };
+        let answer = if let Some(newer) = newer {
+            have_reply::Answer::NewerMap(newer.into())
+        } else {
+            let stored = self.chunks.have(ids).await;
+            let stored = stored.map_err(|error| failure(&error))?;
+            have_reply::Answer::Stored(StoredChunks { stored })
+        };
         Ok(Response::new(HaveReply {
-            stored: stored.map_err(|error| failure(&error))?,
+            answer: Some(answer),
         }))
     }
 }

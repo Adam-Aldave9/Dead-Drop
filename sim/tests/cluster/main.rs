@@ -9,6 +9,7 @@
 mod clients;
 mod faults;
 mod gateway;
+mod growth;
 mod history;
 mod live_lists;
 mod lost_nodes;
@@ -18,6 +19,7 @@ mod playback;
 mod remote_reads;
 mod repair;
 mod rules;
+mod stand_ins;
 mod uploads;
 
 use std::{

@@ -39,6 +39,7 @@ pub enum Act {
     CutOff(NodeId, Duration),
     /// Like [`Act::CutOff`] for good, but it does not even refuse a connection.
     Freeze(NodeId),
+    Thaw(NodeId),
     /// For this long, the two cannot reach each other.
     CutLink(NodeId, NodeId, Duration),
 }
@@ -119,6 +120,10 @@ impl Script {
             },
             Act::Freeze(node) => {
                 cluster.freeze(sim, node);
+                return;
+            }
+            Act::Thaw(node) => {
+                cluster.thaw(sim, node);
                 return;
             }
             Act::StartTwin(node) => {

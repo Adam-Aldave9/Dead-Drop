@@ -20,8 +20,8 @@ use crate::{
 
 const HOMES: usize = 3;
 /// A round starts every 30 seconds, or at once with a new map.
-const EVERY: Duration = Duration::from_secs(30);
-const SOON: Duration = Duration::from_secs(5);
+pub const EVERY: Duration = Duration::from_secs(30);
+pub const SOON: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 
 /// Which of these chunks the node has. `None` if it is down.
@@ -59,19 +59,21 @@ pub fn chunks_of(data: &[u8]) -> impl Iterator<Item = ChunkId> {
     data.chunks(PART as usize).map(ChunkId::of)
 }
 
-struct Library {
-    script: Rc<Script>,
-    putter: Putter,
-    videos: Vec<(VideoInfo, Vec<u8>)>,
+/// The videos of a test, and the client that uploads and plays them.
+pub struct Library {
+    pub script: Rc<Script>,
+    pub putter: Putter,
+    pub videos: Vec<(VideoInfo, Vec<u8>)>,
 }
 
 impl Library {
-    async fn new(script: Rc<Script>, seed: u64) -> Self {
+    /// Waits until the first `size` nodes know each other.
+    pub async fn new(script: Rc<Script>, seed: u64, size: usize) -> Self {
         let putter = Putter {
             env: Env::simulated(!seed.rotate_left(16), SimDisk::new()),
             gateway: FIVE[0],
         };
-        all_joined(&script.nodes, &putter.env).await;
+        all_joined(&script.nodes[..size], &putter.env).await;
         Self {
             script,
             putter,
@@ -79,7 +81,7 @@ impl Library {
         }
     }
 
-    async fn upload(&mut self, gateway: NodeId) {
+    pub async fn upload(&mut self, gateway: NodeId) {
         self.putter.gateway = gateway;
         let number = self.videos.len() as u64;
         let data = file(number, PART as usize * 6 - 300);
@@ -95,13 +97,13 @@ impl Library {
         chunks_of(&data).collect()
     }
 
-    fn chunks(&self) -> BTreeSet<ChunkId> {
+    pub fn chunks(&self) -> BTreeSet<ChunkId> {
         let videos = self.videos.iter();
         videos.flat_map(|(_, data)| chunks_of(data)).collect()
     }
 
     /// Returns how long it took.
-    async fn until_all_have_three_copies(&self, on: &[NodeId], limit: Duration) -> Duration {
+    pub async fn until_all_have_three_copies(&self, on: &[NodeId], limit: Duration) -> Duration {
         let clock = &self.putter.env.clock;
         let (chunks, start) = (self.chunks(), clock.instant());
         let map = self.script.known_map(on[0]).await;
@@ -115,7 +117,7 @@ impl Library {
         clock.instant() - start
     }
 
-    async fn play_all(&mut self, through: &[NodeId]) {
+    pub async fn play_all(&mut self, through: &[NodeId]) {
         for gateway in through {
             self.putter.gateway = *gateway;
             for (video, data) in &self.videos {
@@ -125,14 +127,14 @@ impl Library {
     }
 }
 
-fn play(seed: u64, test: impl AsyncFnOnce(Library) + 'static) {
+pub fn play(seed: u64, test: impl AsyncFnOnce(Library) + 'static) {
     let silence = SilenceLimits::new(SUSPECT, DOWN).unwrap();
     let start = |sim: &mut turmoil::Sim<'_>| {
         let proposals = Proposals::default();
         Cluster::start_five_with_gateways(sim, seed, PART, &proposals, silence)
     };
     play_with(seed, start, async move |script| {
-        test(Library::new(script, seed).await).await;
+        test(Library::new(script, seed, FIVE.len()).await).await;
     });
 }
 

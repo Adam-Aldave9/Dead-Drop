@@ -3,6 +3,7 @@
 
 mod chunks;
 mod cluster_chunks;
+mod confirm;
 mod convert;
 mod error;
 mod known_map;
@@ -14,6 +15,7 @@ mod raft;
 mod range_reader;
 mod read;
 mod server;
+mod write;
 
 #[allow(
     clippy::allow_attributes_without_reason,
@@ -24,7 +26,7 @@ mod proto {
 }
 
 pub use chunks::RemoteChunks;
-pub use cluster_chunks::ClusterChunks;
+pub use cluster_chunks::{ClusterChunks, HomeCopies};
 pub use error::{Malformed, RaftError, RpcError};
 pub use known_map::KnownMap;
 pub use link::InvalidAddress;

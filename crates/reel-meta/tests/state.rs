@@ -48,7 +48,8 @@ fn commit(upload: u8, video: u8) -> Command {
     Command::CommitVideo {
         upload_id: upload_id(upload),
         video_id: video_id(video),
-        title: format!("Video {video}"),
+        // Two uploads never make the same video.
+        title: format!("Video {video} of upload {upload}"),
         media_type: "video/mp4".into(),
         object: Object::new(1, 1, vec![ChunkId::of(&[video])]).unwrap(),
     }
@@ -253,7 +254,8 @@ fn committing_an_upload_again_returns_the_same_video() {
         );
     }
     assert_eq!(state.videos().len(), 1);
-    assert_eq!(state.video(video_id(1)).unwrap().title, "Video 1");
+    let title = &state.video(video_id(1)).unwrap().title;
+    assert_eq!(title, "Video 1 of upload 1");
 }
 
 #[test]

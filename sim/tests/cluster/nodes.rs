@@ -206,6 +206,10 @@ impl Node {
             capacity: CAPACITY,
             failure_domain: FailureDomain::new(host(self.id)),
         };
+        let counters = || Counters {
+            chunks: self.id.get(),
+            ..Counters::default()
+        };
         let (sender, mut questions) = mpsc::channel::<Question>(QUESTIONS_AT_ONCE);
         self.questions.replace(Some(sender));
         let answer = async {
@@ -222,7 +226,7 @@ impl Node {
         tokio::select! {
             error = metadata.stopped() => Err(error.into()),
             error = create_group => Err(error.into()),
-            never = running.group.keep_checking_in(profile, &map, Counters::default) => never,
+            never = running.group.keep_checking_in(profile, &map, counters) => never,
             () = answer => Err("nobody can ask any more".into()),
         }
     }

@@ -88,11 +88,18 @@ impl Gateway {
             clients,
         };
         let chunks = ClusterChunks::new(env.clone(), map);
+        let cluster = Arc::clone(&metadata);
         let metadata = Watched {
             metadata,
             proposals: Arc::clone(&self.proposals),
         };
-        let router = reel_gateway::router(env.clone(), Arc::new(chunks), Arc::new(metadata), PART);
+        let router = reel_gateway::router(
+            env.clone(),
+            Arc::new(chunks),
+            Arc::new(metadata),
+            cluster,
+            PART,
+        );
         tokio::spawn(axum::serve(listener, router).into_future());
         Ok(())
     }

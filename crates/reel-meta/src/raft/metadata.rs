@@ -1,10 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    error::Error,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use openraft::{
@@ -23,8 +17,8 @@ use tracing::info;
 #[cfg(feature = "sim")]
 use super::Mistake;
 use super::{
-    LastCheckIn, RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, clocks::Clocks,
-    network::Network,
+    RaftStorage, RaftStorageError, Runtime, StateMachine, TypeConfig, attendance::Attendance,
+    clocks::Clocks, network::Network,
 };
 use crate::{State, propose};
 
@@ -158,7 +152,7 @@ pub struct RaftMetadata {
     pub(super) state: StateMachine,
     others: Vec<(NodeId, RemoteRaft)>,
     pub(super) clocks: Clocks,
-    pub(super) last_check_ins: Mutex<BTreeMap<NodeId, LastCheckIn>>,
+    pub(super) attendance: Attendance,
 }
 
 impl RaftMetadata {
@@ -208,7 +202,7 @@ impl RaftMetadata {
             state,
             others,
             clocks: Clocks::default(),
-            last_check_ins: Mutex::default(),
+            attendance: Attendance::default(),
         })
     }
 

@@ -1,30 +1,25 @@
-use std::{collections::BTreeMap, error::Error, sync::PoisonError, time::Duration};
+use std::{error::Error, time::Duration};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use openraft::ReadPolicy;
 use reel_rpc::{CheckIns, KnownMap};
 use reel_types::{
-    CheckIn, CheckInAnswer, Command, Counters, FailureDomain, MapChange, Node, NodeId, Outcome,
-    Reply, RequestId, StoreError,
+    CheckIn, CheckInAnswer, Cluster, Command, Counters, FailureDomain, MapChange, Node, Outcome,
+    Reply, RequestId, StoreError, api::ClusterStatus,
 };
-use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
-use super::{GroupMetadata, RaftMetadata, RaftMetadataError};
+use super::{GroupMetadata, RaftMetadata, RaftMetadataError, attendance};
 
 const EVERY: Duration = Duration::from_secs(1);
 /// Between two check-ins of a node that keeps hearing of a newer map but cannot get it.
 const AT_LEAST: Duration = Duration::from_millis(100);
 /// Short, so that a node soon turns to the next leader when one vanishes.
 const ANSWER_TIME: Duration = Duration::from_secs(2);
+/// The cluster panel asks once a second.
+const STATUS_TIME: Duration = Duration::from_secs(1);
 /// How often the leader tries to change the map while other changes come first.
 const ATTEMPTS: usize = 5;
-
-/// What a node last told this one, while this one led the group.
-#[derive(Debug, Clone)]
-pub struct LastCheckIn {
-    pub at: Instant,
-    pub check_in: CheckIn,
-}
 
 /// What a node says about itself when it checks in.
 pub struct Profile {
@@ -76,27 +71,21 @@ impl RaftMetadata {
 
     fn note(&self, term: u64, check_in: &CheckIn) {
         let node_id = check_in.node_id;
+        let clock = &*self.env.clock;
         if node_id != self.node_id && self.nodes.contains_key(&node_id) {
-            let clock = &*self.env.clock;
             self.clocks.record(term, node_id, check_in.time, clock);
         }
-        let last = LastCheckIn {
-            at: self.env.clock.instant(),
-            check_in: check_in.clone(),
-        };
-        let mut last_check_ins = self
-            .last_check_ins
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        last_check_ins.insert(node_id, last);
+        self.attendance.record(term, check_in, clock);
     }
 
-    /// Only the leader hears from the other nodes. On any other node this is out of date.
-    pub fn last_check_ins(&self) -> BTreeMap<NodeId, LastCheckIn> {
-        self.last_check_ins
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// Only the leader hears from the other nodes. It still counts as one after it has lost them,
+    /// but by then another may lead.
+    async fn status(&self) -> Result<ClusterStatus, RaftMetadataError> {
+        self.raft.ensure_linearizable(ReadPolicy::LeaseRead).await?;
+        let term = self.leading_term()?;
+        let map = self.state.read(|state| state.cluster_map().clone());
+        let clock = &*self.env.clock;
+        Ok(self.attendance.status(term, self.node_id, &map, clock))
     }
 
     /// Asks another node to lead if this one's clock is wrong, as far as the others can tell.
@@ -119,6 +108,28 @@ impl RaftMetadata {
 impl CheckIns for RaftMetadata {
     fn check_in(&self, check_in: CheckIn) -> Reply<'_, CheckInAnswer> {
         Box::pin(async move { Ok(self.register(check_in).await?) })
+    }
+
+    fn status(&self) -> Reply<'_, ClusterStatus> {
+        Box::pin(async move { Ok(self.status().await?) })
+    }
+}
+
+impl Cluster for GroupMetadata {
+    fn status(&self) -> Reply<'_, ClusterStatus> {
+        Box::pin(async move {
+            let asked = async {
+                let status = self.local.status().await;
+                self.or_ask_leader(status, |leader| leader.status()).await
+            };
+            match self.local.env.timeout(STATUS_TIME, asked).await {
+                Ok(Ok(status)) => return Ok(status),
+                Ok(Err(error)) => debug!(error = &error as &dyn Error, "no leader answered"),
+                Err(error) => debug!(%error, "the leader did not answer"),
+            }
+            let state = &self.local.state;
+            Ok(state.read(|state| attendance::without_leader(state.cluster_map())))
+        })
     }
 }
 
@@ -183,19 +194,33 @@ impl GroupMetadata {
     /// Asks every other node if this one knows no leader. A node that lost its disk never does,
     /// because the group does not talk to it.
     pub(super) async fn check_in(&self, check_in: CheckIn) -> Result<CheckInAnswer, StoreError> {
+        let clock = &*self.local.env.clock;
         let answer = self.local.register(check_in.clone()).await;
         if let Err(RaftMetadataError::NotLeader { leader: None }) = answer {
-            let others = self.others.values();
-            let asked = others.map(|other| CheckIns::check_in(other, check_in.clone()));
+            let others = self.others.iter();
+            let asked = others.map(|(node_id, other)| {
+                let check_in = check_in.clone();
+                async { (*node_id, CheckIns::check_in(other, check_in).await) }
+            });
             let mut answers = asked.collect::<FuturesUnordered<_>>();
-            while let Some(answer) = answers.next().await {
+            while let Some((node_id, answer)) = answers.next().await {
                 if answer.is_ok() {
+                    self.local.attendance.leader_answered(node_id, clock);
                     return answer;
                 }
             }
         }
-        self.or_ask_leader(answer, |leader| CheckIns::check_in(leader, check_in))
-            .await
+        let leader = match &answer {
+            Err(RaftMetadataError::NotLeader { leader }) => *leader,
+            _ => None,
+        };
+        let answer = self
+            .or_ask_leader(answer, |leader| CheckIns::check_in(leader, check_in))
+            .await;
+        if let (Some(leader), Ok(_)) = (leader, &answer) {
+            self.local.attendance.leader_answered(leader, clock);
+        }
+        answer
     }
 }
 

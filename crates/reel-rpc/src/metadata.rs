@@ -7,7 +7,7 @@ use futures_util::{
 use reel_env::Env;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, Metadata, Outcome, Reply, RequestId, Upload, UploadId, Video,
-    VideoId,
+    VideoId, api::ClusterStatus,
 };
 use tonic::{Request, Response, Status};
 
@@ -16,16 +16,19 @@ use crate::{
     convert::{bytes, request_id, upload_id, video_id},
     link::Link,
     proto::{
-        self, CheckInReply, CheckInRequest, GetUploadReply, GetUploadRequest, GetVideoReply,
-        GetVideoRequest, ListVideosRequest, ProposeReply, ProposeRequest,
+        self, CheckInReply, CheckInRequest, ClusterStatusRequest, GetUploadReply, GetUploadRequest,
+        GetVideoReply, GetVideoRequest, ListVideosRequest, ProposeReply, ProposeRequest,
         metadata_client::MetadataClient, metadata_server,
     },
     server::failure,
 };
 
-/// Answers the check-ins of other nodes. Only the leader of the metadata group can.
+/// Answers the check-ins of other nodes, and says what they have told it. Only the leader of the
+/// metadata group can.
 pub trait CheckIns: Send + Sync {
     fn check_in(&self, check_in: CheckIn) -> Reply<'_, CheckInAnswer>;
+
+    fn status(&self) -> Reply<'_, ClusterStatus>;
 }
 
 /// The metadata of one other node.
@@ -101,6 +104,16 @@ impl RemoteMetadata {
             })
             .await
     }
+
+    async fn status(&self) -> Result<ClusterStatus, RpcError> {
+        self.link
+            .call(ClusterStatusRequest {}, |channel, request| async move {
+                let mut client = MetadataClient::new(channel);
+                let reply = client.get_cluster_status(request).await?;
+                Ok(reply.into_inner().try_into()?)
+            })
+            .await
+    }
 }
 
 impl Metadata for RemoteMetadata {
@@ -124,6 +137,10 @@ impl Metadata for RemoteMetadata {
 impl CheckIns for RemoteMetadata {
     fn check_in(&self, check_in: CheckIn) -> Reply<'_, CheckInAnswer> {
         Box::pin(async move { Ok(self.check_in(check_in).await?) })
+    }
+
+    fn status(&self) -> Reply<'_, ClusterStatus> {
+        Box::pin(async move { Ok(self.status().await?) })
     }
 }
 
@@ -201,5 +218,14 @@ impl metadata_server::Metadata for MetadataService {
         Ok(Response::new(CheckInReply {
             answer: Some(answer.map_err(|error| failure(&error))?.into()),
         }))
+    }
+
+    async fn get_cluster_status(
+        &self,
+        _: Request<ClusterStatusRequest>,
+    ) -> Result<Response<proto::ClusterStatus>, Status> {
+        let status = self.check_ins.status().await;
+        let status = status.map_err(|error| failure(&error))?;
+        Ok(Response::new(status.into()))
     }
 }

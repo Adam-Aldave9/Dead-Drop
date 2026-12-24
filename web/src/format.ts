@@ -1,5 +1,13 @@
 const SIZE_UNITS = ["byte", "kilobyte", "megabyte", "gigabyte"] as const;
 
+const TIME_UNITS = [
+  { unit: "hour", millis: 3_600_000 },
+  { unit: "minute", millis: 60_000 },
+  { unit: "second", millis: 1_000 },
+] as const;
+
+const numbers = new Intl.NumberFormat();
+
 const dates = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
@@ -7,6 +15,24 @@ const dates = new Intl.DateTimeFormat(undefined, {
 
 export function formatDate(millis: number) {
   return dates.format(millis);
+}
+
+export function formatNumber(number: number) {
+  return numbers.format(number);
+}
+
+export function formatTime(millis: number, signDisplay: "auto" | "exceptZero" = "auto") {
+  const size = Math.abs(millis);
+  const { unit, millis: length } = TIME_UNITS.find(({ millis }) => size >= millis) ?? {
+    unit: "millisecond",
+    millis: 1,
+  };
+  return new Intl.NumberFormat(undefined, {
+    style: "unit",
+    unit,
+    signDisplay,
+    maximumFractionDigits: 1,
+  }).format(millis / length);
 }
 
 export function formatSize(bytes: number) {

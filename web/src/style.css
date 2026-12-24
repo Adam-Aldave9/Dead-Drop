@@ -2,6 +2,10 @@
   color-scheme: light dark;
   font-family: system-ui, sans-serif;
   --line: color-mix(in srgb, CanvasText 15%, Canvas);
+  --quiet: color-mix(in srgb, CanvasText 65%, Canvas);
+  --good: light-dark(#008a17, #0aac23);
+  --critical: #dc3c3d;
+  --reads: light-dark(#257de0, #338ced);
 }
 
 body {
@@ -56,6 +60,88 @@ nav a[aria-current="true"] {
   padding: 2rem 1rem;
   border: 1px solid var(--line);
   text-align: center;
+}
+
+aside {
+  margin-top: 2rem;
+}
+
+aside h2 {
+  margin-bottom: 0.25rem;
+}
+
+aside p {
+  margin: 0 0 0.75rem;
+  color: var(--quiet);
+}
+
+.nodes {
+  overflow-x: auto;
+}
+
+.outdated {
+  opacity: 0.5;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+th,
+td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+}
+
+thead th {
+  color: var(--quiet);
+  font-size: 0.8125rem;
+  font-weight: normal;
+}
+
+th.number,
+td.number {
+  text-align: end;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+}
+
+.responding span {
+  color: var(--good);
+}
+
+.not_responding {
+  font-weight: bold;
+}
+
+.not_responding span {
+  color: var(--critical);
+}
+
+.reads {
+  display: grid;
+  grid-template-columns: 5ch minmax(6rem, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  text-align: end;
+}
+
+.track {
+  height: 0.5rem;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--reads) 20%, Canvas);
+}
+
+.track div {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--reads);
+  transition: width 0.3s;
 }
 
 @media (min-width: 60rem) {

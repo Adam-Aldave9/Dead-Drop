@@ -1,10 +1,10 @@
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
 };
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{Args as Arguments, Parser, Subcommand};
 use reel_cli::{Gateway, Progress};
 use reel_env::Env;
 
@@ -23,22 +23,48 @@ enum Command {
         /// The video. Its name becomes the title.
         file: PathBuf,
 
-        /// Address of a Reel node.
-        #[arg(
-            long,
-            env = "REEL_GATEWAY",
-            default_value = "http://127.0.0.1:8080",
-            value_name = "URL"
-        )]
-        gateway: Gateway,
+        #[command(flatten)]
+        server: Server,
     },
+
+    /// Look at the cluster.
+    #[command(subcommand)]
+    Cluster(ClusterCommand),
+}
+
+#[derive(Subcommand)]
+enum ClusterCommand {
+    /// Show which node leads, which nodes respond, and what each one stores.
+    Status {
+        #[command(flatten)]
+        server: Server,
+    },
+}
+
+#[derive(Arguments)]
+struct Server {
+    /// Address of a Reel node.
+    #[arg(
+        long,
+        env = "REEL_GATEWAY",
+        default_value = "http://127.0.0.1:8080",
+        value_name = "URL"
+    )]
+    gateway: Gateway,
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     match Args::parse().command {
-        Command::Put { file, gateway } => put(file, gateway).await,
+        Command::Put { file, server } => put(file, server.gateway).await,
+        Command::Cluster(ClusterCommand::Status { server }) => status(server.gateway).await,
     }
+}
+
+async fn status(gateway: Gateway) -> anyhow::Result<()> {
+    let status = reel_cli::cluster_status(Env::real(), gateway.clone()).await;
+    let status = status.with_context(|| format!("cannot ask {gateway} about the cluster"))?;
+    print(&reel_cli::table(&status))
 }
 
 async fn put(file: PathBuf, gateway: Gateway) -> anyhow::Result<()> {
@@ -47,8 +73,12 @@ async fn put(file: PathBuf, gateway: Gateway) -> anyhow::Result<()> {
         eprintln!();
     }
     let video = result.with_context(|| format!("cannot upload {}", file.display()))?;
-    println!("{gateway}/v1/videos/{}/original", video.id);
-    Ok(())
+    print(&format!("{gateway}/v1/videos/{}/original\n", video.id))
+}
+
+/// Unlike `print!`, it does not panic if nobody reads the output.
+fn print(text: &str) -> anyhow::Result<()> {
+    Ok(io::stdout().write_all(text.as_bytes())?)
 }
 
 /// Keeps one line of a terminal up to date.

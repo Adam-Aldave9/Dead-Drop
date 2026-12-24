@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type Answer, listVideos, type Video } from "./api";
+import { Cluster } from "./Cluster";
 import { Library } from "./Library";
 import { Player } from "./Player";
 import { Problem } from "./Problem";
@@ -19,6 +20,7 @@ export function App() {
     <>
       <h1>Reel</h1>
       <main>{content()}</main>
+      <Cluster />
     </>
   );
 

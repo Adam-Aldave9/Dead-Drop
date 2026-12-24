@@ -39,7 +39,7 @@ use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, MAX_CHUNK_SIZE,
     MAX_CHUNKS, Metadata, NodeId, Object, Outcome, Reply, RequestId, StoreError, Timestamp, Upload,
-    UploadId, Video, VideoId,
+    UploadId, Video, VideoId, api::ClusterStatus,
 };
 use tokio::sync::Notify;
 use turmoil::Sim;
@@ -183,6 +183,10 @@ impl Metadata for Silent {
 
 impl CheckIns for Silent {
     fn check_in(&self, _: CheckIn) -> Reply<'_, CheckInAnswer> {
+        Box::pin(pending())
+    }
+
+    fn status(&self) -> Reply<'_, ClusterStatus> {
         Box::pin(pending())
     }
 }

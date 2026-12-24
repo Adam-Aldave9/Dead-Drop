@@ -28,7 +28,17 @@ pub enum PutError {
     JobLost(#[from] JobLost),
 }
 
-/// A failure that may pass, so the request is sent again.
+#[derive(Debug, thiserror::Error)]
+pub enum StatusError {
+    #[error(transparent)]
+    Failed(#[from] RequestError),
+    #[error("cannot understand the server")]
+    Json(#[from] serde_json::Error),
+    #[error("cannot build a request")]
+    Request(#[from] http::Error),
+}
+
+/// A failure that may pass, so an upload sends the request again.
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     #[error("cannot reach the server")]

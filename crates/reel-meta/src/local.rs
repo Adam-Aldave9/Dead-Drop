@@ -5,8 +5,8 @@ use std::{
 
 use reel_env::Env;
 use reel_types::{
-    Change, Entry, Metadata, Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video,
-    VideoId,
+    Change, Cluster, Entry, Metadata, Outcome, Reply, RequestId, StoreError, Upload, UploadId,
+    Video, VideoId, api::ClusterStatus,
 };
 use tokio::sync::watch;
 use tracing::{error, info};
@@ -126,5 +126,12 @@ impl Metadata for LocalMetadata {
             let now = self.shared.env.clock.now();
             Ok(self.shared.state().upload(id, now))
         })
+    }
+}
+
+/// A single node is on no map and has no leader.
+impl Cluster for LocalMetadata {
+    fn status(&self) -> Reply<'_, ClusterStatus> {
+        Box::pin(async { Ok(ClusterStatus::default()) })
     }
 }

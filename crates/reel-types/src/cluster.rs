@@ -51,7 +51,7 @@ pub struct CheckIn {
 pub struct Counters {
     pub chunks: u64,
     pub bytes: u64,
-    /// The chunks that it has read for others since it started.
+    /// The chunks that it has handed out since it started.
     pub reads: u64,
 }
 

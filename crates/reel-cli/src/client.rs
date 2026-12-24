@@ -18,13 +18,15 @@ use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::{
-    Gateway, Progress, PutError,
+    Gateway, Progress, PutError, StatusError,
     error::{Refusal, RequestError},
 };
 
 const CONNECT_TIME: Duration = Duration::from_secs(5);
 /// The gateway gives a body the same time to arrive.
 const REQUEST_TIME: Duration = Duration::from_secs(60);
+/// A node answers in one second, even if it finds no leader.
+const STATUS_TIME: Duration = Duration::from_secs(5);
 const PATIENCE: Duration = Duration::from_secs(120);
 const FIRST_PAUSE: Duration = Duration::from_millis(200);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
@@ -92,6 +94,18 @@ impl Client {
 
     pub(crate) fn new_request_id(&self) -> RequestId {
         RequestId::from_bytes(self.env.random_bytes())
+    }
+
+    /// Asks only once, because the answer is about this moment.
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, StatusError> {
+        let request = self.request(Method::GET, path).body(Full::default())?;
+        let exchange = self.env.timeout(STATUS_TIME, self.exchange(request));
+        let answer = exchange.await.map_err(RequestError::from)??;
+        if answer.status.is_success() {
+            Ok(serde_json::from_slice(&answer.body)?)
+        } else {
+            Err(RequestError::from(answer.refusal()).into())
+        }
     }
 
     pub(crate) async fn post(

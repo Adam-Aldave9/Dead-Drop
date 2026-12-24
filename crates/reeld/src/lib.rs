@@ -55,6 +55,7 @@ pub async fn run(
         env.clone(),
         Arc::new(chunks),
         Arc::clone(&metadata) as Arc<_>,
+        Arc::clone(&metadata) as Arc<_>,
         config.part_size,
     );
     let (stopping, stopped) = oneshot::channel();

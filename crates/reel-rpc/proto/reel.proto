@@ -22,6 +22,8 @@ service Metadata {
   rpc GetUpload(GetUploadRequest) returns (GetUploadReply);
   // Every node sends this to the leader once a second.
   rpc CheckIn(CheckInRequest) returns (CheckInReply);
+  // What the check-ins have told the leader. Any other node refuses.
+  rpc GetClusterStatus(ClusterStatusRequest) returns (ClusterStatus);
 }
 
 // Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
@@ -152,6 +154,36 @@ message CheckInReply {
 }
 
 message UpToDate {}
+
+message ClusterStatusRequest {}
+
+message ClusterStatus {
+  uint64 epoch = 1;
+  optional uint64 leader = 2;
+  repeated NodeStatus nodes = 3;
+}
+
+message NodeStatus {
+  uint64 id = 1;
+  string address = 2;
+  Health health = 3;
+  optional CheckInStatus last_check_in = 4;
+}
+
+enum Health {
+  HEALTH_UNSPECIFIED = 0;
+  HEALTH_RESPONDING = 1;
+  HEALTH_NOT_RESPONDING = 2;
+  HEALTH_UNKNOWN = 3;
+}
+
+message CheckInStatus {
+  uint64 millis_ago = 1;
+  uint64 chunks = 2;
+  uint64 bytes = 3;
+  uint64 recent_reads = 4;
+  sint64 clock_ahead_millis = 5;
+}
 
 message ClusterMap {
   uint64 epoch = 1;

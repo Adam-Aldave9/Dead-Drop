@@ -1,12 +1,15 @@
 use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use bytes::Bytes;
 use reel_env::{DirEntry, EntryKind};
-use reel_types::{ChunkId, Chunks, MAX_CHUNK_SIZE, Reply, StoreError};
+use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, Reply, StoreError};
 use tracing::{error, info, warn};
 
 use crate::{DataDir, OpenError, data_dir::ensure_folder, index::Index};
@@ -24,6 +27,7 @@ struct Files {
     index: Mutex<Index>,
     /// Held while a chunk in the folder is written or deleted.
     folders: [Mutex<()>; FOLDERS],
+    reads: AtomicU64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +51,15 @@ impl ChunkStore {
         self.run(move |files| files.delete(id)).await
     }
 
+    pub fn counters(&self) -> Counters {
+        let index = self.files.index();
+        Counters {
+            chunks: index.len() as u64,
+            bytes: index.stored(),
+            reads: self.files.reads.load(Ordering::Relaxed),
+        }
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&Files) -> Result<T, StoreError> + Send + 'static,
@@ -67,7 +80,11 @@ impl Chunks for ChunkStore {
     }
 
     fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
-        Box::pin(self.run(move |files| files.get(id)))
+        Box::pin(self.run(move |files| {
+            let data = files.get(id)?;
+            files.reads.fetch_add(1, Ordering::Relaxed);
+            Ok(data)
+        }))
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
@@ -115,6 +132,7 @@ impl Files {
             data_dir,
             index: Mutex::new(index),
             folders: [const { Mutex::new(()) }; FOLDERS],
+            reads: AtomicU64::new(0),
         })
     }
 

@@ -7,14 +7,15 @@ use reel_env::{Env, sim::SimDisk};
 use reel_rpc::{CheckIns, KnownMap, RemoteChunks};
 use reel_sim::CrashKind;
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
-    InstanceId, Metadata, Node as MapNode, NodeId, Outcome, RequestId, StoreError, Timestamp,
-    Upload, UploadId, Video, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, Cluster as _, ClusterMap, Counters, Epoch,
+    FailureDomain, InstanceId, Metadata, Node as MapNode, NodeId, Outcome, RequestId, StoreError,
+    Timestamp, Upload, UploadId, Video, VideoId,
+    api::{ClusterStatus, Health},
 };
 
 use crate::{
     clients::{object, title},
-    faults::Crash,
+    faults::{Crash, Event, Fault},
     nodes::{CHUNK, Cluster, NODES, Node, Running, address},
 };
 
@@ -26,6 +27,8 @@ const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
 enum Act {
     Kill(NodeId),
     Start(NodeId),
+    /// It runs on, but for this long nothing reaches it, and nothing that it sends arrives.
+    CutOff(NodeId, Duration),
 }
 
 /// Lets a test act on what it sees, unlike the faults of a run, which have fixed times.
@@ -54,6 +57,15 @@ fn play(seed: u64, test: impl AsyncFnOnce(Rc<Script>) + 'static) {
             let (node, down) = match act {
                 Act::Kill(node) => (node, FOREVER),
                 Act::Start(node) => (node, Duration::ZERO),
+                Act::CutOff(node, lasts) => {
+                    let others = NODES.into_iter().filter(|other| *other != node);
+                    let links = others.flat_map(|other| [(node, other), (other, node)]);
+                    let links = links.collect();
+                    let event = Event::Split { links, lasts };
+                    let at = sim.elapsed();
+                    cluster.inject(&mut sim, &Fault { at, event });
+                    continue;
+                }
             };
             let kind = CrashKind::Kill;
             cluster.crash(&mut sim, &cluster.node(node), Crash { kind, down });
@@ -162,6 +174,12 @@ impl Script {
         asked.await.unwrap().unwrap().map(|video| (*video).clone())
     }
 
+    /// Asks as a gateway on that node does.
+    async fn status(&self, node: NodeId) -> ClusterStatus {
+        let asked = self.node(node).ask(async |node| node.group.status().await);
+        asked.await.unwrap().unwrap()
+    }
+
     async fn check_in(&self, node: NodeId, new: CheckIn) -> Option<CheckInAnswer> {
         let asked = self
             .node(node)
@@ -224,26 +242,218 @@ fn two_nodes_that_join_at_the_same_moment_are_both_added() {
         assert_eq!(map.epoch, Epoch::new(5));
         assert!(newest.contains(&map));
 
-        let last = script
-            .node(leader)
-            .ask(async |node| node.metadata.last_check_ins())
-            .await
-            .unwrap();
-        assert_eq!(last.len(), 5);
-        assert_eq!(last[&NodeId::new(4)].check_in, joining(4, 4));
+        let status = script.status(leader).await;
+        let chunks = status.nodes.iter().map(|node| {
+            let last = node.last_check_in.unwrap();
+            (node.id.get(), last.chunks)
+        });
+        assert_eq!(
+            chunks.collect::<Vec<_>>(),
+            [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]
+        );
+    });
+}
+
+fn health_of(status: &ClusterStatus, id: NodeId) -> Health {
+    let node = status.nodes.iter().find(|node| node.id == id);
+    node.unwrap().health
+}
+
+/// Whoever asks 5 seconds after the kill or later has to hear of it. The panel asks once a second.
+#[test]
+fn every_gateway_soon_says_that_a_killed_node_does_not_respond() {
+    let runs: Vec<_> = (1..=6)
+        .flat_map(|seed| [0, 1, 2].map(|victim| (seed, victim)))
+        .collect();
+    reel_sim::runs::on_every_core(&runs, |&(seed, victim)| {
+        play(seed, async move |script| {
+            script.map(&NODES, 3).await;
+            let clock = &script.env.clock;
+            clock.sleep(Duration::from_millis(3_000 + seed * 170)).await;
+            let leader = script.leader().await;
+            let [first, second] = script.others(leader);
+            let killed = [leader, first, second][victim];
+            for node in NODES {
+                let status = script.status(node).await;
+                assert_eq!(status.leader, Some(leader));
+                for node in NODES {
+                    assert_eq!(health_of(&status, node), Health::Responding);
+                }
+            }
+
+            script.act(Act::Kill(killed));
+            let start = clock.instant();
+            let survivors = script.others(killed);
+            let mut noticed = [None; 2];
+            while noticed.contains(&None) {
+                clock.sleep(Duration::from_millis(100)).await;
+                for (gateway, noticed) in survivors.into_iter().zip(&mut noticed) {
+                    let passed = start.elapsed();
+                    let status = script.status(gateway).await;
+                    for survivor in survivors {
+                        let health = health_of(&status, survivor);
+                        assert_ne!(health, Health::NotResponding, "{passed:?}");
+                    }
+                    if health_of(&status, killed) == Health::NotResponding {
+                        noticed.get_or_insert(passed);
+                    } else {
+                        assert!(passed < Duration::from_secs(5), "{passed:?}");
+                    }
+                }
+            }
+
+            script.act(Act::Start(killed));
+            script
+                .until("all nodes respond again", async || {
+                    let status = script.status(survivors[0]).await;
+                    let mut nodes = status.nodes.iter();
+                    let all = nodes.all(|node| node.health == Health::Responding);
+                    all.then_some(())
+                })
+                .await;
+        });
     });
 }
 
 #[test]
-fn a_known_number_with_another_instance_is_refused() {
+fn without_a_leader_a_node_shows_its_own_map_and_says_so() {
+    for has_led in [false, true] {
+        play(1, async move |script| {
+            let map = script.map(&NODES, 3).await;
+            let leader = script.leader().await;
+            let [follower, _] = script.others(leader);
+            let alone = if has_led { leader } else { follower };
+            for other in script.others(alone) {
+                script.act(Act::Kill(other));
+            }
+            let clock = &script.env.clock;
+            if has_led {
+                // Until then, it may not have noticed.
+                clock.sleep(Duration::from_secs(1)).await;
+            }
+            for _ in 0..20 {
+                clock.sleep(Duration::from_millis(500)).await;
+                let start = clock.instant();
+                let status = script.status(alone).await;
+                assert!(start.elapsed() <= Duration::from_secs(1));
+                assert_eq!((status.epoch, status.leader), (map.epoch, None));
+                let nodes = status.nodes.into_iter().map(|node| {
+                    assert_eq!((node.health, node.last_check_in), (Health::Unknown, None));
+                    (node.id, node.address)
+                });
+                let known = map.nodes.iter();
+                let known = known.map(|(id, node)| (*id, node.address.clone()));
+                assert!(nodes.eq(known));
+            }
+        });
+    }
+}
+
+/// Unlike a killed leader, it does not refuse the questions of the others. They wait in vain.
+#[test]
+fn a_leader_that_is_cut_off_is_never_named_beside_the_next_one() {
+    let seeds: Vec<_> = (1..=10).collect();
+    reel_sim::runs::on_every_core(&seeds, |&seed| {
+        play(seed, async |script| {
+            script.map(&NODES, 3).await;
+            let old = script.leader().await;
+            let [asked, _] = script.others(old);
+            let clock = &script.env.clock;
+            script.act(Act::CutOff(old, FOREVER));
+            let mut next = None;
+            for _ in 0..80 {
+                clock.sleep(Duration::from_millis(100)).await;
+                let start = clock.instant();
+                let status = script.status(asked).await;
+                let took = start.elapsed();
+                assert!(took <= Duration::from_millis(1_001), "{took:?}");
+                next = status.leader.filter(|leader| *leader != old);
+                if next.is_some() {
+                    assert_eq!(script.status(old).await.leader, None);
+                }
+            }
+            assert!(next.is_some());
+        });
+    });
+}
+
+#[test]
+fn a_leader_that_dies_at_once_takes_the_blame_itself() {
+    let seeds: Vec<_> = (1..=40).collect();
+    reel_sim::runs::on_every_core(&seeds, |&seed| {
+        play(seed, async move |script| {
+            script.map(&NODES, 3).await;
+            let clock = &script.env.clock;
+            clock.sleep(Duration::from_secs(3)).await;
+            let first = script.leader().await;
+            script.act(Act::CutOff(first, Duration::from_secs(3)));
+            let second = script
+                .until("another node leads", async || {
+                    for other in script.others(first) {
+                        let leads = async |node: &Running| node.metadata.leads();
+                        if script.node(other).ask(leads).await == Some(true) {
+                            return Some(other);
+                        }
+                    }
+                    None
+                })
+                .await;
+            script.act(Act::Kill(second));
+            let start = clock.instant();
+            let [healthy, asked] = match script.others(second) {
+                [one, other] if one == first => [one, other],
+                [other, one] => [one, other],
+            };
+            loop {
+                clock.sleep(Duration::from_millis(100)).await;
+                let passed = start.elapsed();
+                // Nobody can lead before the first one is back.
+                assert!(passed < Duration::from_secs(12), "seed {seed}");
+                let status = script.status(asked).await;
+                let health = health_of(&status, healthy);
+                assert_ne!(health, Health::NotResponding, "seed {seed}: {passed:?}");
+                if health_of(&status, second) == Health::NotResponding {
+                    break;
+                }
+            }
+        });
+    });
+}
+
+#[test]
+fn the_status_shows_how_far_a_clock_is_off() {
+    play(1, async |script| {
+        script.map(&NODES, 3).await;
+        let leader = script.leader().await;
+        let [wrong, right] = script.others(leader);
+        script.node(wrong).set_clock(-2);
+        script.env.clock.sleep(Duration::from_secs(2)).await;
+        let status = script.status(right).await;
+        for node in &status.nodes {
+            let hours = if node.id == wrong { -2 } else { 0 };
+            let ahead = node.last_check_in.unwrap().clock_ahead_millis;
+            let off = ahead.abs_diff(hours * 60 * 60 * 1_000);
+            assert!(off < 100, "{node:?}");
+        }
+    });
+}
+
+#[test]
+fn another_instance_cannot_take_the_number_of_a_dead_node_or_pass_for_it() {
     play(1, async |script| {
         let map = script.map(&NODES, 3).await;
-        let known = map.nodes[&NODES[2]].instance_id;
         let leader = script.leader().await;
-        let answer = script.check_in(leader, joining(3, 9)).await;
-        assert_eq!(answer, Some(CheckInAnswer::NumberTaken(known)));
-        script.env.clock.sleep(Duration::from_secs(3)).await;
-        assert_eq!(script.map(&NODES, 3).await, map);
+        let [other, dead] = script.others(leader);
+        script.act(Act::Kill(dead));
+        for _ in 0..6 {
+            let answer = script.check_in(leader, joining(dead.get(), 9)).await;
+            let known = map.nodes[&dead].instance_id;
+            assert_eq!(answer, Some(CheckInAnswer::NumberTaken(known)));
+            script.env.clock.sleep(Duration::from_secs(1)).await;
+        }
+        let status = script.status(other).await;
+        assert_eq!(health_of(&status, dead), Health::NotResponding);
+        assert_eq!(script.map(&[leader, other], 3).await, map);
     });
 }
 

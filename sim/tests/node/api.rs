@@ -6,7 +6,7 @@ use proptest::{collection::vec, prelude::*};
 use reel_env::{Env, sim::SimDisk};
 use reel_types::{
     ChunkId, MAX_CHUNKS, UploadId,
-    api::{CommitUpload, MissingParts, OpenedUpload, VideoInfo, VideoList},
+    api::{ClusterStatus, CommitUpload, MissingParts, OpenedUpload, VideoInfo, VideoList},
 };
 use tokio::{sync::Notify, task::JoinSet};
 
@@ -126,6 +126,52 @@ fn a_repeated_request_is_applied_once() {
         keyed(open(), commit_key).await.assert_refused(422);
         keyed(open(), "not-a-key").await.assert_refused(400);
         keyed(commit(), "not-a-key").await.assert_refused(400);
+    });
+}
+
+#[test]
+fn a_deleted_video_is_gone_and_stays_gone() {
+    with_node(NO_LIMIT, |client| async move {
+        let kept = client.upload("Kept", b"data").await;
+        let upload = client.open().await.id;
+        let hash = client.store(upload, 0, b"data").await;
+        let commit = || commit(upload, &mp4("Deleted", vec![hash]));
+        let video: VideoInfo = client.send(commit()).await.json();
+        let path = format!("/v1/videos/{}", video.id);
+        let delete = || request(Method::DELETE, &path, "");
+        let key = "0123456789abcdef0123456789abcdef";
+        let keyed = || with(delete(), "idempotency-key", key);
+
+        for _ in 0..2 {
+            let answer = client.send(keyed()).await;
+            assert_eq!(answer.status, StatusCode::NO_CONTENT);
+            assert!(answer.body.is_empty());
+        }
+        client.get(&path).await.assert_refused(404);
+        client.get(&original(video.id)).await.assert_refused(404);
+        client.send(delete()).await.assert_refused(404);
+        let list: VideoList = client.get("/v1/videos").await.json();
+        assert_eq!(list.videos, std::slice::from_ref(&kept));
+        assert_eq!(client.get(&original(kept.id)).await.body, "data");
+
+        // Not 404, or `reel put` would take the upload for an expired one and start over.
+        client.send(commit()).await.assert_refused(410);
+        let other = request(Method::DELETE, &format!("/v1/videos/{}", kept.id), "");
+        let reused = client.send(with(other, "idempotency-key", key)).await;
+        reused.assert_refused(422);
+        assert_eq!(client.get(&original(kept.id)).await.body, "data");
+    });
+}
+
+#[test]
+fn a_single_node_is_on_no_map() {
+    with_node(NO_LIMIT, |client| async move {
+        let answer = client.get("/v1/cluster").await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.json::<ClusterStatus>(), ClusterStatus::default());
+        let gateway = "http://node:8080".parse().unwrap();
+        let status = reel_cli::cluster_status(client.env.clone(), gateway).await;
+        assert_eq!(status.unwrap(), ClusterStatus::default());
     });
 }
 

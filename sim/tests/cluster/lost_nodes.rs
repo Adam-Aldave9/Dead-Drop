@@ -59,7 +59,7 @@ impl Script {
     }
 
     /// Waits until these nodes know a map on which exactly those are Down.
-    async fn until_down(&self, nodes: &[NodeId], expected: &[NodeId]) -> ClusterMap {
+    pub async fn until_down(&self, nodes: &[NodeId], expected: &[NodeId]) -> ClusterMap {
         self.until("the right nodes are Down", async || {
             let mut maps = Vec::new();
             for node in nodes {

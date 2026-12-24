@@ -1,13 +1,14 @@
 use std::{iter, sync::Arc};
 
+use bytes::Bytes;
 use futures_util::{
     StreamExt,
     stream::{self, BoxStream},
 };
 use reel_env::Env;
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, Epoch, LogPosition, Metadata, News, Outcome, Reply, RequestId,
-    Upload, UploadId, Video, VideoId, api::ClusterStatus,
+    Change, CheckIn, CheckInAnswer, Epoch, LiveList, LiveLists, LogPosition, Metadata, News,
+    Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId, api::ClusterStatus,
 };
 use tonic::{Request, Response, Status};
 
@@ -15,11 +16,12 @@ use crate::{
     InvalidAddress, Malformed, Raft, RpcError,
     convert::{bytes, request_id, upload_id, video_id},
     link::Link,
+    pieces,
     proto::{
         self, CheckInReply, CheckInRequest, ClusterStatusRequest, GetUploadReply, GetUploadRequest,
-        GetVideoReply, GetVideoRequest, ListVideosPart, ListVideosRequest, NewsRequest,
-        ProposeReply, ProposeRequest, list_videos_part, metadata_client::MetadataClient,
-        metadata_server,
+        GetVideoReply, GetVideoRequest, ListVideosPart, ListVideosRequest, LiveListHeader,
+        LiveListPart, LiveListRequest, NewsRequest, ProposeReply, ProposeRequest, Unchanged,
+        list_videos_part, live_list_part, metadata_client::MetadataClient, metadata_server,
     },
     server::failure,
 };
@@ -156,6 +158,35 @@ impl RemoteMetadata {
             })
             .await
     }
+
+    async fn live_list(&self, known: Option<LogPosition>) -> Result<Option<LiveList>, RpcError> {
+        let known = known.map(LogPosition::get);
+        self.link
+            .call(LiveListRequest { known }, |channel, request| async move {
+                let reply = MetadataClient::new(channel).get_live_list(request).await?;
+                let mut parts = reply.into_inner();
+                let first = parts.message().await?.and_then(|part| part.part);
+                let LiveListHeader { version, size } = match first {
+                    Some(live_list_part::Part::Header(header)) => header,
+                    Some(live_list_part::Part::Unchanged(Unchanged {})) => return Ok(None),
+                    Some(live_list_part::Part::Data(_)) | None => {
+                        return Err(Malformed::Missing("header").into());
+                    }
+                };
+                let size = usize::try_from(size).map_err(|_| Malformed::LiveList)?;
+                let chunks =
+                    pieces::join::<_, RpcError>(&mut parts, size, |part| match part.part {
+                        Some(live_list_part::Part::Data(data)) => Some(data),
+                        Some(
+                            live_list_part::Part::Header(_) | live_list_part::Part::Unchanged(_),
+                        )
+                        | None => None,
+                    });
+                let list = LiveList::from_bytes(LogPosition::new(version), chunks.await?);
+                Ok(Some(list.ok_or(Malformed::LiveList)?))
+            })
+            .await
+    }
 }
 
 impl Metadata for RemoteMetadata {
@@ -190,15 +221,23 @@ impl CheckIns for RemoteMetadata {
     }
 }
 
+impl LiveLists for RemoteMetadata {
+    fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>> {
+        Box::pin(async move { Ok(self.live_list(known).await?) })
+    }
+}
+
 pub(crate) struct MetadataService {
     pub(crate) metadata: Arc<dyn Metadata>,
     pub(crate) check_ins: Arc<dyn CheckIns>,
+    pub(crate) live_lists: Arc<dyn LiveLists>,
     pub(crate) raft: Arc<dyn Raft>,
 }
 
 #[tonic::async_trait]
 impl metadata_server::Metadata for MetadataService {
     type ListVideosStream = BoxStream<'static, Result<ListVideosPart, Status>>;
+    type GetLiveListStream = BoxStream<'static, Result<LiveListPart, Status>>;
 
     async fn propose(
         &self,
@@ -299,5 +338,28 @@ impl metadata_server::Metadata for MetadataService {
         let status = self.check_ins.status().await;
         let status = status.map_err(|error| failure(&error))?;
         Ok(Response::new(status.into()))
+    }
+
+    async fn get_live_list(
+        &self,
+        request: Request<LiveListRequest>,
+    ) -> Result<Response<Self::GetLiveListStream>, Status> {
+        let known = request.into_inner().known.map(LogPosition::new);
+        let list = self.live_lists.live_list(known).await;
+        let (first, chunks) = match list.map_err(|error| failure(&error))? {
+            Some(list) => {
+                let chunks = list.as_bytes().clone();
+                let header = LiveListHeader {
+                    version: list.version().get(),
+                    size: chunks.len() as u64,
+                };
+                (live_list_part::Part::Header(header), chunks)
+            }
+            None => (live_list_part::Part::Unchanged(Unchanged {}), Bytes::new()),
+        };
+        let parts = iter::once(first)
+            .chain(pieces::split(chunks).map(live_list_part::Part::Data))
+            .map(|part| Ok(LiveListPart { part: Some(part) }));
+        Ok(Response::new(stream::iter(parts).boxed()))
     }
 }

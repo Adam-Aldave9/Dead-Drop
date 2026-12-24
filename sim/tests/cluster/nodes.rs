@@ -26,11 +26,12 @@ use reel_meta::{
     GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
     SilenceLimits,
 };
-use reel_rpc::{KnownMap, MetadataServices, Services};
+use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
+use reel_storage::{ChunkStore, Repair};
 use reel_types::{
-    ChunkId, Chunks, Counters, FailureDomain, InstanceId, Metadata, Node as MapNode, NodeId,
-    NodeState, Reply, StoreError, Timestamp,
+    ChunkId, Chunks, Counters, FailureDomain, InstanceId, LiveLists, Metadata, Node as MapNode,
+    NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -87,9 +88,9 @@ impl Clock for SettableClock {
 }
 
 /// The metadata as the clients of a node see it.
-pub trait Group: Metadata + reel_types::Cluster {}
+pub trait Group: Metadata + reel_types::Cluster + LiveLists {}
 
-impl<T: Metadata + reel_types::Cluster> Group for T {}
+impl<T: Metadata + reel_types::Cluster + LiveLists> Group for T {}
 
 /// What a client can reach of a node that runs.
 pub struct Running {
@@ -98,6 +99,10 @@ pub struct Running {
     /// `None` if the node keeps no metadata.
     pub raft: Option<Arc<RaftMetadata>>,
     pub map: Arc<KnownMap>,
+    /// `None` if the node only keeps metadata.
+    pub store: Option<ChunkStore>,
+    /// The chunks of all nodes.
+    chunks: Arc<ClusterChunks>,
 }
 
 impl Running {
@@ -219,9 +224,9 @@ impl Node {
             created => created?,
         }
         self.env.disk.sync_dir(Path::new("/"))?;
-        let chunks: Arc<dyn Chunks> = match self.gateway {
-            Some(_) => Arc::new(Gateway::open_store(&self.env, &data_dir).await?),
-            None => Arc::new(OneChunk),
+        let store = match self.gateway {
+            Some(_) => Some(Gateway::open_store(&self.env, &data_dir).await?),
+            None => None,
         };
         let has_metadata = NODES.contains(&self.id);
         let metadata = if has_metadata {
@@ -236,8 +241,12 @@ impl Node {
             .network
             .listen((Ipv4Addr::UNSPECIFIED, PORT).into());
         let map = Arc::new(KnownMap::new(self.env.clone()));
+        let chunks = Arc::new(ClusterChunks::new(self.env.clone(), Arc::clone(&map)));
         let services = Services {
-            chunks,
+            chunks: match &store {
+                Some(store) => Arc::new(store.clone()),
+                None => Arc::new(OneChunk),
+            },
             metadata: metadata.as_ref().map(MetadataServices::of),
             map: Arc::clone(&map),
         };
@@ -263,24 +272,29 @@ impl Node {
                 state: NodeState::Up,
             };
             drop(storage);
-            let running = Running {
+            let running = Rc::new(Running {
                 instance_id: node.instance_id,
                 group: Arc::clone(&group) as Arc<_>,
                 raft: None,
                 map,
-            };
+                store,
+                chunks,
+            });
             return tokio::select! {
                 never = group.keep_checking_in(self.id, node, counters) => never,
-                failed = self.answer(running) => failed,
+                never = self.repair(&running) => never,
+                failed = self.answer(&running) => failed,
             };
         };
         let group = Arc::new(GroupMetadata::new(Arc::clone(&metadata))?);
-        let running = Running {
+        let running = Rc::new(Running {
             instance_id: metadata.instance_id(),
             group: Arc::clone(&group) as Arc<_>,
             raft: Some(Arc::clone(&metadata)),
             map: Arc::clone(&map),
-        };
+            store,
+            chunks,
+        });
         let profile = Profile {
             address: self.address(),
             capacity: CAPACITY,
@@ -298,21 +312,36 @@ impl Node {
             never = metadata.watch_nodes() => never,
             never = metadata.replace_lost_disks() => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
-            failed = self.answer(running) => failed,
+            never = self.repair(&running) => never,
+            failed = self.answer(&running) => failed,
         }
     }
 
+    async fn repair(&self, running: &Running) -> ! {
+        let Some(store) = running.store.clone() else {
+            pending().await
+        };
+        let repair = Repair {
+            env: self.env.clone(),
+            node_id: self.id,
+            store,
+            live_lists: Arc::clone(&running.group) as Arc<_>,
+            chunks: Arc::clone(&running.chunks),
+            map: Arc::clone(&running.map),
+        };
+        repair.keep_repairing().await
+    }
+
     /// Answers clients, over HTTP as well if the node is a gateway.
-    async fn answer(&self, running: Running) -> Result<Infallible, Box<dyn Error>> {
-        let running = Rc::new(running);
+    async fn answer(&self, running: &Rc<Running>) -> Result<Infallible, Box<dyn Error>> {
         if let Some(gateway) = &self.gateway {
-            let (group, map) = (Arc::clone(&running.group), Arc::clone(&running.map));
-            gateway.start(&self.env, group, map).await?;
+            let (group, chunks) = (Arc::clone(&running.group), Arc::clone(&running.chunks));
+            gateway.start(&self.env, group, chunks).await?;
         }
         let (sender, mut questions) = mpsc::channel::<Question>(QUESTIONS_AT_ONCE);
         self.questions.replace(Some(sender));
         while let Some(question) = questions.recv().await {
-            spawn_local(question(Rc::clone(&running)));
+            spawn_local(question(Rc::clone(running)));
         }
         Err("nobody can ask any more".into())
     }
@@ -353,6 +382,12 @@ impl Chunks for OneChunk {
     }
 
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
+        Box::pin(pending())
+    }
+}
+
+impl NodeChunks for OneChunk {
+    fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(pending())
     }
 }

@@ -64,8 +64,12 @@ impl Index {
         self.chunks.get(&id).map(|chunk| chunk.size)
     }
 
+    pub(crate) fn last_use(&self, id: ChunkId) -> Option<LastUse> {
+        self.chunks.get(&id).map(|chunk| chunk.last_use)
+    }
+
     pub(crate) fn age(&self, id: ChunkId, now: Instant) -> Option<Duration> {
-        self.chunks.get(&id).map(|chunk| chunk.last_use.age(now))
+        self.last_use(id).map(|last_use| last_use.age(now))
     }
 
     pub(crate) fn ages(&self, now: Instant) -> BTreeMap<ChunkId, Duration> {

@@ -9,7 +9,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt};
 use reel_env::Connection;
-use reel_types::{Chunks, Metadata, StoreError};
+use reel_types::{LiveLists, Metadata, NodeChunks, StoreError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::{
     Status,
@@ -30,7 +30,7 @@ use crate::{
 
 /// What a node offers to the others.
 pub struct Services {
-    pub chunks: Arc<dyn Chunks>,
+    pub chunks: Arc<dyn NodeChunks>,
     /// `None` for a node that keeps no metadata.
     pub metadata: Option<MetadataServices>,
     pub map: Arc<KnownMap>,
@@ -39,14 +39,16 @@ pub struct Services {
 pub struct MetadataServices {
     pub metadata: Arc<dyn Metadata>,
     pub check_ins: Arc<dyn CheckIns>,
+    pub live_lists: Arc<dyn LiveLists>,
     pub raft: Arc<dyn Raft>,
 }
 
 impl MetadataServices {
-    pub fn of(node: &Arc<impl Metadata + CheckIns + Raft + 'static>) -> Self {
+    pub fn of(node: &Arc<impl Metadata + CheckIns + LiveLists + Raft + 'static>) -> Self {
         Self {
             metadata: Arc::clone(node) as Arc<_>,
             check_ins: Arc::clone(node) as Arc<_>,
+            live_lists: Arc::clone(node) as Arc<_>,
             raft: Arc::clone(node) as Arc<_>,
         }
     }
@@ -82,6 +84,7 @@ fn serve_metadata(
     let metadata = MetadataService {
         metadata: services.metadata,
         check_ins: services.check_ins,
+        live_lists: services.live_lists,
         raft: services.raft,
     };
     (

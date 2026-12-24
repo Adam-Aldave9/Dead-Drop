@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     path::Path,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -29,6 +30,7 @@ use crate::{
     faults::{self, Crash, Event, Fault},
     gateway::{HTTP_PORT, PART, Proposals},
     nodes::{Cluster, FIVE, NODES, Node, Running, host},
+    repair::{all_homes_have, chunks_of},
 };
 
 const VIDEO: &str = "/Talk.mp4";
@@ -117,19 +119,21 @@ fn cut_all_power(cluster: &mut Cluster, sim: &mut Sim<'_>, gone: Option<NodeId>)
     }
 }
 
-fn copies(cluster: &Cluster, chunk: ChunkId) -> usize {
+fn copies(cluster: &Cluster, chunk: ChunkId, lost_disk: Option<NodeId>) -> usize {
     let nodes = cluster.nodes.iter();
+    let nodes = nodes.filter(|node| Some(node.id) != lost_disk);
     let intact = nodes.map(|node| node.gateway.as_ref().unwrap().intact().unwrap());
     intact.filter(|intact| intact.contains(&chunk)).count()
 }
 
-/// Call this right after the power was cut.
-fn check_proposals(cluster: &Cluster, proposals: &Proposals) {
+/// Call this right after the power was cut. `lost_disk` is a node whose copies can be gone.
+fn check_proposals(cluster: &Cluster, proposals: &Proposals, lost_disk: Option<NodeId>) {
+    let safe = SAFE_COPIES - usize::from(lost_disk.is_some());
     for object in &*proposals.lock().unwrap() {
         for chunk in object.chunks() {
-            let copies = copies(cluster, *chunk);
+            let copies = copies(cluster, *chunk, lost_disk);
             assert!(
-                copies >= SAFE_COPIES,
+                copies >= safe,
                 "a manifest was proposed with {copies} synced copies of {chunk}"
             );
         }
@@ -196,7 +200,7 @@ fn upload(upload: &Upload) -> bool {
     let died = victim.disk_jobs_cut_short() > 0;
     let gone = (died && !returns).then_some(upload.victim);
     cut_all_power(&mut cluster, &mut sim, gone);
-    check_proposals(&cluster, &proposals);
+    check_proposals(&cluster, &proposals, None);
 
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
@@ -297,7 +301,7 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
     };
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
-    let uploaded = Rc::new(RefCell::new(Vec::new()));
+    let uploaded = Rc::new(RefCell::new(Vec::<(VideoInfo, BTreeSet<ChunkId>)>::new()));
     let (finished, checked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
     for (number, client) in (1..).zip(clients) {
         let dice = Dice::new(!run.seed.rotate_left(8) ^ number);
@@ -318,7 +322,8 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
                 let size = dice.number(1..u64::from(PART) * 6);
                 let data = file(number << 32 | round, size as usize);
                 let video = putter.put(&data).await;
-                uploaded.borrow_mut().push(video.clone());
+                let chunks = chunks_of(&data).collect();
+                uploaded.borrow_mut().push((video.clone(), chunks));
                 videos.push((video, data));
                 putter.env.clock.sleep(dice.millis(0..500)).await;
             }
@@ -349,17 +354,25 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
         assert!(sim.elapsed() < end + PATIENCE, "the uploads do not finish");
     }
     cut_all_power(&mut cluster, &mut sim, None);
-    check_proposals(&cluster, &proposals);
+    let lost_disk = run.faults.iter().find_map(|fault| match fault.event {
+        Event::ChangeDisk { node, .. } => Some(node),
+        _ => None,
+    });
+    check_proposals(&cluster, &proposals, lost_disk);
 
     let settled = Rc::new(Cell::new(false));
     let (nodes, all_settled) = (cluster.nodes.clone(), Rc::clone(&settled));
     let env = Env::simulated(run.seed, SimDisk::new());
     sim.client("observer", async move {
-        let state = crate::clients::Clients::new(nodes).settle().await;
-        for video in &*uploaded.borrow() {
+        let state = crate::clients::Clients::new(nodes.clone()).settle().await;
+        for (video, _) in &*uploaded.borrow() {
             assert!(state.video(video.id).is_some(), "{video:?} is gone");
         }
-        env.clock.sleep(POLL).await;
+        let videos = uploaded.borrow().clone();
+        let chunks = videos.into_iter().flat_map(|(_, chunks)| chunks).collect();
+        while !all_homes_have(&nodes, state.cluster_map(), &chunks).await {
+            env.clock.sleep(POLL).await;
+        }
         all_settled.set(true);
         Ok(())
     });
@@ -368,7 +381,7 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
         cluster.watch(&mut sim);
         assert!(
             sim.elapsed() < end + PATIENCE * 2,
-            "the nodes do not agree again"
+            "the nodes do not agree again, or some chunks lack copies"
         );
     }
     checked.set(true);
@@ -379,23 +392,24 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) {
 
 #[test]
 fn uploads_survive_when_nodes_fail_at_random_moments() {
-    let runs = runs::check("uploads", 0..30, faults::draw, |drawn| run(drawn, &NODES));
+    let runs = runs::check("uploads", 0..30, faults::draw_with_lost_disks, |drawn| {
+        run(drawn, &NODES);
+    });
     println!("{runs} runs");
 }
 
 /// Two of them keep no metadata, and any of them can be marked Down during an upload.
 #[test]
 fn uploads_survive_when_five_nodes_fail_at_random_moments() {
-    let runs = runs::check("uploads_to_five", 0..30, faults::draw_for_five, |drawn| {
-        run(drawn, &FIVE);
-    });
+    let draw = faults::draw_for_five_with_lost_disks;
+    let runs = runs::check("uploads_to_five", 0..30, draw, |drawn| run(drawn, &FIVE));
     println!("{runs} runs");
 }
 
 #[test]
 fn a_seed_always_gives_the_same_uploads() {
-    crate::check_replays(0..5, faults::draw, |drawn| trace::of(|| run(drawn, &NODES)));
-    crate::check_replays(0..3, faults::draw_for_five, |drawn| {
-        trace::of(|| run(drawn, &FIVE))
-    });
+    let draw = faults::draw_with_lost_disks;
+    crate::check_replays(0..5, draw, |drawn| trace::of(|| run(drawn, &NODES)));
+    let draw = faults::draw_for_five_with_lost_disks;
+    crate::check_replays(0..3, draw, |drawn| trace::of(|| run(drawn, &FIVE)));
 }

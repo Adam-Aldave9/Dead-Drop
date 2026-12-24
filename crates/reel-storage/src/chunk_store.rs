@@ -10,12 +10,13 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::{DirEntry, EntryKind};
-use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, Reply, StoreError};
+use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, NodeChunks, Reply, StoreError};
 use tracing::{error, info, warn};
 
 use crate::{
     DataDir, OpenError, ages,
     data_dir::ensure_folder,
+    decide::LIMITS,
     index::{Index, LastUse},
 };
 
@@ -36,6 +37,13 @@ struct Files {
     /// Changes only while all folders are locked.
     closed: AtomicBool,
     reads: AtomicU64,
+}
+
+/// Where a chunk comes from.
+#[derive(Clone, Copy)]
+enum Origin {
+    Upload,
+    Repair,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,10 +73,10 @@ impl ChunkStore {
         self.run(Files::close).await
     }
 
-    /// Whether each chunk is safely stored. Unlike [`confirm`](Chunks::confirm), this does not
-    /// count as a use by an upload.
-    pub async fn have(&self, ids: Vec<ChunkId>) -> Result<Vec<bool>, StoreError> {
-        self.run(move |files| files.answer(&ids, |index, id| index.size(id).is_some()))
+    /// Stores a copy from another node. No upload relies on it, so it counts as unused from the
+    /// start. If the chunk is here already, that changes nothing.
+    pub async fn put_fetched(&self, id: ChunkId, data: Bytes) -> Result<(), StoreError> {
+        self.run(move |files| files.put(id, &data, Origin::Repair))
             .await
     }
 
@@ -107,7 +115,7 @@ impl ChunkStore {
 
 impl Chunks for ChunkStore {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
-        Box::pin(self.run(move |files| files.put(id, &data)))
+        Box::pin(self.run(move |files| files.put(id, &data, Origin::Upload)))
     }
 
     fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
@@ -122,6 +130,12 @@ impl Chunks for ChunkStore {
         Box::pin(
             self.run(move |files| files.answer(&ids, |index, id| index.mark_used(id, files.now()))),
         )
+    }
+}
+
+impl NodeChunks for ChunkStore {
+    fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
+        Box::pin(self.run(move |files| files.answer(&ids, |index, id| index.size(id).is_some())))
     }
 }
 
@@ -210,7 +224,7 @@ impl Files {
         Ok(answers)
     }
 
-    fn put(&self, id: ChunkId, data: &[u8]) -> Result<(), StoreError> {
+    fn put(&self, id: ChunkId, data: &[u8], origin: Origin) -> Result<(), StoreError> {
         let size = chunk_size(data.len() as u64)
             .ok_or_else(|| StoreError::Failed(TooLarge(data.len()).into()))?;
         if ChunkId::of(data) != id {
@@ -218,10 +232,16 @@ impl Files {
         }
 
         let _folder = self.lock_folder(id)?;
-        if self.index().size(id).is_some() {
+        let last_use = self.index().last_use(id);
+        if last_use.is_some() {
             match self.load(id) {
                 Ok(Some(_)) => {
-                    self.index().mark_used(id, self.now());
+                    match origin {
+                        Origin::Upload => {
+                            self.index().mark_used(id, self.now());
+                        }
+                        Origin::Repair => {}
+                    }
                     return Ok(());
                 }
                 Ok(None) => self.forget_damaged(id),
@@ -235,7 +255,13 @@ impl Files {
         let mut index = self.index();
         index.end_write(size);
         written.map_err(store_error)?;
-        index.insert(id, size, LastUse::at(self.now()));
+        let now = self.now();
+        let last_use = match origin {
+            Origin::Upload => LastUse::at(now),
+            // An upload may still rely on the damaged copy that this one replaces.
+            Origin::Repair => last_use.unwrap_or(LastUse::before(now, LIMITS.unused)),
+        };
+        index.insert(id, size, last_use);
         Ok(())
     }
 

@@ -1441,7 +1441,10 @@ name = "reel-storage"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "reel-env",
+ "reel-placement",
+ "reel-rpc",
  "reel-types",
  "serde",
  "serde_json",

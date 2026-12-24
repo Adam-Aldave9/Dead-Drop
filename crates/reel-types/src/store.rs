@@ -3,7 +3,10 @@ use std::{error::Error, pin::Pin, sync::Arc};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, Epoch, Object, RequestId, Timestamp, UploadId, VideoId, api::ClusterStatus};
+use crate::{
+    ChunkId, Epoch, LiveList, LogPosition, Object, RequestId, Timestamp, UploadId, VideoId,
+    api::ClusterStatus,
+};
 
 /// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -18,6 +21,13 @@ pub trait Chunks: Send + Sync {
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>>;
 }
 
+/// The chunks that one node keeps itself.
+pub trait NodeChunks: Chunks {
+    /// Whether each chunk is safely stored. Unlike [`confirm`](Chunks::confirm), this does not
+    /// count as a use by an upload.
+    fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>>;
+}
+
 pub trait Metadata: Send + Sync {
     /// The metadata layer adds the time, the deadline and any new IDs.
     fn propose(&self, request_id: RequestId, change: Change) -> Reply<'_, Outcome>;
@@ -29,6 +39,12 @@ pub trait Metadata: Send + Sync {
 
     /// `None` if the upload is unknown or has expired.
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>>;
+}
+
+/// Says which chunks the videos use. Only the leader of the metadata group can.
+pub trait LiveLists: Send + Sync {
+    /// The newest list, or `None` if it is still the one with the version that the caller has.
+    fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>>;
 }
 
 pub trait Cluster: Send + Sync {

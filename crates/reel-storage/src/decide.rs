@@ -18,6 +18,11 @@ pub struct Limits {
     pub unused: Duration,
 }
 
+pub(crate) const LIMITS: Limits = Limits {
+    list: Duration::from_secs(60 * 60),
+    unused: Duration::from_secs(24 * 60 * 60),
+};
+
 /// What a node knows about one chunk.
 #[derive(Debug, Clone, Copy)]
 pub struct Knowledge<'a> {

@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, error::Error, future::pending, sync::Arc};
 use anyhow::{Context, bail};
 use reel_env::Env;
 use reel_meta::{GroupMetadata, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup};
-use reel_rpc::{KnownMap, MetadataServices, Services};
-use reel_storage::{ChunkStore, DataDir};
-use reel_types::{Cluster, FailureDomain, Metadata, Node, NodeId, NodeState};
+use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
+use reel_storage::{ChunkStore, DataDir, Repair};
+use reel_types::{Cluster, FailureDomain, LiveLists, Metadata, Node, NodeId, NodeState};
 use tracing::warn;
 
 use crate::StorageConfig;
@@ -24,6 +24,7 @@ pub(crate) enum Role {
     /// It stores chunks and keeps the metadata, together with the others on the list.
     Metadata {
         store: ChunkStore,
+        node_id: NodeId,
         profile: Profile,
         metadata: Arc<RaftMetadata>,
         group: Arc<GroupMetadata>,
@@ -86,6 +87,7 @@ impl Role {
         let metadata = Arc::new(metadata);
         Ok(Self::Metadata {
             store,
+            node_id,
             profile: Profile {
                 address,
                 capacity: config.capacity,
@@ -125,7 +127,20 @@ impl Role {
     }
 
     /// Takes part in the cluster until something fails for good. It can be dropped at any time.
-    pub(crate) async fn work(&self, map: &KnownMap) -> anyhow::Error {
+    pub(crate) async fn work(
+        &self,
+        env: &Env,
+        map: &Arc<KnownMap>,
+        chunks: &Arc<ClusterChunks>,
+    ) -> anyhow::Error {
+        let repair = |node_id, store: &ChunkStore, live_lists: Arc<dyn LiveLists>| Repair {
+            env: env.clone(),
+            node_id,
+            store: store.clone(),
+            live_lists,
+            chunks: Arc::clone(chunks),
+            map: Arc::clone(map),
+        };
         match self {
             Self::Gateway { group } => group.keep_asking_for_news().await,
             Self::Storage {
@@ -135,12 +150,15 @@ impl Role {
                 group,
             } => {
                 let counters = || store.counters();
-                group
-                    .keep_checking_in(*node_id, node.clone(), counters)
-                    .await
+                let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>);
+                tokio::select! {
+                    never = repair.keep_repairing() => never,
+                    never = group.keep_checking_in(*node_id, node.clone(), counters) => never,
+                }
             }
             Self::Metadata {
                 store,
+                node_id,
                 profile,
                 metadata,
                 group,
@@ -152,6 +170,7 @@ impl Role {
                     }
                 };
                 let counters = || store.counters();
+                let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>);
                 tokio::select! {
                     error = create_group => {
                         anyhow::Error::new(error).context("cannot create the metadata group")
@@ -161,6 +180,7 @@ impl Role {
                     }
                     never = metadata.watch_nodes() => never,
                     never = metadata.replace_lost_disks() => never,
+                    never = repair.keep_repairing() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,
                 }
             }

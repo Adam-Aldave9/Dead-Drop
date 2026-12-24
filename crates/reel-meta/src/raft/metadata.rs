@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, error::Error, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use openraft::{
@@ -9,8 +15,8 @@ use openraft::{
 use reel_env::{Env, TimedOut};
 use reel_rpc::{InvalidAddress, RemoteRaft};
 use reel_types::{
-    Change, Command, Entry, InstanceId, Metadata, NodeId, Outcome, Reply, RequestId, StoreError,
-    Timestamp, Upload, UploadId, Video, VideoId,
+    Change, Command, Entry, InstanceId, LiveList, Metadata, NodeId, Outcome, Reply, RequestId,
+    StoreError, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use tracing::info;
 
@@ -28,7 +34,7 @@ use crate::{State, propose};
 
 /// Other nodes wait 10 s for an answer. A leader that has reached no majority for half of that
 /// has most likely been replaced, so its caller should look for the new one.
-const ANSWER_TIME: Duration = Duration::from_secs(5);
+pub(super) const ANSWER_TIME: Duration = Duration::from_secs(5);
 const CLOCK_TIME: Duration = Duration::from_secs(2);
 
 pub struct RaftSettings {
@@ -165,6 +171,8 @@ pub struct RaftMetadata {
     pub(super) clocks: Clocks,
     pub(super) attendance: Attendance,
     pub(super) sightings: Sightings,
+    /// The list of live chunks that this node has built last.
+    pub(super) last_list: Mutex<Option<LiveList>>,
 }
 
 impl RaftMetadata {
@@ -224,6 +232,7 @@ impl RaftMetadata {
             clocks: Clocks::default(),
             attendance: Attendance::new(silence),
             sightings: Sightings::default(),
+            last_list: Mutex::default(),
         })
     }
 

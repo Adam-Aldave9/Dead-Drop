@@ -17,7 +17,7 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_rpc::{ClusterChunks, KnownMap};
+use reel_rpc::ClusterChunks;
 use reel_storage::{ChunkStore, DataDir};
 use reel_types::{
     Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
@@ -80,7 +80,7 @@ impl Gateway {
         &self,
         env: &Env,
         metadata: Arc<dyn Group>,
-        map: Arc<KnownMap>,
+        chunks: Arc<ClusterChunks>,
     ) -> io::Result<()> {
         let address = (Ipv4Addr::UNSPECIFIED, HTTP_PORT).into();
         let clients = Arc::<Clients>::default();
@@ -90,7 +90,6 @@ impl Gateway {
             accepted: 0,
             clients,
         };
-        let chunks = ClusterChunks::new(env.clone(), map);
         let cluster = Arc::clone(&metadata);
         let metadata = Watched {
             metadata,
@@ -98,7 +97,7 @@ impl Gateway {
         };
         let router = reel_gateway::router(
             env.clone(),
-            Arc::new(chunks),
+            chunks,
             Arc::new(metadata),
             cluster,
             self.part_size,

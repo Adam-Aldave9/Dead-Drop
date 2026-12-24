@@ -10,11 +10,13 @@ mod clients;
 mod faults;
 mod gateway;
 mod history;
+mod live_lists;
 mod lost_nodes;
 mod membership;
 mod nodes;
 mod playback;
 mod remote_reads;
+mod repair;
 mod rules;
 mod uploads;
 

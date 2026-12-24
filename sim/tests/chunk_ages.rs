@@ -24,10 +24,12 @@ use reel_env::{
 };
 use reel_sim::runs::on_every_core;
 use reel_storage::{ChunkStore, DataDir, OpenError};
-use reel_types::{ChunkId, Chunks, StoreError, Timestamp};
+use reel_types::{ChunkId, Chunks, NodeChunks, StoreError, Timestamp};
 
 const ROOT: &str = "/data";
 const HOUR: Duration = Duration::from_secs(60 * 60);
+/// The age of a chunk that repair has just fetched, in hours.
+const UNUSED: u64 = 24;
 
 /// Only measures durations, because ages must not depend on the time of day.
 struct Stopwatch;
@@ -114,6 +116,8 @@ const CHUNKS: u8 = 4;
 #[derive(Debug, Clone)]
 enum Step {
     Put(u8),
+    /// Repair stores a copy from another node.
+    Fetch(u8),
     Confirm(Vec<u8>),
     Have(Vec<u8>),
     Get(u8),
@@ -134,6 +138,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
     let chunks = || vec(chunk(), 0..6);
     let step = prop_oneof![
         4 => chunk().prop_map(Step::Put),
+        3 => chunk().prop_map(Step::Fetch),
         3 => chunks().prop_map(Step::Confirm),
         3 => chunks().prop_map(Step::Have),
         2 => chunk().prop_map(Step::Get),
@@ -190,6 +195,12 @@ async fn take_steps(env: &Env, steps: &mut VecDeque<Step>, expected: &mut Expect
                 let (id, data) = chunk(number);
                 store.put(id, data).await.unwrap();
                 expected.ages.insert(number, 0);
+                expected.deleted.remove(&number);
+            }
+            Step::Fetch(number) => {
+                let (id, data) = chunk(number);
+                store.put_fetched(id, data).await.unwrap();
+                expected.ages.entry(number).or_insert(UNUSED);
                 expected.deleted.remove(&number);
             }
             Step::Confirm(numbers) => {
@@ -263,6 +274,27 @@ proptest! {
             }
         });
     }
+}
+
+/// An upload may still rely on the copy that was damaged.
+#[test]
+fn a_damaged_copy_that_repair_replaces_keeps_its_age() {
+    run_node(1, async |env, _, _| {
+        let store = open(&env).await.unwrap();
+        let (id, data) = chunk(1);
+        store.put(id, data.clone()).await.unwrap();
+        env.clock.sleep(HOUR * 3).await;
+        let name = id.to_string();
+        let path = Path::new(ROOT).join("chunks").join(&name[..2]).join(name);
+        let file = env.disk.open_or_create(&path).unwrap();
+        file.write_at(0, b"damaged").unwrap();
+        file.sync().unwrap();
+
+        store.put_fetched(id, data.clone()).await.unwrap();
+        assert_eq!(age(&store, 1), Some(3));
+        assert_eq!(store.get(id).await.unwrap(), data);
+        true
+    });
 }
 
 const OLD: u8 = 1;

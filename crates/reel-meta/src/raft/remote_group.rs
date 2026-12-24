@@ -154,7 +154,7 @@ impl RemoteGroup {
     /// Asks one node after another until an answer will do. The next one is asked when an answer
     /// will not do, or when it takes too long. Asking for a change several times is safe, because
     /// every node gets the same request ID.
-    async fn ask<'a, T, E: Into<StoreError>, F: Future<Output = Result<T, E>>>(
+    pub(super) async fn ask<'a, T, E: Into<StoreError>, F: Future<Output = Result<T, E>>>(
         &'a self,
         line: Vec<NodeId>,
         ask: impl Fn(&'a RemoteMetadata) -> F,
@@ -287,7 +287,7 @@ impl RemoteGroup {
     }
 
     /// For what only the leader can answer.
-    fn leader_first(&self) -> Vec<NodeId> {
+    pub(super) fn leader_first(&self) -> Vec<NodeId> {
         let leader = self.known().leader;
         self.line_up(|id| Some(id) != leader)
     }

@@ -20,7 +20,7 @@ use std::{
 use bytes::Bytes;
 use reel_env::{DirEntry, Disk, Env, File, Lock};
 use reel_storage::{ChunkStore, DataDir};
-use reel_types::{ChunkId, Chunks, StoreError};
+use reel_types::{ChunkId, Chunks, NodeChunks, StoreError};
 use tokio::{sync::Barrier, task::JoinSet};
 
 const THREADS: usize = 4;

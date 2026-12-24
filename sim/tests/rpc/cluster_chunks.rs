@@ -18,8 +18,8 @@ use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
 use reel_storage::ChunkStore;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, Node as MapNode, NodeId,
-    NodeState, Reply, StoreError,
+    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, Node as MapNode, NodeChunks,
+    NodeId, NodeState, Reply, StoreError,
 };
 use turmoil::Sim;
 
@@ -109,6 +109,12 @@ impl Chunks for Moody {
     }
 }
 
+impl NodeChunks for Moody {
+    fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
+        self.chunks.have(ids)
+    }
+}
+
 pub struct Node {
     mood: Arc<Mutex<Mood>>,
     map: Arc<KnownMap>,
@@ -183,6 +189,7 @@ pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
                     metadata: Some(MetadataServices {
                         metadata,
                         check_ins: Arc::new(Silent),
+                        live_lists: Arc::new(Silent),
                         raft: Arc::new(Silent),
                     }),
                     map,

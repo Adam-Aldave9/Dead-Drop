@@ -7,6 +7,7 @@ mod clocks;
 mod group;
 mod group_metadata;
 mod hand_over;
+mod live_list;
 mod log_store;
 mod lost_nodes;
 mod metadata;

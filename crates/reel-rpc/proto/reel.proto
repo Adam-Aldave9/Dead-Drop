@@ -28,17 +28,22 @@ service Metadata {
   rpc GetNews(NewsRequest) returns (News);
   // What the check-ins have told the leader. Any other node refuses.
   rpc GetClusterStatus(ClusterStatusRequest) returns (ClusterStatus);
+  // Every chunk that a video uses. Any other node than the leader refuses. The first message is the
+  // header, and the others carry the list. If the caller has the newest one, that is all it hears.
+  rpc GetLiveList(LiveListRequest) returns (stream LiveListPart);
 }
 
 // Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
 // and returns that map. A node with an older map fetches the newer one first. Get needs no such
-// check, because the hash proves that the bytes are right.
+// check, because the hash proves that the bytes are right, and Have only says where to Get them.
 service Chunks {
   // The first message is the header, and the others carry the chunk.
   rpc Put(stream PutPart) returns (PutReply);
   // The first message is the header. If the chunk is stored, the others carry it.
   rpc Get(GetRequest) returns (stream GetPart);
   rpc Confirm(ConfirmRequest) returns (ConfirmReply);
+  // Unlike Confirm, this does not count as a use by an upload.
+  rpc Have(HaveRequest) returns (HaveReply);
 }
 
 message IdentifyRequest {}
@@ -201,6 +206,30 @@ enum Health {
   HEALTH_DOWN = 4;
 }
 
+message LiveListRequest {
+  // The version of the list that the caller has.
+  optional uint64 known = 1;
+}
+
+message LiveListPart {
+  oneof part {
+    LiveListHeader header = 1;
+    // The IDs of the chunks one after another, in order.
+    bytes data = 2;
+    // The caller has the newest list already.
+    Unchanged unchanged = 3;
+  }
+}
+
+message LiveListHeader {
+  // The position of the last commit or delete.
+  uint64 version = 1;
+  // In bytes.
+  uint64 size = 2;
+}
+
+message Unchanged {}
+
 message CheckInStatus {
   uint64 millis_ago = 1;
   uint64 chunks = 2;
@@ -277,6 +306,8 @@ enum PutResult {
 
 message GetRequest {
   bytes id = 1;
+  // A node sends only so many bytes a second for repair.
+  bool for_repair = 2;
 }
 
 message GetPart {
@@ -313,4 +344,13 @@ message StoredSizes {
 // Empty if the chunk is not stored.
 message StoredSize {
   optional uint32 size = 1;
+}
+
+message HaveRequest {
+  repeated bytes ids = 1;
+}
+
+message HaveReply {
+  // One for each ID, in the same order.
+  repeated bool stored = 1;
 }

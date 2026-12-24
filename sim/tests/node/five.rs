@@ -1,10 +1,11 @@
 //! Five whole nodes, of which three keep metadata, and a sixth that is only a gateway.
 
-use std::{cell::Cell, future::pending, net::Ipv4Addr, rc::Rc, time::Duration};
+use std::{cell::Cell, future::pending, net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
 
 use hyper::{Method, StatusCode};
+use reel_rpc::{KnownMap, RemoteChunks};
 use reel_types::{
-    NodeId,
+    ChunkId, NodeChunks, NodeId,
     api::{ClusterStatus, Health, VideoList},
 };
 use reeld::{Config, SilenceLimits};
@@ -58,6 +59,34 @@ impl Client {
         let waited = self.env.timeout(LIMIT, waiting).await;
         waited.unwrap_or_else(|_| panic!("waited too long until {goal}"))
     }
+}
+
+/// Waits until at least three of these nodes have each chunk of the file.
+async fn until_three_have(client: &Client, hosts: &[&str], data: &[u8]) {
+    let env = &client.env;
+    let ids: Vec<_> = data.chunks(PART as usize).map(ChunkId::of).collect();
+    let remotes = hosts.iter().map(|host| {
+        let map = Arc::new(KnownMap::new(env.clone()));
+        RemoteChunks::new(env.clone(), &format!("{host}:9000"), map).unwrap()
+    });
+    let remotes: Vec<_> = remotes.collect();
+    let waiting = async {
+        loop {
+            let mut copies = vec![0; ids.len()];
+            for remote in &remotes {
+                let stored = remote.have(ids.clone()).await.unwrap();
+                for (copies, is_here) in copies.iter_mut().zip(stored) {
+                    *copies += usize::from(is_here);
+                }
+            }
+            if copies.iter().all(|copies| *copies >= 3) {
+                return;
+            }
+            env.clock.sleep(POLL).await;
+        }
+    };
+    let waited = env.timeout(LIMIT, waiting).await;
+    waited.unwrap_or_else(|_| panic!("some chunks still lack a copy"));
 }
 
 fn healths(status: &ClusterStatus) -> Vec<Health> {
@@ -124,6 +153,7 @@ fn five_nodes_and_a_gateway_share_videos_and_notice_a_lost_node() {
         assert_eq!(status.epoch.get(), 6);
         assert_eq!(healths(&status)[..4], [Health::Responding; 4]);
         through_4.wait(2).await;
+        until_three_have(&gateway, &nodes[..4], &file(3_500)).await;
         let later = through_4.upload("Later", &file(2_500)).await;
         for client in [&through_4, &gateway] {
             assert!(client.get(&original(video.id)).await.body == file(3_500));

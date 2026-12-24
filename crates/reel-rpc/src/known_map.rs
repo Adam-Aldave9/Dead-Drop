@@ -59,9 +59,20 @@ impl KnownMap {
         });
     }
 
+    /// Completes once this node has a newer map than that.
+    pub async fn newer_than(&self, epoch: Epoch) {
+        let mut newest = self.newest.subscribe();
+        // This only fails if the sender is gone, and `self` has it.
+        let _ = newest.wait_for(|newest| newest.epoch > epoch).await;
+    }
+
     /// Completes once another node has mentioned a newer map. Whoever waits here should fetch it.
     pub async fn outdated(&self) {
         self.outdated.notified().await;
+    }
+
+    pub(crate) fn env(&self) -> &Env {
+        &self.env
     }
 
     pub(crate) fn heard_of(&self, epoch: Epoch) {

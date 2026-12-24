@@ -8,6 +8,7 @@ mod error;
 mod known_map;
 mod link;
 mod metadata;
+mod pace;
 mod pieces;
 mod raft;
 mod range_reader;

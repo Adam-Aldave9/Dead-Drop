@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -9,12 +9,15 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use reel_env::Env;
 use reel_placement::rank;
-use reel_types::{ChunkId, Chunks, ClusterMap, NodeId, NodeState, Reply, StoreError};
+use reel_types::{
+    ChunkId, Chunks, ClusterMap, MAX_CHUNKS, NodeChunks, NodeId, NodeState, Reply, StoreError,
+};
 use tokio::task::JoinSet;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{
     KnownMap, RemoteChunks,
+    pace::Pace,
     read::{Candidate, Place, first_good_copy, line_up},
 };
 
@@ -35,6 +38,8 @@ pub struct ClusterChunks {
     nodes: Mutex<Arc<Nodes>>,
     /// `None` after the shutdown.
     late_writes: Mutex<Option<JoinSet<()>>>,
+    /// What this node fetches for repair.
+    repairs: Pace,
 }
 
 /// One version of the cluster map, with a client for every node on it.
@@ -63,6 +68,7 @@ impl From<TooFew> for StoreError {
 impl ClusterChunks {
     pub fn new(env: Env, map: Arc<KnownMap>) -> Self {
         Self {
+            repairs: Pace::new(env.clone()),
             env,
             map,
             nodes: Mutex::default(),
@@ -85,6 +91,70 @@ impl ClusterChunks {
             warn!(writes = late_writes.len(), "ending unfinished writes");
             late_writes.shutdown().await;
         }
+    }
+
+    /// Which nodes besides this one have each chunk, as far as they answer. This also asks the
+    /// nodes that are marked Down, because one of them can have the only copy.
+    pub async fn copies(
+        &self,
+        this_node: NodeId,
+        chunks: &[ChunkId],
+    ) -> BTreeMap<ChunkId, BTreeSet<NodeId>> {
+        let nodes = self.nodes();
+        let others = nodes.clients.iter().filter(|(node, _)| **node != this_node);
+        let mut answers: FuturesUnordered<_> = others
+            .map(|(node, client)| async move { (*node, stored_on(*node, client, chunks).await) })
+            .collect();
+        let mut copies: BTreeMap<_, BTreeSet<_>> =
+            chunks.iter().map(|id| (*id, BTreeSet::new())).collect();
+        while let Some((node, stored)) = answers.next().await {
+            for id in stored {
+                copies.entry(id).or_default().insert(node);
+            }
+        }
+        copies
+    }
+
+    /// Reads a chunk for repair from the first of these nodes that gives a good copy. It asks one
+    /// after another, because nobody is waiting, and keeps to the limit for repair.
+    pub async fn fetch(
+        &self,
+        id: ChunkId,
+        sources: &BTreeSet<NodeId>,
+    ) -> Result<Bytes, StoreError> {
+        let nodes = self.nodes();
+        let (now, suspects) = (self.env.clock.instant(), self.map.suspects());
+        let mut line: Vec<_> = sources
+            .iter()
+            .filter_map(|node| Some((*node, nodes.clients.get(node)?)))
+            .collect();
+        line.sort_by_cached_key(|(node, client)| {
+            let is_doubtful =
+                nodes.is_down(*node) || suspects.contains(node) || client.has_failed_lately(now);
+            let lot = u64::from_le_bytes(self.env.random_bytes());
+            (is_doubtful, client.running_calls(), lot)
+        });
+        let mut failure = StoreError::NotFound(id);
+        for (node, client) in line {
+            match client.read_for_repair(id).await {
+                Ok(data) => {
+                    self.repairs.wait_for(data.len()).await;
+                    return Ok(data);
+                }
+                Err(error) => {
+                    let reason = &error as &dyn Error;
+                    warn!(
+                        chunk = %id, %node, error = reason,
+                        "a node did not give a chunk for repair"
+                    );
+                    if !matches!(error, StoreError::NotFound(_)) {
+                        client.note_failure(self.env.clock.instant());
+                    }
+                    failure = error;
+                }
+            }
+        }
+        Err(failure)
     }
 
     /// The nodes on the newest map.
@@ -292,6 +362,11 @@ impl Nodes {
         homes.filter_map(|node| Some((node, self.clients.get(&node)?)))
     }
 
+    fn is_down(&self, node: NodeId) -> bool {
+        let node = self.map.nodes.get(&node);
+        node.is_some_and(|node| node.state == NodeState::Down)
+    }
+
     fn down(&self) -> impl Iterator<Item = (NodeId, Place)> {
         let nodes = self.map.nodes.iter();
         nodes.filter_map(|(id, node)| match node.state {
@@ -313,6 +388,25 @@ impl Nodes {
         }
         (questions, found)
     }
+}
+
+/// Stops at the first question without an answer, because the node is most likely gone.
+async fn stored_on(node: NodeId, client: &RemoteChunks, chunks: &[ChunkId]) -> Vec<ChunkId> {
+    let mut stored = Vec::new();
+    for asked in chunks.chunks(MAX_CHUNKS) {
+        match client.have(asked.to_vec()).await {
+            Ok(answers) => {
+                let answers = asked.iter().zip(answers);
+                stored.extend(answers.filter(|(_, is_here)| *is_here).map(|(id, _)| *id));
+            }
+            Err(error) => {
+                let error = &error as &dyn Error;
+                debug!(%node, error, "a node did not say which chunks it has");
+                break;
+            }
+        }
+    }
+    stored
 }
 
 /// What the homes of one chunk said about it.

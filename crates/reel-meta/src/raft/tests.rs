@@ -25,8 +25,8 @@ use reel_env::{Connection, Env, Listener};
 use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
-    InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeId, Object, Outcome, Reply, RequestId,
-    StoreError, Timestamp, Upload, UploadId, VideoId,
+    InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeChunks, NodeId, Object, Outcome, Reply,
+    RequestId, StoreError, Timestamp, Upload, UploadId, VideoId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -61,6 +61,12 @@ impl Chunks for NoChunks {
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         Box::pin(async move { Ok(vec![None; ids.len()]) })
+    }
+}
+
+impl NodeChunks for NoChunks {
+    fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
+        Box::pin(async move { Ok(vec![false; ids.len()]) })
     }
 }
 

@@ -7,9 +7,11 @@ mod decide;
 mod index;
 #[cfg(feature = "sim")]
 mod mistake;
+mod repair;
 
 pub use chunk_store::ChunkStore;
 pub use data_dir::{DataDir, OpenError};
 pub use decide::{Answers, Decision, Knowledge, Limits, List, decide};
 #[cfg(feature = "sim")]
 pub use mistake::Mistake;
+pub use repair::Repair;

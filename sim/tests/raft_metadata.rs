@@ -28,7 +28,8 @@ use reel_env::{
 use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits};
 use reel_rpc::{KnownMap, MetadataServices, Services};
 use reel_types::{
-    Change, ChunkId, Chunks, Metadata, NodeId, Object, Outcome, Reply, RequestId, StoreError,
+    Change, ChunkId, Chunks, Metadata, NodeChunks, NodeId, Object, Outcome, Reply, RequestId,
+    StoreError,
 };
 use tokio::sync::Notify;
 
@@ -47,6 +48,12 @@ impl Chunks for NoChunks {
     }
 
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
+        Box::pin(pending())
+    }
+}
+
+impl NodeChunks for NoChunks {
+    fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(pending())
     }
 }

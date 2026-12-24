@@ -1,0 +1,376 @@
+//! The real `reel put` uploads videos through one node while any of the three can fail.
+
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use http_body_util::{BodyExt, Empty};
+use hyper::{Request, StatusCode, body::Bytes, client::conn::http1};
+use hyper_util::rt::TokioIo;
+use reel_env::{Env, sim::SimDisk};
+use reel_sim::{
+    CrashKind,
+    dice::Dice,
+    runs::{self, Run},
+    trace,
+};
+use reel_types::{ChunkId, NodeId, api::VideoInfo};
+use turmoil::Sim;
+
+use crate::{
+    faults::{self, Crash, Event, Fault},
+    gateway::{HTTP_PORT, PART, Proposals},
+    nodes::{Cluster, NODES, Node, Running, host},
+};
+
+const VIDEO: &str = "/Talk.mp4";
+const PARTS: usize = 3;
+/// The last part is short.
+const SIZE: usize = PART as usize * PARTS - 300;
+const SAFE_COPIES: usize = 2;
+const BLOCK: u64 = 512;
+const POLL: Duration = Duration::from_millis(20);
+const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
+/// `reel put` gives up after two minutes without progress.
+const PATIENCE: Duration = Duration::from_secs(150);
+const PUTTERS: u64 = 3;
+
+/// A machine that runs `reel put` and then plays what it has uploaded.
+struct Putter {
+    env: Env,
+    gateway: NodeId,
+}
+
+impl Putter {
+    async fn put(&self, data: &[u8]) -> VideoInfo {
+        let file = self.env.disk.open_or_create(Path::new(VIDEO)).unwrap();
+        file.set_len(0).unwrap();
+        file.write_at(0, data).unwrap();
+        let gateway = format!("http://{}:{HTTP_PORT}", host(self.gateway));
+        let gateway = gateway.parse().unwrap();
+        let video = reel_cli::put(self.env.clone(), gateway, Path::new(VIDEO), |_| {}).await;
+        let video = video.unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(video.size, data.len() as u64);
+        video
+    }
+
+    async fn play(&self, video: &VideoInfo) -> Bytes {
+        let host = host(self.gateway);
+        let connected = self.env.network.connect(&host, HTTP_PORT).await;
+        let stream = TokioIo::new(connected.unwrap());
+        let (mut sender, connection) = http1::handshake(stream).await.unwrap();
+        tokio::spawn(connection);
+        let request = Request::builder()
+            .uri(format!("/v1/videos/{}/original", video.id))
+            .header("host", host)
+            .body(Empty::<Bytes>::new());
+        let answer = sender.send_request(request.unwrap()).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        answer.into_body().collect().await.unwrap().to_bytes()
+    }
+}
+
+/// Different for every number, and in every part.
+fn file(number: u64, size: usize) -> Vec<u8> {
+    let parts = (0..).flat_map(|part: u64| {
+        let part = [number.to_le_bytes(), part.to_le_bytes()].concat();
+        part.into_iter().cycle().take(PART as usize)
+    });
+    parts.take(size).collect()
+}
+
+/// Waits until all three nodes know each other.
+async fn all_joined(nodes: &[Rc<Node>], env: &Env) {
+    for node in nodes {
+        let count = async |node: &Running| node.map.current().nodes.len();
+        while node.ask(count).await != Some(NODES.len()) {
+            env.clock.sleep(POLL).await;
+        }
+    }
+}
+
+/// Cuts the power of all nodes, so that only what is synced is left. `gone` stays away.
+fn cut_all_power(cluster: &mut Cluster, sim: &mut Sim<'_>, gone: Option<NodeId>) {
+    for node in cluster.nodes.clone() {
+        let down = if gone == Some(node.id) {
+            FOREVER
+        } else {
+            Duration::ZERO
+        };
+        let kind = CrashKind::PowerCut;
+        cluster.crash(sim, &node, Crash { kind, down });
+    }
+    let has_looked = |node: &Rc<Node>| node.gateway.as_ref().unwrap().intact().is_some();
+    while !cluster.nodes.iter().all(has_looked) {
+        sim.step().unwrap();
+    }
+}
+
+fn copies(cluster: &Cluster, chunk: ChunkId) -> usize {
+    let nodes = cluster.nodes.iter();
+    let intact = nodes.map(|node| node.gateway.as_ref().unwrap().intact().unwrap());
+    intact.filter(|intact| intact.contains(&chunk)).count()
+}
+
+/// Call this right after the power was cut.
+fn check_proposals(cluster: &Cluster, proposals: &Proposals) {
+    for object in &*proposals.lock().unwrap() {
+        for chunk in object.chunks() {
+            let copies = copies(cluster, *chunk);
+            assert!(
+                copies >= SAFE_COPIES,
+                "a manifest was proposed with {copies} synced copies of {chunk}"
+            );
+        }
+    }
+}
+
+struct Upload {
+    seed: u64,
+    gateway: NodeId,
+    /// Dies after this many disk calls, counted from the start of the upload.
+    victim: NodeId,
+    calls: u64,
+    kind: CrashKind,
+}
+
+/// Uploads a video while the victim dies, and cuts the power of all nodes at the moment when the
+/// manifest is first proposed. Returns whether the victim died before that.
+fn upload(upload: &Upload) -> bool {
+    let mut builder = reel_sim::builder(upload.seed);
+    builder.simulation_duration(FOREVER);
+    builder.fs().block_size(BLOCK);
+    let mut sim = builder.build();
+    let proposals = Proposals::default();
+    let mut cluster = Cluster::start_with_gateways(&mut sim, upload.seed, &proposals);
+
+    let started = Rc::new(Cell::new(false));
+    let (starting, nodes) = (Rc::clone(&started), cluster.nodes.clone());
+    let putter = Putter {
+        env: Env::simulated(!upload.seed, SimDisk::new()),
+        gateway: upload.gateway,
+    };
+    sim.client("cli", async move {
+        all_joined(&nodes, &putter.env).await;
+        starting.set(true);
+        let data = file(1, SIZE);
+        let video = putter.put(&data).await;
+        assert!(putter.play(&video).await == data);
+        Ok(())
+    });
+    while !started.get() {
+        sim.step().unwrap();
+        cluster.watch(&mut sim);
+    }
+
+    // A gateway has to come back, because the client knows no other.
+    let returns = upload.victim == upload.gateway;
+    let crash = Crash {
+        kind: upload.kind,
+        down: if returns { POLL * 10 } else { FOREVER },
+    };
+    let (node, calls) = (upload.victim, upload.calls);
+    let fault = Fault {
+        at: sim.elapsed(),
+        event: Event::CrashInDiskJob { node, calls, crash },
+    };
+    cluster.inject(&mut sim, &fault);
+    let victim = cluster.node(upload.victim);
+    let limit = sim.elapsed() + PATIENCE;
+    while proposals.lock().unwrap().is_empty() {
+        sim.step().unwrap();
+        cluster.watch(&mut sim);
+        assert!(sim.elapsed() < limit, "nothing was proposed");
+    }
+    let died = victim.disk_jobs_cut_short() > 0;
+    let gone = (died && !returns).then_some(upload.victim);
+    cut_all_power(&mut cluster, &mut sim, gone);
+    check_proposals(&cluster, &proposals);
+
+    while !sim.step().unwrap() {
+        cluster.watch(&mut sim);
+        assert!(sim.elapsed() < limit, "the upload did not finish");
+    }
+    died
+}
+
+/// More than a node makes from the start of an upload until its manifest is proposed.
+const MOST_CALLS: u64 = 50;
+
+#[test]
+fn no_video_is_proposed_before_two_homes_have_synced_its_chunks() {
+    let mut uploads = Vec::new();
+    for victim in NODES {
+        for kind in [CrashKind::Kill, CrashKind::PowerCut] {
+            uploads.extend((0..MOST_CALLS).map(|calls| Upload {
+                seed: calls,
+                gateway: NODES[0],
+                victim,
+                calls,
+                kind,
+            }));
+        }
+    }
+    let last_death = AtomicU64::new(0);
+    runs::on_every_core(&uploads, |chosen| {
+        if upload(chosen) {
+            last_death.fetch_max(chosen.calls, Ordering::Relaxed);
+        }
+    });
+    let last_death = last_death.into_inner();
+    println!("the latest death came after {last_death} disk calls");
+    assert!(last_death < MOST_CALLS - 1, "some moments were not tried");
+}
+
+#[test]
+fn an_upload_completes_with_any_one_node_down() {
+    let mut runs = Vec::new();
+    for down in NODES {
+        for gateway in NODES.into_iter().filter(|gateway| *gateway != down) {
+            for kind in [CrashKind::Kill, CrashKind::PowerCut] {
+                runs.push((down, gateway, kind));
+            }
+        }
+    }
+    runs::on_every_core(&runs, |&(down, gateway, kind)| {
+        let mut builder = reel_sim::builder(1);
+        let mut sim = builder.simulation_duration(PATIENCE).build();
+        let proposals = Proposals::default();
+        let mut cluster = Cluster::start_with_gateways(&mut sim, 1, &proposals);
+        let (ready, is_down) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (all_ready, may_start) = (Rc::clone(&ready), Rc::clone(&is_down));
+        let (nodes, env) = (cluster.nodes.clone(), Env::simulated(2, SimDisk::new()));
+        sim.client("cli", async move {
+            all_joined(&nodes, &env).await;
+            all_ready.set(true);
+            while !may_start.get() {
+                env.clock.sleep(POLL).await;
+            }
+            let putter = Putter { env, gateway };
+            let data = file(1, SIZE);
+            let video = putter.put(&data).await;
+            assert!(putter.play(&video).await == data);
+            Ok(())
+        });
+        while !sim.step().unwrap() {
+            cluster.watch(&mut sim);
+            if ready.get() && !is_down.get() {
+                let node = cluster.node(down);
+                let crash = Crash {
+                    kind,
+                    down: FOREVER,
+                };
+                cluster.crash(&mut sim, &node, crash);
+                is_down.set(true);
+            }
+        }
+    });
+}
+
+/// Several clients upload one video after another until the faults end.
+fn run(run: &Run<Fault>) {
+    let mut builder = reel_sim::builder(run.seed);
+    builder.simulation_duration(FOREVER);
+    builder.fs().block_size(BLOCK);
+    let mut sim = builder.build();
+    let proposals = Proposals::default();
+    let clients: Vec<_> = (1..=PUTTERS)
+        .map(|number| format!("cli-{number}"))
+        .collect();
+    let mut cluster = Cluster::start_with_gateways(&mut sim, run.seed, &proposals);
+
+    let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
+    let uploaded = Rc::new(RefCell::new(Vec::new()));
+    let (finished, checked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+    for (number, client) in (1..).zip(clients) {
+        let dice = Dice::new(!run.seed.rotate_left(8) ^ number);
+        let mut putter = Putter {
+            // With the seed of a node, both would draw the same request IDs.
+            env: Env::simulated(!run.seed.rotate_left(16) ^ (number + 10), SimDisk::new()),
+            gateway: NODES[0],
+        };
+        let (uploaded, finished) = (Rc::clone(&uploaded), Rc::clone(&finished));
+        let checked = Rc::clone(&checked);
+        sim.client(client, async move {
+            let mut videos = Vec::new();
+            for round in 0.. {
+                if turmoil::sim_elapsed().unwrap() >= end {
+                    break;
+                }
+                putter.gateway = *dice.pick(&NODES);
+                let size = dice.number(1..u64::from(PART) * 6);
+                let data = file(number << 32 | round, size as usize);
+                let video = putter.put(&data).await;
+                uploaded.borrow_mut().push(video.clone());
+                videos.push((video, data));
+                putter.env.clock.sleep(dice.millis(0..500)).await;
+            }
+            finished.set(finished.get() + 1);
+            while !checked.get() {
+                putter.env.clock.sleep(POLL).await;
+            }
+            for (video, data) in videos {
+                putter.gateway = *dice.pick(&NODES);
+                assert!(putter.play(&video).await == data, "{video:?}");
+            }
+            Ok(())
+        });
+    }
+
+    let mut faults = run.faults.iter().peekable();
+    let mut ended = false;
+    while finished.get() < PUTTERS {
+        sim.step().unwrap();
+        cluster.watch(&mut sim);
+        while let Some(fault) = faults.next_if(|fault| fault.at <= sim.elapsed()) {
+            cluster.inject(&mut sim, fault);
+        }
+        if !ended && sim.elapsed() >= end {
+            ended = true;
+            cluster.end_faults();
+        }
+        assert!(sim.elapsed() < end + PATIENCE, "the uploads do not finish");
+    }
+    cut_all_power(&mut cluster, &mut sim, None);
+    check_proposals(&cluster, &proposals);
+
+    let settled = Rc::new(Cell::new(false));
+    let (nodes, all_settled) = (cluster.nodes.clone(), Rc::clone(&settled));
+    let env = Env::simulated(run.seed, SimDisk::new());
+    sim.client("observer", async move {
+        let state = crate::clients::Clients::new(nodes).settle().await;
+        for video in &*uploaded.borrow() {
+            assert!(state.video(video.id).is_some(), "{video:?} is gone");
+        }
+        env.clock.sleep(POLL).await;
+        all_settled.set(true);
+        Ok(())
+    });
+    while !settled.get() {
+        sim.step().unwrap();
+        cluster.watch(&mut sim);
+        assert!(
+            sim.elapsed() < end + PATIENCE * 2,
+            "the nodes do not agree again"
+        );
+    }
+    checked.set(true);
+    while !sim.step().unwrap() {
+        cluster.watch(&mut sim);
+    }
+}
+
+#[test]
+fn uploads_survive_when_nodes_fail_at_random_moments() {
+    let runs = runs::check("uploads", 0..30, faults::draw, run);
+    println!("{runs} runs");
+}
+
+#[test]
+fn a_seed_always_gives_the_same_uploads() {
+    crate::check_replays(0..5, |drawn| trace::of(|| run(drawn)));
+}

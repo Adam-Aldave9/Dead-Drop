@@ -7,6 +7,8 @@
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
+mod cluster_chunks;
+
 use std::{
     cell::{Cell, RefCell},
     future::pending,
@@ -22,7 +24,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt, stream, stream::FuturesUnordered};
 use reel_env::{
     BoxFuture, Connection, Env,
     sim::{Fault, SimDisk},
@@ -340,6 +342,75 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
         assert!(matches!(got, Err(StoreError::WrongHash(id)) if id == expected));
         let too_few = rpc_error(chunks.confirm(vec![expected]).await);
         assert!(matches!(too_few, RpcError::Malformed(_)), "{too_few:?}");
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// Its disk hangs. A write that has begun keeps its data, even after its caller has left.
+#[derive(Default)]
+struct Stuck(Mutex<Vec<Bytes>>);
+
+impl Chunks for Stuck {
+    fn put(&self, _: ChunkId, data: Bytes) -> Reply<'_, ()> {
+        self.0.lock().unwrap().push(data);
+        Box::pin(pending())
+    }
+
+    fn get(&self, _: ChunkId) -> Reply<'_, Bytes> {
+        Box::pin(pending())
+    }
+
+    fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
+        Box::pin(pending())
+    }
+}
+
+#[test]
+fn a_node_whose_disk_hangs_keeps_only_so_many_chunks_in_memory() {
+    const WRITES: usize = 32;
+    let mut sim = reel_sim::builder(1)
+        .simulation_duration(Duration::from_secs(60))
+        .build();
+    let stuck = Arc::new(Stuck::default());
+    let kept = Arc::clone(&stuck);
+    sim.host("node", move || {
+        let chunks = Arc::clone(&stuck);
+        async move {
+            let services = Services {
+                chunks,
+                metadata: Arc::new(Silent),
+                check_ins: Arc::new(Silent),
+                raft: Arc::new(Silent),
+                map: no_map(),
+            };
+            let connections = accept(&Env::simulated(1, SimDisk::new())).await;
+            Ok(reel_rpc::serve(connections, services, pending()).await?)
+        }
+    });
+    sim.client("caller", async move {
+        let env = caller();
+        let chunks = RemoteChunks::new(env.clone(), NODE, no_map())?;
+        let (id, data) = data(1_000, 1);
+        let give_up = async |writes: usize| {
+            let writes = (0..writes).map(|_| chunks.put(id, data.clone()));
+            let mut writes = writes.collect::<FuturesUnordered<_>>();
+            while let Some(written) = writes.next().await {
+                assert!(matches!(rpc_error(written), RpcError::TooSlow(_)));
+            }
+        };
+        give_up(WRITES - 1).await;
+        assert_eq!(kept.0.lock().unwrap().len(), WRITES - 1);
+        for _ in 0..2 {
+            give_up(WRITES).await;
+            assert_eq!(kept.0.lock().unwrap().len(), WRITES);
+        }
+
+        // The disk works again, once the node knows that nobody waits any more.
+        env.clock.sleep(Duration::from_secs(1)).await;
+        kept.0.lock().unwrap().clear();
+        give_up(1).await;
+        assert_eq!(kept.0.lock().unwrap().len(), 1);
         Ok(())
     });
     sim.run().unwrap();

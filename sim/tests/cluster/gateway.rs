@@ -1,0 +1,223 @@
+//! The storage and gateway roles, for the runs that upload videos.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    ffi::OsStr,
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    ops::{Deref, DerefMut},
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use reel_env::{Connection, EntryKind, Env, Listener};
+use reel_meta::GroupMetadata;
+use reel_rpc::{ClusterChunks, KnownMap};
+use reel_storage::{ChunkStore, DataDir};
+use reel_types::{
+    Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
+};
+
+pub const HTTP_PORT: u16 = 8080;
+/// The size of every part but the last.
+pub const PART: u32 = 1_000;
+
+/// The manifests that any node of the cluster has proposed.
+pub type Proposals = Arc<Mutex<Vec<Object>>>;
+
+pub struct Gateway {
+    pub proposals: Proposals,
+    /// The good chunk files that the node had when it last started. Empty until it has looked.
+    intact: RefCell<Option<BTreeSet<ChunkId>>>,
+    /// `None` while the node is down.
+    clients: RefCell<Option<Arc<Clients>>>,
+}
+
+impl Gateway {
+    pub fn new(proposals: Proposals) -> Self {
+        Self {
+            proposals,
+            intact: RefCell::default(),
+            clients: RefCell::default(),
+        }
+    }
+
+    pub fn intact(&self) -> Option<BTreeSet<ChunkId>> {
+        self.intact.borrow().clone()
+    }
+
+    /// Call this right before the node dies.
+    pub fn die(&self) {
+        self.intact.take();
+        if let Some(clients) = self.clients.take() {
+            clients.are_leaving.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Reads the files themselves, because a store only knows their names and sizes. If the disk
+    /// breaks on the way, the node is about to start again.
+    pub fn find_intact(&self, env: &Env, data_dir: &Path) {
+        if let Ok(intact) = intact_chunks(env, data_dir) {
+            self.intact.replace(Some(intact));
+        }
+    }
+
+    pub async fn open_store(env: &Env, data_dir: &Path) -> Result<ChunkStore, Box<dyn Error>> {
+        let data_dir = DataDir::open(env.clone(), data_dir.to_owned()).await?;
+        Ok(ChunkStore::open(data_dir, u64::MAX).await?)
+    }
+
+    pub async fn start(
+        &self,
+        env: &Env,
+        metadata: Arc<GroupMetadata>,
+        map: Arc<KnownMap>,
+    ) -> io::Result<()> {
+        let address = (Ipv4Addr::UNSPECIFIED, HTTP_PORT).into();
+        let clients = Arc::<Clients>::default();
+        self.clients.replace(Some(Arc::clone(&clients)));
+        let listener = HttpListener {
+            listener: env.network.listen(address).await?,
+            accepted: 0,
+            clients,
+        };
+        let chunks = ClusterChunks::new(env.clone(), map);
+        let metadata = Watched {
+            metadata,
+            proposals: Arc::clone(&self.proposals),
+        };
+        let router = reel_gateway::router(env.clone(), Arc::new(chunks), Arc::new(metadata), PART);
+        tokio::spawn(axum::serve(listener, router).into_future());
+        Ok(())
+    }
+}
+
+fn intact_chunks(env: &Env, data_dir: &Path) -> io::Result<BTreeSet<ChunkId>> {
+    let mut files = Vec::new();
+    // The data directory is missing before the first start.
+    find_files(env, Path::new("/"), &mut files)?;
+    let mut intact = BTreeSet::new();
+    for path in files {
+        if !path.starts_with(data_dir.join("chunks")) {
+            continue;
+        }
+        let name = path.file_name().and_then(OsStr::to_str);
+        let id = name.unwrap().parse().unwrap();
+        let file = env.disk.open(&path)?;
+        let mut data = vec![0; file.size()? as usize];
+        file.read_at(0, &mut data)?;
+        if ChunkId::of(&data) == id {
+            intact.insert(id);
+        }
+    }
+    Ok(intact)
+}
+
+fn find_files(env: &Env, folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in env.disk.read_dir(folder)? {
+        match entry.kind {
+            EntryKind::Folder => find_files(env, &entry.path, files)?,
+            EntryKind::File { .. } | EntryKind::Other => files.push(entry.path),
+        }
+    }
+    Ok(())
+}
+
+/// Notes every manifest before it is proposed.
+struct Watched {
+    metadata: Arc<GroupMetadata>,
+    proposals: Proposals,
+}
+
+impl Metadata for Watched {
+    fn propose(&self, request_id: RequestId, change: Change) -> Reply<'_, Outcome> {
+        if let Change::CommitVideo { object, .. } = &change {
+            self.proposals.lock().unwrap().push(object.clone());
+        }
+        self.metadata.propose(request_id, change)
+    }
+
+    fn video(&self, id: VideoId) -> Reply<'_, Option<Arc<Video>>> {
+        self.metadata.video(id)
+    }
+
+    fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
+        self.metadata.videos()
+    }
+
+    fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {
+        self.metadata.upload(id)
+    }
+}
+
+/// tokio ends the tasks of a dead node in an order that depends on what else the process has
+/// started. The last one to go therefore closes the connections of all, in the order in which they
+/// came.
+#[derive(Default)]
+struct Clients {
+    are_leaving: AtomicBool,
+    left: Mutex<BTreeMap<u64, Connection>>,
+}
+
+struct Client {
+    number: u64,
+    connection: Option<Connection>,
+    clients: Arc<Clients>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if self.clients.are_leaving.load(Ordering::Relaxed)
+            && let Some(connection) = self.connection.take()
+        {
+            let mut left = self.clients.left.lock().unwrap();
+            left.insert(self.number, connection);
+        }
+    }
+}
+
+impl Deref for Client {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.connection.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for Client {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.connection.as_mut().unwrap()
+    }
+}
+
+struct HttpListener {
+    listener: Box<dyn Listener>,
+    accepted: u64,
+    clients: Arc<Clients>,
+}
+
+impl axum::serve::Listener for HttpListener {
+    type Io = Pin<Client>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Pin<Client>, SocketAddr) {
+        let (connection, address) = self.listener.accept().await.unwrap();
+        self.accepted += 1;
+        let client = Client {
+            number: self.accepted,
+            connection: Some(connection),
+            clients: Arc::clone(&self.clients),
+        };
+        (Pin::new(client), address)
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+}

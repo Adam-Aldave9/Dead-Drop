@@ -12,6 +12,7 @@ reel-cli = { path = "crates/reel-cli" }
 reel-env = { path = "crates/reel-env" }
 reel-gateway = { path = "crates/reel-gateway" }
 reel-meta = { path = "crates/reel-meta" }
+reel-placement = { path = "crates/reel-placement" }
 reel-rpc = { path = "crates/reel-rpc" }
 reel-storage = { path = "crates/reel-storage" }
 reel-types = { path = "crates/reel-types" }

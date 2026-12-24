@@ -33,7 +33,10 @@ use tokio::{
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
-use crate::faults::{Crash, Event, Fault};
+use crate::{
+    faults::{Crash, Event, Fault},
+    gateway::{Gateway, Proposals},
+};
 
 pub const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 
@@ -45,10 +48,10 @@ const USUAL_DELAY: Duration = Duration::from_millis(20);
 const QUESTIONS_AT_ONCE: usize = 16;
 const CAPACITY: u64 = 1_000;
 
-/// The only chunk that the nodes have.
+/// The only chunk that the nodes have if they do not store any.
 pub const CHUNK: &[u8] = b"chunk";
 
-fn host(node: NodeId) -> String {
+pub fn host(node: NodeId) -> String {
     format!("node-{node}")
 }
 
@@ -72,7 +75,7 @@ impl Clock for SettableClock {
 
 /// What a client can reach of a node that runs.
 pub struct Running {
-    pub group: GroupMetadata,
+    pub group: Arc<GroupMetadata>,
     pub metadata: Arc<RaftMetadata>,
     pub map: Arc<KnownMap>,
 }
@@ -85,6 +88,8 @@ pub struct Node {
     clock: Arc<SettableClock>,
     disk: SimDisk,
     mistake: Option<Mistake>,
+    /// Without one, the node only keeps metadata.
+    pub gateway: Option<Gateway>,
     down: Cell<Duration>,
     /// Closed while the node is down.
     questions: RefCell<Option<mpsc::Sender<Question>>>,
@@ -94,7 +99,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn new(id: NodeId, seed: u64, mistake: Option<Mistake>) -> Self {
+    fn new(id: NodeId, seed: u64, mistake: Option<Mistake>, gateway: Option<Gateway>) -> Self {
         let disk = SimDisk::new();
         let mut env = Env::simulated(seed.rotate_left(32) ^ id.get(), disk.clone());
         let clock = Arc::new(SettableClock {
@@ -108,6 +113,7 @@ impl Node {
             clock,
             disk,
             mistake,
+            gateway,
             down: Cell::default(),
             questions: RefCell::default(),
             after_disk_job: Cell::default(),
@@ -145,6 +151,9 @@ impl Node {
     }
 
     async fn live(&self) -> ! {
+        if let Some(gateway) = &self.gateway {
+            gateway.find_intact(&self.env, Path::new(DATA_DIR));
+        }
         self.env.clock.sleep(self.down.get()).await;
         let Err(error) = self.serve().await;
         if !self.disk.fault_reached() {
@@ -160,6 +169,10 @@ impl Node {
             created => created?,
         }
         self.env.disk.sync_dir(Path::new("/"))?;
+        let chunks: Arc<dyn Chunks> = match self.gateway {
+            Some(_) => Arc::new(Gateway::open_store(&self.env, Path::new(DATA_DIR)).await?),
+            None => Arc::new(OneChunk),
+        };
         let metadata = Arc::new(self.open().await?);
         let listener = self
             .env
@@ -167,7 +180,7 @@ impl Node {
             .listen((Ipv4Addr::UNSPECIFIED, PORT).into());
         let map = Arc::new(KnownMap::new(self.env.clone()));
         let services = Services {
-            chunks: Arc::new(OneChunk),
+            chunks,
             metadata: Arc::clone(&metadata) as Arc<_>,
             check_ins: Arc::clone(&metadata) as Arc<_>,
             raft: Arc::clone(&metadata) as Arc<_>,
@@ -180,10 +193,14 @@ impl Node {
         ));
 
         let running = Rc::new(Running {
-            group: GroupMetadata::new(Arc::clone(&metadata))?,
+            group: Arc::new(GroupMetadata::new(Arc::clone(&metadata))?),
             metadata: Arc::clone(&metadata),
             map: Arc::clone(&map),
         });
+        if let Some(gateway) = &self.gateway {
+            let (group, map) = (Arc::clone(&running.group), Arc::clone(&map));
+            gateway.start(&self.env, group, map).await?;
+        }
         let profile = Profile {
             address: address(self.id),
             capacity: CAPACITY,
@@ -278,7 +295,20 @@ pub struct Cluster {
 
 impl Cluster {
     pub fn start(sim: &mut Sim<'_>, seed: u64, mistake: Option<Mistake>) -> Self {
-        let nodes = NODES.map(|id| Rc::new(Node::new(id, seed, mistake)));
+        Self::start_nodes(sim, NODES.map(|id| Node::new(id, seed, mistake, None)))
+    }
+
+    /// The nodes also store chunks and take uploads.
+    pub fn start_with_gateways(sim: &mut Sim<'_>, seed: u64, proposals: &Proposals) -> Self {
+        let node = |id| {
+            let gateway = Gateway::new(Arc::clone(proposals));
+            Node::new(id, seed, None, Some(gateway))
+        };
+        Self::start_nodes(sim, NODES.map(node))
+    }
+
+    fn start_nodes(sim: &mut Sim<'_>, nodes: [Node; 3]) -> Self {
+        let nodes = nodes.map(Rc::new);
         for node in &nodes {
             let living = Rc::clone(node);
             sim.host(host(node.id), move || {
@@ -374,6 +404,9 @@ impl Cluster {
         node.down.set(crash.down);
         node.questions.take();
         node.after_disk_job.take();
+        if let Some(gateway) = &node.gateway {
+            gateway.die();
+        }
         // redb would otherwise save its state while the node is dropped.
         node.disk.break_after(0, DiskFault::Stop);
         // tokio closes the connections of a dead node in an order that no seed controls, so

@@ -1,6 +1,8 @@
-//! Calls between nodes over gRPC. Each client talks to one node, and [`serve`] answers them.
+//! Calls between nodes over gRPC. Each `Remote` client talks to one node, and [`serve`] answers
+//! them. [`ClusterChunks`] spreads chunks over all nodes.
 
 mod chunks;
+mod cluster_chunks;
 mod convert;
 mod error;
 mod known_map;
@@ -19,6 +21,7 @@ mod proto {
 }
 
 pub use chunks::RemoteChunks;
+pub use cluster_chunks::ClusterChunks;
 pub use error::{Malformed, RaftError, RpcError};
 pub use known_map::KnownMap;
 pub use link::InvalidAddress;

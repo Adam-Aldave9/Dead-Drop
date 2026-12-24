@@ -49,10 +49,7 @@ pub async fn serve(
         metadata: services.metadata,
         check_ins: services.check_ins,
     };
-    let chunks = ChunksService {
-        chunks: services.chunks,
-        map: services.map,
-    };
+    let chunks = ChunksService::new(services.chunks, services.map);
     // Without the pings, a caller that vanished would hold its half-sent chunk forever.
     Server::builder()
         .http2_keepalive_interval(Some(PING_AFTER))

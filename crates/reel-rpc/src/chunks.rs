@@ -7,6 +7,7 @@ use futures_util::{
 };
 use reel_env::Env;
 use reel_types::{ChunkId, Chunks, ClusterMap, Epoch, MAX_CHUNK_SIZE, Reply, StoreError};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::{
@@ -21,6 +22,9 @@ use crate::{
     },
     server::failure,
 };
+
+/// More writes than this wait for their turn at the disk.
+const WRITES: usize = 32;
 
 /// The chunks of one other node.
 pub struct RemoteChunks {
@@ -37,8 +41,8 @@ impl RemoteChunks {
         })
     }
 
-    fn epoch(&self) -> u64 {
-        self.map.current().epoch.get()
+    fn epoch(&self) -> Epoch {
+        self.map.current().epoch
     }
 
     fn old_map(&self, newer: proto::ClusterMap) -> RpcError {
@@ -51,11 +55,11 @@ impl RemoteChunks {
         }
     }
 
-    async fn put(&self, id: ChunkId, data: Bytes) -> Result<PutResult, RpcError> {
+    async fn send(&self, epoch: Epoch, id: ChunkId, data: Bytes) -> Result<PutResult, RpcError> {
         let header = PutHeader {
             id: bytes(id.as_bytes()),
             size: chunk_size(data.len() as u64)?,
-            epoch: self.epoch(),
+            epoch: epoch.get(),
         };
         let parts = iter::once(put_part::Part::Header(header))
             .chain(pieces::split(data).map(put_part::Part::Data))
@@ -91,10 +95,10 @@ impl RemoteChunks {
         Ok(chunk)
     }
 
-    async fn confirm(&self, ids: Vec<ChunkId>) -> Result<Vec<Option<u32>>, RpcError> {
+    async fn ask(&self, epoch: Epoch, ids: &[ChunkId]) -> Result<Vec<Option<u32>>, RpcError> {
         let request = ConfirmRequest {
             ids: ids.iter().map(|id| bytes(id.as_bytes())).collect(),
-            epoch: self.epoch(),
+            epoch: epoch.get(),
         };
         let reply = self
             .link
@@ -115,20 +119,34 @@ impl RemoteChunks {
         }
         Ok(sizes.into_iter().map(|stored| stored.size).collect())
     }
+
+    /// `epoch` is that of the map which made this node a home of the chunk.
+    pub(crate) async fn put_at(
+        &self,
+        epoch: Epoch,
+        id: ChunkId,
+        data: Bytes,
+    ) -> Result<(), StoreError> {
+        match self.send(epoch, id, data).await? {
+            PutResult::Stored => Ok(()),
+            PutResult::WrongHash => Err(StoreError::WrongHash(id)),
+            PutResult::Full => Err(StoreError::Full),
+            PutResult::Unspecified => Err(RpcError::Malformed(Malformed::Missing("result")).into()),
+        }
+    }
+
+    pub(crate) async fn confirm_at(
+        &self,
+        epoch: Epoch,
+        ids: &[ChunkId],
+    ) -> Result<Vec<Option<u32>>, StoreError> {
+        Ok(self.ask(epoch, ids).await?)
+    }
 }
 
 impl Chunks for RemoteChunks {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
-        Box::pin(async move {
-            match self.put(id, data).await? {
-                PutResult::Stored => Ok(()),
-                PutResult::WrongHash => Err(StoreError::WrongHash(id)),
-                PutResult::Full => Err(StoreError::Full),
-                PutResult::Unspecified => {
-                    Err(RpcError::Malformed(Malformed::Missing("result")).into())
-                }
-            }
-        })
+        Box::pin(self.put_at(self.epoch(), id, data))
     }
 
     fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
@@ -145,7 +163,7 @@ impl Chunks for RemoteChunks {
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
-        Box::pin(async move { Ok(self.confirm(ids).await?) })
+        Box::pin(async move { self.confirm_at(self.epoch(), &ids).await })
     }
 }
 
@@ -167,11 +185,34 @@ async fn read_chunk(mut parts: Streaming<GetPart>) -> Result<(Epoch, Option<Byte
 }
 
 pub(crate) struct ChunksService {
-    pub(crate) chunks: Arc<dyn Chunks>,
-    pub(crate) map: Arc<KnownMap>,
+    chunks: Arc<dyn Chunks>,
+    map: Arc<KnownMap>,
+    writes: Arc<Semaphore>,
+}
+
+/// Keeps its slot until the last copy of the data is gone. A write to disk goes on after
+/// its caller has left, so a disk that hangs would otherwise fill the memory.
+struct Written {
+    data: Bytes,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Written {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
 }
 
 impl ChunksService {
+    pub(crate) fn new(chunks: Arc<dyn Chunks>, map: Arc<KnownMap>) -> Self {
+        let writes = Arc::new(Semaphore::new(WRITES));
+        Self {
+            chunks,
+            map,
+            writes,
+        }
+    }
+
     /// Returns the newer map if the caller's is old. If this node's is old, it fetches the newer
     /// one first.
     async fn newer_map(&self, callers: u64) -> Result<Option<ClusterMap>, Status> {
@@ -210,6 +251,9 @@ impl chunks_server::Chunks for ChunksService {
                 answer: Some(put_reply::Answer::NewerMap(newer.into())),
             }));
         }
+        let slot = Arc::clone(&self.writes).acquire_owned().await;
+        let slot = slot.map_err(|closed| Status::internal(closed.to_string()))?;
+        let data = Bytes::from_owner(Written { data, _slot: slot });
         let result = match self.chunks.put(id, data).await {
             Ok(()) => PutResult::Stored,
             Err(StoreError::WrongHash(_)) => PutResult::WrongHash,

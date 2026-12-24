@@ -18,7 +18,7 @@ use crate::{
     clients::only_members,
     gateway::{PART, Proposals},
     lost_nodes::{DOWN, play_five},
-    nodes::FIVE,
+    nodes::{FIVE, host},
     uploads::{Putter, all_joined, file},
 };
 
@@ -450,6 +450,63 @@ fn the_group_waits_for_the_third_node_before_it_replaces_a_disk() {
             script.works_without_either_other(&loss).await;
         });
     });
+}
+
+/// The leader dies when only the new instance has stored that it is a member. The first disk then
+/// comes back and helps to elect a leader that never hears of that.
+#[test]
+fn a_node_that_the_group_has_forgotten_finds_the_leader() {
+    const UNTIL_STORED: Duration = Duration::from_secs(12);
+    let runs = seeds_and_victims(4).into_iter();
+    let runs = runs.flat_map(|(seed, victim)| {
+        // The leader that the new instance remembers refuses, or it does not answer at all.
+        [true, false].map(|answers| (seed, victim, answers))
+    });
+    let forgotten = AtomicUsize::new(0);
+    on_every_core(&runs.collect::<Vec<_>>(), |&(seed, victim, answers)| {
+        let (sender, has_new_leader) = mpsc::channel();
+        play(seed, async move |script| {
+            let loss = script.lose_disk(victim).await;
+            let first = script.leader().await;
+            let [one, two] = script.others(victim);
+            let other = if one == first { two } else { one };
+            script.act(Act::CutLink(first, other, UNTIL_STORED));
+            let is_learner = async |node| {
+                let members = script.members(node).await?;
+                Some(members.learners.contains(&loss.new))
+            };
+            script
+                .until("the new instance is a member for itself", async || {
+                    is_learner(victim).await?.then_some(())
+                })
+                .await;
+            script.act(Act::Kill(first));
+            assert_eq!(script.change_disk(victim, 0).await, loss.old);
+            script.leader().await;
+            script.act(Act::Start(first));
+            script
+                .until("the first leader has forgotten it", async || {
+                    (!is_learner(first).await?).then_some(())
+                })
+                .await;
+
+            assert_eq!(script.change_disk(victim, 1).await, loss.new);
+            assert_eq!(is_learner(victim).await, Some(true));
+            if !answers {
+                // A cut link would refuse the connection at once.
+                turmoil::hold(host(victim), host(first));
+            }
+            sender.send(script.leader().await == other).unwrap();
+            assert_eq!(script.settled(&NODES).await[&victim], loss.new);
+            if answers {
+                script.works_without_either_other(&loss).await;
+            }
+        });
+        forgotten.fetch_add(has_new_leader.recv().unwrap().into(), Ordering::Relaxed);
+    });
+    let forgotten = forgotten.into_inner();
+    println!("{forgotten} nodes remembered the wrong leader");
+    assert!(forgotten >= 12, "{forgotten}");
 }
 
 /// openraft would let a node without a vote lead. Once that node has caught up, it looks as good as

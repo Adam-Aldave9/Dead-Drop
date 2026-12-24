@@ -6,7 +6,7 @@ use reel_env::Env;
 use reel_rpc::{CheckIns, KnownMap};
 use reel_types::{
     CheckIn, CheckInAnswer, Cluster, Command, Counters, Epoch, FailureDomain, MapChange, News,
-    Node, NodeState, Outcome, Reply, RequestId, StoreError, api::ClusterStatus,
+    Node, NodeId, NodeState, Outcome, Reply, RequestId, StoreError, api::ClusterStatus,
 };
 use tracing::{debug, info, warn};
 
@@ -17,6 +17,8 @@ const EVERY: Duration = Duration::from_secs(1);
 const AT_LEAST: Duration = Duration::from_millis(100);
 /// Short, so that a node soon turns to the next leader when one vanishes.
 const ANSWER_TIME: Duration = Duration::from_secs(2);
+/// If the leader takes longer than this, the other nodes are asked as well.
+const PATIENCE: Duration = Duration::from_millis(500);
 /// The cluster panel asks once a second.
 pub(super) const STATUS_TIME: Duration = Duration::from_secs(1);
 /// How often the leader tries to change the map while other changes come first.
@@ -190,36 +192,46 @@ impl GroupMetadata {
         }
     }
 
-    /// Asks every other node if this one knows no leader. A node that lost its disk does not, until
-    /// the leader lets it into the group.
+    /// Asks the leader, and every other node if that does not help. A node that lost its disk knows
+    /// no leader until it is in the group. If the group has forgotten it since, it still takes an
+    /// earlier leader for the present one.
     pub(super) async fn check_in(&self, check_in: CheckIn) -> Result<CheckInAnswer, StoreError> {
-        let clock = &*self.local.env.clock;
-        let answer = self.local.register(check_in.clone()).await;
-        if let Err(RaftMetadataError::NotLeader { leader: None }) = answer {
-            let others = self.others.iter();
-            let asked = others.map(|(node_id, other)| {
-                let check_in = check_in.clone();
-                async { (*node_id, CheckIns::check_in(other, check_in).await) }
-            });
-            let mut answers = asked.collect::<FuturesUnordered<_>>();
-            while let Some((node_id, answer)) = answers.next().await {
-                if answer.is_ok() {
-                    self.local.attendance.leader_answered(node_id, clock);
-                    return answer;
-                }
+        let leader = match self.local.register(check_in.clone()).await {
+            Err(RaftMetadataError::NotLeader { leader }) => leader,
+            answer => return Ok(answer?),
+        };
+        let mut failure = StoreError::from(RaftMetadataError::NotLeader { leader });
+        let mut asked = FuturesUnordered::new();
+        if let Some(leader) = leader.filter(|leader| self.others.contains_key(leader)) {
+            asked.push(self.check_in_with(leader, check_in.clone()));
+            match self.local.env.timeout(PATIENCE, asked.next()).await {
+                Ok(Some(Ok(answer))) => return Ok(answer),
+                Ok(Some(Err(error))) => failure = error,
+                Ok(None) | Err(_) => {}
             }
         }
-        let leader = match &answer {
-            Err(RaftMetadataError::NotLeader { leader }) => *leader,
-            _ => None,
-        };
-        let answer = self
-            .or_ask_leader(answer, |leader| CheckIns::check_in(leader, check_in))
-            .await;
-        if let (Some(leader), Ok(_)) = (leader, &answer) {
-            self.local.attendance.leader_answered(leader, clock);
+        let others = self.others.keys().filter(|node| Some(**node) != leader);
+        asked.extend(others.map(|node| self.check_in_with(*node, check_in.clone())));
+        while let Some(answer) = asked.next().await {
+            if answer.is_ok() {
+                return answer;
+            }
         }
-        answer
+        Err(failure)
+    }
+
+    async fn check_in_with(
+        &self,
+        node: NodeId,
+        check_in: CheckIn,
+    ) -> Result<CheckInAnswer, StoreError> {
+        let Some(other) = self.others.get(&node) else {
+            return Err(RaftMetadataError::NotLeader { leader: None }.into());
+        };
+        let answer = CheckIns::check_in(other, check_in).await?;
+        let clock = &*self.local.env.clock;
+        self.local.attendance.leader_answered(node, clock);
+        Ok(answer)
     }
 }
 

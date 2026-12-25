@@ -38,7 +38,25 @@ pub enum StatusError {
     Request(#[from] http::Error),
 }
 
-/// A failure that may pass, so an upload sends the request again.
+#[derive(Debug, thiserror::Error)]
+pub enum WatchError {
+    #[error("the video stopped, because the server no longer sends it")]
+    Stopped(#[source] RequestError),
+    #[error("the video does not come in this quality")]
+    NoSuchQuality,
+    #[error(transparent)]
+    Playlist(#[from] InvalidPlaylist),
+    #[error("cannot build a request")]
+    Request(#[from] http::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("cannot understand the playlist {path}")]
+pub struct InvalidPlaylist {
+    pub path: String,
+}
+
+/// A failure that may pass, so the request is sent again.
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     #[error("cannot reach the server")]

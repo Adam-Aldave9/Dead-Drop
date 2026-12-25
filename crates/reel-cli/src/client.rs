@@ -17,12 +17,12 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use reel_env::Env;
-use reel_types::{RequestId, api::Failure};
+use reel_types::{MAX_CHUNK_SIZE, RequestId, api::Failure};
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 use crate::{
-    Gateway, Gateways, Progress, PutError, StatusError,
+    Gateway, Gateways, Progress, PutError, StatusError, WatchError,
     error::{Refusal, RequestError},
 };
 
@@ -34,8 +34,15 @@ const STATUS_TIME: Duration = Duration::from_secs(5);
 const PATIENCE: Duration = Duration::from_secs(120);
 const FIRST_PAUSE: Duration = Duration::from_millis(200);
 const LONGEST_PAUSE: Duration = Duration::from_secs(5);
-/// Room for the hashes of the largest file, when all of its parts are missing.
-const MAX_ANSWER: usize = 2 * 1024 * 1024;
+/// A viewer asks for whole chunks. The hashes of the largest file, when all of its parts are
+/// missing, take half as much.
+const MAX_ANSWER: usize = MAX_CHUNK_SIZE as usize;
+
+/// What a viewer waits for has the same limits as in the player of the web page.
+const FIRST_BYTE_TIME: Duration = Duration::from_secs(3);
+const FETCH_TIME: Duration = Duration::from_secs(8);
+const RETRY_PAUSE: Duration = Duration::from_secs(1);
+const MOST_RETRIES: u32 = 10;
 
 pub(crate) type Report = Box<dyn Fn(Progress<'_>) + Send + Sync>;
 
@@ -116,13 +123,39 @@ impl Client {
         let request = request(Method::GET, path)
             .header(HOST, gateway.host_header()?)
             .body(Full::default())?;
-        let exchange = self.exchange(gateway, request);
+        let exchange = self.exchange(gateway, request, STATUS_TIME);
         let exchange = self.env.timeout(STATUS_TIME, exchange);
         let answer = exchange.await.map_err(RequestError::from)??;
         if answer.status.is_success() {
             Ok(serde_json::from_slice(&answer.body)?)
         } else {
             Err(RequestError::from(answer.refusal()).into())
+        }
+    }
+
+    /// Asks one gateway after another, but not for as long as an upload would.
+    pub(crate) async fn fetch(&self, path: &str) -> Result<Bytes, WatchError> {
+        let mut retries = 0;
+        loop {
+            let turn = self.turn.load(Ordering::Relaxed);
+            let gateway = self.gateways.turn(turn);
+            let request = request(Method::GET, path)
+                .header(HOST, gateway.host_header()?)
+                .body(Full::default())?;
+            let exchange = self.exchange(gateway, request, FIRST_BYTE_TIME);
+            let error = match self.env.timeout(FETCH_TIME, exchange).await {
+                Ok(Ok(answer)) if answer.status == StatusCode::OK => return Ok(answer.body),
+                // Also with 404, because a gateway can hear of a new version later than others.
+                Ok(Ok(answer)) => answer.refusal().into(),
+                Ok(Err(error)) => error,
+                Err(timed_out) => timed_out.into(),
+            };
+            self.leave(turn);
+            if retries == MOST_RETRIES {
+                return Err(WatchError::Stopped(error));
+            }
+            retries += 1;
+            self.env.clock.sleep(RETRY_PAUSE).await;
         }
     }
 
@@ -187,43 +220,44 @@ impl Client {
             let gateway = self.gateways.turn(turn);
             let mut request = request.clone();
             request.headers_mut().insert(HOST, gateway.host_header()?);
-            let exchange = self.exchange(gateway, request);
+            let exchange = self.exchange(gateway, request, limit);
             let error = match self.env.timeout(limit, exchange).await {
                 Ok(Ok(answer)) if answer.may_change() => answer.refusal().into(),
                 Ok(Ok(answer)) => return Ok(answer),
                 Ok(Err(error)) => error,
                 Err(timed_out) => timed_out.into(),
             };
-            // Of several requests that fail together, only one moves on to the next gateway.
-            let _ = self.turn.compare_exchange(
-                turn,
-                turn.wrapping_add(1),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
+            self.leave(turn);
             self.pause(&mut failures, error).await?;
         }
+    }
+
+    /// Of several requests that fail together, only one moves on to the next gateway.
+    fn leave(&self, turn: usize) {
+        let next = turn.wrapping_add(1);
+        let _ = self
+            .turn
+            .compare_exchange(turn, next, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     async fn exchange(
         &self,
         gateway: &Gateway,
         request: Request<Full<Bytes>>,
+        first_byte_time: Duration,
     ) -> Result<Answer, RequestError> {
         let network = &self.env.network;
         let connecting = network.connect(gateway.host(), gateway.port());
         let stream = self
             .env
-            .timeout(CONNECT_TIME, connecting)
+            .timeout(CONNECT_TIME.min(first_byte_time), connecting)
             .await?
             .map_err(RequestError::Unreachable)?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.map_err(cut)?;
         let mut answering = pin!(async move {
-            let (head, body) = sender
-                .send_request(request)
-                .await
-                .map_err(cut)?
-                .into_parts();
+            let sending = sender.send_request(request);
+            let answer = self.env.timeout(first_byte_time, sending).await?;
+            let (head, body) = answer.map_err(cut)?.into_parts();
             let body = Limited::new(body, MAX_ANSWER).collect().await;
             Ok(Answer {
                 status: head.status,

@@ -1,7 +1,8 @@
 import type Hls from "hls.js";
 import type { LoadPolicy, RetryConfig } from "hls.js";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
+import { notePosition, type Position } from "./position";
 import { Problem } from "./Problem";
 
 /** Much more would hide a lost node, and viewers could not be counted by their requests. */
@@ -23,13 +24,13 @@ type Props = {
   source: string;
   /** Another number loads the video again and carries on at the same position. */
   version: number;
+  position: RefObject<Position>;
   onBuffer: (secondsAhead: number) => void;
 };
 
-export function HlsVideo({ source, version, onBuffer }: Props) {
+export function HlsVideo({ source, version, position, onBuffer }: Props) {
   const [problem, setProblem] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
-  const stopped = useRef({ at: 0, wasPlaying: false });
 
   useEffect(() => {
     const player = video.current;
@@ -45,7 +46,7 @@ export function HlsVideo({ source, version, onBuffer }: Props) {
         setProblem("This browser cannot play this video.");
         return;
       }
-      const { at, wasPlaying } = stopped.current;
+      const { at, wasPlaying } = position.current;
       hls = new HlsJs({ ...SETTINGS, startPosition: at });
       hls.on(HlsJs.Events.MANIFEST_PARSED, () => {
         // The browser may refuse. The person can then press play.
@@ -72,12 +73,10 @@ export function HlsVideo({ source, version, onBuffer }: Props) {
 
     return () => {
       isGone = true;
-      if (player.readyState > HTMLMediaElement.HAVE_NOTHING) {
-        stopped.current = { at: player.currentTime, wasPlaying: !player.paused };
-      }
+      notePosition(position, player);
       hls?.destroy();
     };
-  }, [source, version, problem]);
+  }, [source, version, position, problem]);
 
   function reportBuffer() {
     if (video.current) onBuffer(secondsAhead(video.current));

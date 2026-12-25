@@ -59,6 +59,19 @@ nav a[aria-current="true"] {
   background: var(--line);
 }
 
+progress {
+  width: 100%;
+  accent-color: var(--reads);
+}
+
+.notice {
+  margin: 0 0 0.75rem;
+}
+
+.notice button {
+  margin-inline-start: 0.5rem;
+}
+
 .message {
   margin: 0 0 0.75rem;
   padding: 2rem 1rem;

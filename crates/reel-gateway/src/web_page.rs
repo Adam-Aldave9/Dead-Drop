@@ -15,7 +15,7 @@ use axum::{
 use hyper::body::Bytes;
 use reel_env::{Disk, EntryKind, Env, JobLost};
 
-use crate::{Gateway, error::ApiError};
+use crate::{FOR_GOOD, Gateway, error::ApiError};
 
 const START: &str = "/index.html";
 /// The build puts a hash of each file here into its name.
@@ -102,7 +102,7 @@ pub(crate) async fn show(
         return Err(ApiError::WrongMethod);
     }
     let lifetime = if path.starts_with(NAMED_BY_CONTENT) {
-        "public, max-age=31536000, immutable"
+        FOR_GOOD
     } else {
         "no-cache"
     };

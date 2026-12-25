@@ -1,10 +1,5 @@
 //! The HLS playlists of a processed video, and the chunk behind each address in them.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the metadata does not hold the record yet")
-)]
-
 use std::{fmt, str::FromStr};
 
 use reel_types::{ChunkId, Encoded, Planned, Quality, Segment, VersionNumber};

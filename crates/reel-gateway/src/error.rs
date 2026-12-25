@@ -3,7 +3,10 @@ use std::error::Error;
 use axum::{
     Json,
     extract::rejection::{JsonRejection, PathRejection},
-    http::{StatusCode, header::CONTENT_RANGE},
+    http::{
+        HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_RANGE},
+    },
     response::{IntoResponse, Response},
 };
 use reel_env::{JobLost, TimedOut};
@@ -13,6 +16,8 @@ use reel_types::{
 };
 use tokio::sync::AcquireError;
 use tracing::error;
+
+use crate::playlists::InvalidAddress;
 
 pub(crate) const MAX_TEXT: usize = 1024;
 
@@ -32,6 +37,8 @@ pub(crate) enum ApiError {
     NoSuchUpload,
     #[error("there is no such video")]
     NoSuchVideo,
+    #[error("no version of this video is ready to stream")]
+    NothingToStream,
     /// Not the same as 404, which tells the client that its upload has expired. It would then
     /// upload the video again.
     #[error("the upload is finished, and its video was deleted")]
@@ -73,7 +80,10 @@ impl ApiError {
         match self {
             Self::Malformed { status, .. } => *status,
             Self::InvalidKey | Self::CutOff(_) | Self::EmptyPart => StatusCode::BAD_REQUEST,
-            Self::NoSuchAddress | Self::NoSuchUpload | Self::NoSuchVideo => StatusCode::NOT_FOUND,
+            Self::NoSuchAddress
+            | Self::NoSuchUpload
+            | Self::NoSuchVideo
+            | Self::NothingToStream => StatusCode::NOT_FOUND,
             Self::DeletedVideo => StatusCode::GONE,
             Self::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Self::TooSlow(_) => StatusCode::REQUEST_TIMEOUT,
@@ -102,14 +112,18 @@ impl IntoResponse for ApiError {
         if status.is_server_error() {
             error!(error = &self as &dyn Error, %status, "a request failed");
         }
-        match self {
+        let mut response = match self {
             Self::MissingParts(missing) => (status, Json(MissingParts { missing })).into_response(),
             Self::OutsideVideo { size } => {
                 let size = [(CONTENT_RANGE, format!("bytes */{size}"))];
                 (status, size, failure(&self)).into_response()
             }
             _ => (status, failure(&self)).into_response(),
-        }
+        };
+        // A gateway can hear of a new version late, and a cache must not keep its 404.
+        let headers = response.headers_mut();
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
     }
 }
 
@@ -117,6 +131,12 @@ fn failure(error: &ApiError) -> Json<Failure> {
     Json(Failure {
         error: error.to_string(),
     })
+}
+
+impl From<InvalidAddress> for ApiError {
+    fn from(_: InvalidAddress) -> Self {
+        Self::NoSuchAddress
+    }
 }
 
 impl From<PathRejection> for ApiError {

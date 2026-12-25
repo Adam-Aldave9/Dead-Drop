@@ -26,6 +26,9 @@ pub trait Disk: Send + Sync {
 
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 
+    /// Removes a folder and everything in it.
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
 
     /// Locks a file, creating it if needed, until the result is dropped. Fails with
@@ -130,6 +133,10 @@ impl Disk for LocalDisk {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir_all(path)
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {

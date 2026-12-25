@@ -151,6 +151,31 @@ fn a_rename_replaces_the_target() {
 }
 
 #[test]
+fn a_folder_is_removed_with_everything_in_it() {
+    on_both(|env, root| async move {
+        let folder = root.join("folder");
+        for path in [&folder, &folder.join("inner"), &root.join("other")] {
+            env.disk.create_dir(path).unwrap();
+        }
+        for name in ["file", "inner/file"] {
+            env.disk.create_new(&folder.join(name)).unwrap();
+        }
+        env.disk.remove_dir_all(&folder).unwrap();
+        let other = DirEntry {
+            path: root.join("other"),
+            kind: EntryKind::Folder,
+        };
+        assert_eq!(env.disk.read_dir(&root).unwrap(), [other]);
+        assert_eq!(
+            env.disk.remove_dir_all(&folder).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+        env.disk.create_dir(&folder).unwrap();
+        assert_eq!(env.disk.read_dir(&folder).unwrap(), []);
+    });
+}
+
+#[test]
 fn only_one_holder_can_lock_a_file() {
     on_both(|env, root| async move {
         let path = root.join("lock");

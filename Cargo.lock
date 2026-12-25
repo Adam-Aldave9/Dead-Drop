@@ -1471,9 +1471,18 @@ dependencies = [
 name = "reel-worker"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reel-env",
+ "reel-rpc",
  "reel-types",
+ "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

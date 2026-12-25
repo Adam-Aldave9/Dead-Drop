@@ -77,6 +77,10 @@ impl Disk for WatchedDisk {
         self.disk.remove_file(path)
     }
 
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.disk.remove_dir_all(path)
+    }
+
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.synced.lock().unwrap().push(path.to_owned());
         self.disk.sync_dir(path)

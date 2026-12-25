@@ -1,4 +1,5 @@
-# Five nodes and two gateways. Reel has no user accounts, so keep port 8080 on a private network.
+# Five nodes, two gateways and two workers. Reel has no user accounts, so keep port 8080 on a
+# private network.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -173,3 +174,47 @@ spec:
   maxUnavailable: 1
   selector:
     matchLabels: { app: reel, role: gateway }
+---
+# A worker opens no port and keeps nothing, so it needs no Service, no probe and no volume.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: reel
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: reel, role: worker }
+  template:
+    metadata:
+      labels: { app: reel, role: worker }
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: reel, role: worker }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: reeld
+          image: reel:dev
+          env:
+            - name: REEL_WORKER
+              value: "true"
+            - name: REEL_METADATA_NODES
+              value: 1=reeld-1.reeld:9000,2=reeld-2.reeld:9000,3=reeld-3.reeld:9000
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            # A worker runs one job for every two CPUs. Each may use 2 GiB, and the worker itself
+            # needs some too.
+            limits:
+              cpu: "2"
+              memory: 3Gi

@@ -134,7 +134,7 @@ pub fn loud_moments(path: &Path) -> Vec<i64> {
     };
     let mut quiet_for = 1_000;
     let mut moments = Vec::new();
-    for (at, millisecond) in samples.chunks_exact(96).enumerate() {
+    for (at, millisecond) in samples.as_chunks::<96>().0.iter().enumerate() {
         if !is_loud(millisecond) {
             quiet_for += 1;
             continue;

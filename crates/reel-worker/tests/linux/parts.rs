@@ -140,8 +140,8 @@ async fn no_picture_is_wrong() {
         let folder = Arc::clone(&folder);
         clips.spawn(async move {
             let made = Arc::clone(&folder);
-            let clip = tokio::task::spawn_blocking(move || make_clip(made.path()));
-            let clip = clip.await.unwrap();
+            let env = Env::real();
+            let clip = env.blocking(move || make_clip(made.path())).await.unwrap();
             let (plan, all) = process(&clip.file).await;
             assert_eq!(all.len() as u64, plan.job_count());
             let mut inits = Vec::new();

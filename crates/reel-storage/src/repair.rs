@@ -1,5 +1,6 @@
 //! Gives this node the chunks that it should have and lacks: after another node is lost, after a
-//! write that it missed, and when it is new. Each round also deletes what other nodes have taken over.
+//! write that it missed, and when it is new. Each round then deletes the copies that other nodes have
+//! taken over, and those that no video uses any more.
 
 use std::{collections::BTreeSet, error::Error, future::ready, sync::Arc, time::Duration};
 
@@ -10,11 +11,7 @@ use reel_types::{ChunkId, Epoch, GarbageLimits, LiveLists, Missing, NodeId, Stor
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::{
-    ChunkStore,
-    decide::{Decide, Decision, decide},
-    known::Known,
-};
+use crate::{ChunkStore, decide::Decision, known::Known, sweep::sweep};
 
 /// A round starts this often, and whenever the cluster map changes. One that has more to fetch
 /// than fits into this time leaves the rest to the next, which looks at the newest list again.
@@ -49,14 +46,11 @@ impl Repair {
     /// Runs one round after another. It keeps nothing on disk but whole chunks, so it can be
     /// dropped at any time.
     pub async fn keep_repairing(&self) -> ! {
-        self.keep_repairing_by(Arc::new(decide)).await
-    }
-
-    pub(crate) async fn keep_repairing_by(&self, decide: Arc<Decide>) -> ! {
-        let mut known = None;
+        let (mut known, mut next_folder) = (None, 0);
         loop {
             let started_at = self.env.clock.instant();
-            self.refresh(&mut known, &decide).await;
+            let started_in = self.map.current().epoch;
+            self.refresh(&mut known, started_in).await;
             let lasts = if known.is_some() {
                 EVERY
             } else {
@@ -69,8 +63,11 @@ impl Repair {
             if let Some(known) = &known {
                 self.fetch_missing(known, &round).await;
                 self.move_copies_away(known, &round).await;
+                sweep(&self.env, &self.store, known, &mut next_folder).await;
             }
-            self.end_of(&round).await;
+            // The map can have changed while this node asked for the list.
+            let epoch = started_in;
+            self.end_of(&Round { epoch, ..round }).await;
         }
     }
 
@@ -82,7 +79,7 @@ impl Repair {
     }
 
     /// Without a leader, the last list has to do.
-    async fn refresh(&self, known: &mut Option<Known>, decide: &Arc<Decide>) {
+    async fn refresh(&self, known: &mut Option<Known>, asked_in: Epoch) {
         let asked_at = self.env.clock.instant();
         let version = known.as_ref().map(|known| known.list.version());
         let asked = self.live_lists.live_list(version);
@@ -92,15 +89,18 @@ impl Repair {
                     node: self.node_id,
                     clock: Arc::clone(&self.env.clock),
                     limits: self.limits,
-                    decide: Arc::clone(decide),
                     map: Arc::clone(&self.map),
                     list,
                     asked_at,
+                    asked_in,
+                    #[cfg(feature = "sim")]
+                    mistake: self.store.mistake(),
                 });
             }
             Ok(Ok(None)) => {
                 if let Some(known) = known {
                     known.asked_at = asked_at;
+                    known.asked_in = asked_in;
                 }
             }
             Ok(Err(error)) => {

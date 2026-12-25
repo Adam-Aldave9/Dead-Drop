@@ -22,15 +22,18 @@ pub enum Mistake {
     ApplyRepeats,
     /// Leads without comparing its clock with another node's.
     TrustOwnClock,
+    /// Lists the live chunks although entries of its log can still commit a video.
+    ListTooEarly,
 }
 
 impl Mistake {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ForgetVote,
         Self::AcknowledgeUnsynced,
         Self::TrustOwnAbsence,
         Self::ApplyRepeats,
         Self::TrustOwnClock,
+        Self::ListTooEarly,
     ];
 }
 

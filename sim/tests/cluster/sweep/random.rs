@@ -1,0 +1,310 @@
+//! Clients upload the same few files again and again and delete their videos, while nodes fail at
+//! random moments and hours go by.
+
+use std::{
+    cell::RefCell,
+    env,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use reel_env::{Env, sim::SimDisk};
+use reel_sim::{
+    dice::Dice,
+    runs::{self, Run},
+    trace,
+};
+use reel_storage::{Deletion, Mistake};
+use reel_types::{Change, Outcome, RequestId, api::VideoInfo};
+
+use super::*;
+use crate::{
+    clients::Clients,
+    faults::{self, Event, Fault, LAST},
+    gateway::PART,
+    nodes::{Cluster, FIVE, NODES, Running, Sweeping},
+    repair::{EVERY, SOON, all_homes_have, chunks_of},
+    uploads::{FOREVER, Putter, file},
+};
+
+const FILES: u64 = 8;
+const CLIENTS: u64 = 3;
+const BLOCK: u64 = 512;
+const POLL: Duration = Duration::from_millis(20);
+/// By then, a client that waits for a node has given up.
+const PATIENCE: Duration = Duration::from_secs(150);
+pub const MAIN_TEST: &str = "sweep::random::no_sweep_takes_a_chunk_that_a_video_needs";
+
+/// Often a whole day goes by, because nothing is swept before that. In a third of the runs, one node
+/// also loses its disk.
+fn draw(seed: u64) -> Vec<Fault> {
+    let dice = Dice::new(seed.rotate_left(24));
+    let mut faults = if dice.percent(66) {
+        faults::draw_for_five_with_lost_disks(seed)
+    } else {
+        faults::draw_for_five(seed)
+    };
+    if dice.percent(50) {
+        let fast = dice.number(0..3) as usize;
+        for (node, hours) in [(NODES[fast], 4), (NODES[(fast + 1) % 3], -4)] {
+            let event = Event::WrongClock {
+                node,
+                hours,
+                lasts: LAST,
+            };
+            let at = Duration::ZERO;
+            faults.push(Fault { at, event });
+        }
+    }
+    let mut at = dice.millis(2_000..5_000);
+    while at < LAST {
+        let minutes = match dice.number(0..100) {
+            0..15 => dice.number(1..60),
+            15..30 => dice.number(60..12 * 60),
+            _ => dice.number(24 * 60..25 * 60),
+        };
+        let event = Event::PassTime(Duration::from_mins(minutes));
+        faults.push(Fault { at, event });
+        at += dice.millis(500..4_000);
+    }
+    faults.sort_by_key(|fault| fault.at);
+    faults
+}
+
+fn data_of(number: u64) -> Vec<u8> {
+    file(number, PART as usize * (number as usize % 3 + 1) - 300)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Planted {
+    in_sweep: Option<Mistake>,
+    in_list: Option<reel_meta::Mistake>,
+}
+
+impl Planted {
+    fn from_env() -> Self {
+        let Ok(name) = env::var("REEL_MISTAKE") else {
+            return Self::default();
+        };
+        let name = serde_json::Value::from(name);
+        let planted = Self {
+            in_sweep: serde_json::from_value(name.clone()).ok(),
+            in_list: serde_json::from_value(name.clone()).ok(),
+        };
+        let is_known = planted.in_sweep.is_some() || planted.in_list.is_some();
+        assert!(is_known, "there is no mistake {name}");
+        planted
+    }
+}
+
+/// A video that no client has deleted, and the number of its file.
+type Uploaded = Rc<RefCell<Vec<(VideoInfo, u64)>>>;
+
+struct Client {
+    dice: Dice,
+    putter: Putter,
+    nodes: Vec<Rc<Node>>,
+    uploaded: Uploaded,
+}
+
+impl Client {
+    async fn work(&mut self, until: Duration) {
+        while turmoil::sim_elapsed().unwrap() < until {
+            if self.dice.percent(50) {
+                self.putter.gateway = *self.dice.pick(&FIVE);
+                let number = self.dice.number(0..FILES);
+                let video = self.putter.put(&data_of(number)).await;
+                self.uploaded.borrow_mut().push((video, number));
+            } else {
+                self.delete().await;
+            }
+            let pause = self.dice.millis(0..600);
+            self.putter.env.clock.sleep(pause).await;
+        }
+    }
+
+    /// Asks one node after another until one of them answers.
+    async fn delete(&self) {
+        let count = self.uploaded.borrow().len() as u64;
+        if count == 0 {
+            return;
+        }
+        let chosen = self.dice.number(0..count) as usize;
+        let (video, _) = self.uploaded.borrow_mut().swap_remove(chosen);
+        let request_id = RequestId::from_bytes(self.dice.bytes());
+        let env = &self.putter.env;
+        loop {
+            let change = Change::DeleteVideo { video_id: video.id };
+            let asked = self
+                .dice
+                .pick(&self.nodes)
+                .ask(async move |node: &Running| node.group.propose(request_id, change).await);
+            if let Ok(Some(Ok(outcome))) = env.timeout(SOON, asked).await {
+                // If the first answer was lost, the group forgets it after 12 hours.
+                let is_gone = [Outcome::VideoDeleted(video.id), Outcome::NoSuchVideo];
+                assert!(is_gone.contains(&outcome), "{outcome:?}");
+                return;
+            }
+            env.clock.sleep(self.dice.millis(50..500)).await;
+        }
+    }
+}
+
+/// Returns how many copies the nodes deleted before the faults were over.
+fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
+    let mut builder = reel_sim::builder(run.seed);
+    builder.simulation_duration(FOREVER);
+    builder.fs().block_size(BLOCK);
+    let mut sim = builder.build();
+    let dice = Dice::new(!run.seed.rotate_left(40));
+    let sweeping = Sweeping {
+        deletion: Deletion::Delete,
+        mistake: planted.in_sweep,
+        mistake_with_list: planted.in_list,
+        longest_wait: Duration::from_millis(*dice.pick(&[0, 4, 40])),
+        ..Sweeping::default()
+    };
+    let all = (0..FILES).flat_map(|number| {
+        let data = data_of(number);
+        chunks_of(&data).collect::<Vec<_>>()
+    });
+    let all: BTreeSet<_> = all.collect();
+    let silence = crate::short_silence();
+    let mut cluster = Cluster::start_sweeping(&mut sim, run.seed, silence, sweeping, all.clone());
+    let (fewest, deleted) = {
+        let copies = cluster.copies.as_ref().unwrap();
+        (copies.fewest(), copies.deleted())
+    };
+
+    let mut events = run.faults.iter().map(|fault| &fault.event);
+    let loses_a_disk = events.any(|event| matches!(event, Event::ChangeDisk { .. }));
+    let safe = if loses_a_disk { 1 } else { 2 };
+    let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
+    let (uploaded, finished) = (Uploaded::default(), Rc::new(Cell::new(0)));
+    for number in 1..=CLIENTS {
+        let mut client = Client {
+            dice: Dice::new(!run.seed.rotate_left(8) ^ number),
+            putter: Putter {
+                env: Env::simulated(!run.seed.rotate_left(16) ^ (number + 10), SimDisk::new()),
+                gateway: FIVE[0],
+            },
+            nodes: cluster.nodes.clone(),
+            uploaded: Rc::clone(&uploaded),
+        };
+        let finished = Rc::clone(&finished);
+        sim.client(format!("cli-{number}"), async move {
+            client.work(end).await;
+            finished.set(finished.get() + 1);
+            Ok(())
+        });
+    }
+    let nodes = cluster.nodes.clone();
+    let env = Env::simulated(run.seed, SimDisk::new());
+    sim.client("observer", async move {
+        while finished.get() < CLIENTS {
+            env.clock.sleep(POLL).await;
+        }
+        check_the_end(env, nodes, all, uploaded.take()).await;
+        Ok(())
+    });
+
+    let mut faults = run.faults.iter().peekable();
+    let mut deleted_before_the_end = None;
+    while !sim.step().unwrap() {
+        cluster.watch(&mut sim);
+        while let Some(fault) = faults.next_if(|fault| fault.at <= sim.elapsed()) {
+            cluster.inject(&mut sim, fault);
+        }
+        if deleted_before_the_end.is_none() && sim.elapsed() >= end {
+            deleted_before_the_end = Some(deleted.get());
+            cluster.end_faults();
+        }
+        let fewest = fewest.get();
+        assert!(
+            fewest >= safe,
+            "rule 4: only {fewest} nodes have a live chunk"
+        );
+        assert!(sim.elapsed() < end + PATIENCE * 2, "the run does not end");
+    }
+    deleted_before_the_end.unwrap_or_default()
+}
+
+/// Every chunk of a video is on its three homes, and a day later no node has any other.
+async fn check_the_end(
+    env: Env,
+    nodes: Vec<Rc<Node>>,
+    all: BTreeSet<ChunkId>,
+    uploaded: Vec<(VideoInfo, u64)>,
+) {
+    let state = Clients::new(nodes.clone()).settle().await;
+    for (video, _) in &uploaded {
+        assert!(state.video(video.id).is_some(), "{video:?} is gone");
+    }
+    // Some have two videos: if the answer to a commit was lost and 12 hours went by, the client
+    // needed a new upload.
+    let videos = state.videos();
+    let live = videos.iter().flat_map(|video| video.original.chunks());
+    let live: BTreeSet<_> = live.copied().collect();
+    let start = env.clock.instant();
+    while !all_homes_have(&nodes, state.cluster_map(), &live).await {
+        let waited = env.clock.instant() - start;
+        assert!(waited < EVERY + SOON * 2, "some live chunks lack copies");
+        env.clock.sleep(POLL).await;
+    }
+
+    for node in &nodes {
+        node.pass_time(HOUR * 24);
+    }
+    let start = env.clock.instant();
+    // A message of an upload can still have been on its way, and then its chunks are younger.
+    let is_left = |id: &ChunkId| {
+        let mut stores = nodes.iter().filter_map(|node| node.store());
+        stores.any(|store| store.unused_for(*id) >= Some(HOUR * 24))
+    };
+    while all.difference(&live).any(is_left) {
+        let waited = env.clock.instant() - start;
+        assert!(waited < EVERY + SOON * 3, "rule 8: a dead chunk is left");
+        env.clock.sleep(POLL).await;
+    }
+    assert!(all_homes_have(&nodes, state.cluster_map(), &live).await);
+    for (number, (video, file)) in uploaded.iter().enumerate() {
+        let putter = Putter {
+            env: env.clone(),
+            gateway: FIVE[number % FIVE.len()],
+        };
+        assert!(putter.play(video).await == data_of(*file), "{video:?}");
+    }
+}
+
+/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+#[test]
+fn no_sweep_takes_a_chunk_that_a_video_needs() {
+    let planted = Planted::from_env();
+    let (unneeded, moved) = (AtomicU32::new(0), AtomicU32::new(0));
+    let runs = runs::check("sweeps", 0..40, draw, |drawn| {
+        let deleted = run(drawn, planted);
+        unneeded.fetch_add(deleted.unneeded, Ordering::Relaxed);
+        moved.fetch_add(deleted.moved, Ordering::Relaxed);
+    });
+    let (unneeded, moved) = (unneeded.into_inner() as usize, moved.into_inner() as usize);
+    println!("{runs} runs deleted {unneeded} unneeded and {moved} moved copies between the faults");
+    assert!(
+        runs < 40 || (unneeded > runs * 5 && moved > 0),
+        "{unneeded}, {moved}"
+    );
+}
+
+/// In a process of its own, because each of them reads the name of its run.
+#[test]
+fn every_planted_mistake_of_a_sweep_is_caught() {
+    runs::on_every_core(&Mistake::SWEEPS, |mistake| {
+        let name = serde_json::to_value(mistake).unwrap();
+        crate::check_mistake(MAIN_TEST, name.as_str().unwrap(), "rule 4");
+    });
+}
+
+#[test]
+fn a_seed_always_gives_the_same_sweeps() {
+    crate::check_replays(0..5, draw, |drawn| {
+        trace::of(|| run(drawn, Planted::default()))
+    });
+}

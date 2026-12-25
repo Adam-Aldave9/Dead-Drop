@@ -20,6 +20,7 @@ mod remote_reads;
 mod repair;
 mod rules;
 mod stand_ins;
+mod sweep;
 mod uploads;
 
 use std::{
@@ -162,6 +163,18 @@ fn symptom(mistake: Mistake) -> &'static str {
         Mistake::ForgetVote => "must be greater than the leader id of last_log_id",
         Mistake::AcknowledgeUnsynced => "follower log reversion is not allowed",
         Mistake::TrustOwnAbsence | Mistake::ApplyRepeats | Mistake::TrustOwnClock => "rule 5",
+        Mistake::ListTooEarly => "rule 4",
+    }
+}
+
+fn test_that_notices(mistake: Mistake) -> &'static str {
+    match mistake {
+        Mistake::ForgetVote
+        | Mistake::AcknowledgeUnsynced
+        | Mistake::TrustOwnAbsence
+        | Mistake::ApplyRepeats
+        | Mistake::TrustOwnClock => MAIN_TEST,
+        Mistake::ListTooEarly => sweep::MAIN_TEST,
     }
 }
 
@@ -170,23 +183,29 @@ fn symptom(mistake: Mistake) -> &'static str {
 fn every_planted_mistake_is_caught() {
     runs::on_every_core(&Mistake::ALL, |mistake| {
         let name = serde_json::to_value(mistake).unwrap();
-        let name = name.as_str().unwrap();
-        let replay = |mistake: Option<&str>| {
-            let mut test = Command::new(env::current_exe().unwrap());
-            test.args(["--exact", MAIN_TEST, "--nocapture"])
-                .env("REEL_RUN", format!("mistakes/{name}"))
-                .env_remove("REEL_MISTAKE")
-                .envs(mistake.map(|mistake| ("REEL_MISTAKE", mistake)));
-            let output = test.output().unwrap();
-            let log = String::from_utf8_lossy(&output.stderr).into_owned();
-            (output.status.success(), log)
-        };
-        let (passed, log) = replay(None);
-        assert!(passed, "{name} fails without the mistake: {log}");
-        let (passed, log) = replay(Some(name));
-        assert!(!passed, "nothing noticed {name}");
-        assert!(log.contains(symptom(*mistake)), "{name}: {log}");
+        let test = test_that_notices(*mistake);
+        check_mistake(test, name.as_str().unwrap(), symptom(*mistake));
     });
+}
+
+/// The run that is saved for this mistake must pass without it, and fail with it.
+fn check_mistake(test: &str, name: &str, symptom: &str) {
+    let replay = |mistake: Option<&str>| {
+        let mut replay = Command::new(env::current_exe().unwrap());
+        replay
+            .args(["--exact", test, "--nocapture"])
+            .env("REEL_RUN", format!("mistakes/{name}"))
+            .env_remove("REEL_MISTAKE")
+            .envs(mistake.map(|mistake| ("REEL_MISTAKE", mistake)));
+        let output = replay.output().unwrap();
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), log)
+    };
+    let (passed, log) = replay(None);
+    assert!(passed, "{name} fails without the mistake: {log}");
+    let (passed, log) = replay(Some(name));
+    assert!(!passed, "nothing noticed {name}");
+    assert!(log.contains(symptom), "{name}: {log}");
 }
 
 #[test]

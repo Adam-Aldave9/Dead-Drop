@@ -41,6 +41,8 @@ use tokio::{
 const LIMIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 const NODES: usize = 3;
+/// In milliseconds.
+const DAY: u64 = 24 * 60 * 60 * 1000;
 const MIB: usize = 1024 * 1024;
 /// How fast a viewer plays, which makes 40 Mbit/s.
 const BYTES_PER_SECOND: u32 = 5_000_000;
@@ -92,13 +94,18 @@ impl Cluster {
     }
 
     fn start(&self, node: usize) -> Node {
+        self.start_with(node, &[])
+    }
+
+    fn start_with(&self, node: usize, settings: &[&str]) -> Node {
         let addresses = (1..).zip(&self.grpc_addresses);
         let listed: Vec<_> = addresses.map(|(id, to)| format!("{id}={to}")).collect();
         let mut command = reeld(&(node + 1).to_string(), &listed.join(","));
         command
             .args(["--grpc-listen", &self.grpc_addresses[node].to_string()])
             .arg("--data-dir")
-            .arg(self.data_dir(node));
+            .arg(self.data_dir(node))
+            .args(settings);
         Node::start(command)
     }
 
@@ -158,6 +165,21 @@ impl Node {
             loop {
                 let status = self.wait_for_cluster().await;
                 if status.nodes[node].health == health {
+                    return;
+                }
+                env.clock.sleep(POLL).await;
+            }
+        };
+        env.timeout(LIMIT, waiting).await.unwrap();
+    }
+
+    async fn wait_for_chunks(&self, node: usize, count: u64) {
+        let env = Env::real();
+        let waiting = async {
+            loop {
+                let status = self.wait_for_cluster().await;
+                let last = status.nodes[node].last_check_in;
+                if last.is_some_and(|last| last.chunks == count) {
                     return;
                 }
                 env.clock.sleep(POLL).await;
@@ -312,9 +334,20 @@ fn saved_ages(data_dir: &Path) -> Option<BTreeMap<ChunkId, u64>> {
     Some(serde_json::from_slice(&json).unwrap())
 }
 
+/// Changes the ages that a node saved when it stopped. Returns how many chunks it has.
+fn make_a_day_older(data_dir: &Path) -> usize {
+    let ages = saved_ages(data_dir).unwrap();
+    let older: BTreeMap<_, _> = ages.into_keys().map(|chunk| (chunk, DAY)).collect();
+    let (disk, path) = (Env::real().disk, data_dir.join("ages.json"));
+    disk.remove_file(&path).unwrap();
+    let file = disk.create_new(&path).unwrap();
+    file.write_at(0, &serde_json::to_vec(&older).unwrap())
+        .unwrap();
+    older.len()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_clean_stop_carries_the_ages_of_chunks_to_the_next_start() {
-    const DAY: u64 = 24 * 60 * 60 * 1000;
     let folder = tempfile::tempdir().unwrap();
     let (path, _) = create_file(folder.path(), 1);
     let cluster = Cluster::new().await;
@@ -322,33 +355,13 @@ async fn only_a_clean_stop_carries_the_ages_of_chunks_to_the_next_start() {
     let gateways = format!("http://127.0.0.1:{}", nodes[1].port);
     let uploaded = reel_cli::put(Env::real(), gateways.parse().unwrap(), &path, |_| {}).await;
     uploaded.unwrap();
-    let env = Env::real();
     // The last of the three copies can be written after the upload has finished.
-    let stored = async {
-        loop {
-            let status = nodes[1].wait_for_cluster().await;
-            if status.nodes[0]
-                .last_check_in
-                .is_some_and(|last| last.chunks == 1)
-            {
-                return;
-            }
-            env.clock.sleep(POLL).await;
-        }
-    };
-    env.timeout(LIMIT, stored).await.unwrap();
+    nodes[1].wait_for_chunks(0, 1).await;
 
     let data_dir = cluster.data_dir(0);
     let (status, log) = nodes.remove(0).stop();
     assert!(status.success(), "{log}");
-    let ages = saved_ages(&data_dir).unwrap();
-    assert_eq!(ages.len(), 1);
-    let older: BTreeMap<_, _> = ages.into_keys().map(|chunk| (chunk, DAY)).collect();
-    let path = data_dir.join("ages.json");
-    env.disk.remove_file(&path).unwrap();
-    let file = env.disk.create_new(&path).unwrap();
-    file.write_at(0, &serde_json::to_vec(&older).unwrap())
-        .unwrap();
+    assert_eq!(make_a_day_older(&data_dir), 1);
 
     let node = cluster.start(0);
     node.wait_for_cluster().await;
@@ -366,6 +379,49 @@ async fn only_a_clean_stop_carries_the_ages_of_chunks_to_the_next_start() {
     node.wait_for_cluster().await;
     node.kill();
     assert_eq!(saved_ages(&data_dir), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_deletes_the_chunks_of_a_deleted_video_only_if_it_is_told_to() {
+    let cluster = Cluster::new().await;
+    let mut nodes = cluster.start_all().await;
+    let mut videos = Vec::new();
+    for mebibytes in [1, 2] {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, _) = create_file(folder.path(), mebibytes);
+        let gateway = format!("http://127.0.0.1:{}", nodes[2].port);
+        let uploaded = reel_cli::put(Env::real(), gateway.parse().unwrap(), &path, |_| {}).await;
+        videos.push(uploaded.unwrap().video.id);
+    }
+    for node in [0, 1] {
+        nodes[2].wait_for_chunks(node, 2).await;
+    }
+    let deleted = format!("/v1/videos/{}", videos[0]);
+    let (status, _) = nodes[2].send(Method::DELETE, &deleted, "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let other = nodes.pop().unwrap();
+    for (node, stopping) in nodes.into_iter().enumerate() {
+        let (status, log) = stopping.stop();
+        assert!(status.success(), "{log}");
+        assert_eq!(make_a_day_older(&cluster.data_dir(node)), 2);
+    }
+    // Both at once, because a node whose question for the list fails asks again 30 s later.
+    let deleting = cluster.start_with(0, &["--deletion", "delete"]);
+    let mut reporting = cluster.start_with(1, &["--deletion", "report"]);
+    other.wait_for_chunks(0, 1).await;
+    let mut lines = reporting.log.by_ref().lines();
+    assert!(lines.any(|line| {
+        let line = line.unwrap();
+        line.contains("this node could delete unneeded chunks chunks=1")
+    }));
+    other.wait_for_chunks(1, 2).await;
+
+    let kept = format!("/v1/videos/{}/original", videos[1]);
+    let (status, body) = deleting.send(Method::GET, &kept, "").await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 2 * MIB));
+    let (_, log) = deleting.stop();
+    assert!(log.contains("deleted unneeded chunks chunks=1"), "{log}");
 }
 
 /// The leader loses its disk. After that, each of the other two is down once.

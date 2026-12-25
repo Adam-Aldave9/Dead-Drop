@@ -18,6 +18,7 @@ use crate::{
     lost_nodes::{DOWN, ROUND, SUSPECT},
     membership::{Act, Script, play_with},
     nodes::{Cluster, FIVE, Node, Running},
+    sweep::HOUR,
     uploads::{Putter, all_joined, file},
 };
 
@@ -25,6 +26,8 @@ const HOMES: usize = 3;
 /// A round starts every 30 seconds, or at once with a new map.
 pub const EVERY: Duration = Duration::from_secs(30);
 pub const SOON: Duration = Duration::from_secs(5);
+/// Of every video.
+pub const SIZE: usize = PART as usize * 6 - 300;
 const POLL: Duration = Duration::from_millis(20);
 /// Every node reads all its chunks this often.
 const CHECK_PERIOD: Duration = Duration::from_secs(20);
@@ -118,11 +121,11 @@ impl Library {
     pub async fn upload(&mut self, gateway: NodeId) {
         self.putter.gateway = gateway;
         let number = self.videos.len() as u64;
-        let data = file(number, PART as usize * 6 - 300);
+        let data = file(number, SIZE);
         self.videos.push((self.putter.put(&data).await, data));
     }
 
-    async fn delete_last(&mut self) -> BTreeSet<ChunkId> {
+    pub async fn delete_last(&mut self) -> BTreeSet<ChunkId> {
         let (video, data) = self.videos.pop().unwrap();
         let path = format!("/v1/videos/{}", video.id);
         let answer = self.putter.send(Method::DELETE, &path, Bytes::new()).await;
@@ -190,10 +193,27 @@ impl Library {
         clock.instant() - start
     }
 
-    /// Every chunk then has exactly three copies on these nodes. The old ones go in the round after
-    /// the one that gave the homes theirs, or in the next if they were just used.
+    /// Without a leader, a gateway can only answer for the videos that it has heard of by then.
+    pub async fn until_known_on(&self, on: &[NodeId]) {
+        let knows_all = |node: &NodeId| {
+            let state = self.script.node(*node).state().unwrap();
+            let mut videos = self.videos.iter();
+            videos.all(|(video, _)| state.video(video.id).is_some())
+        };
+        let clock = &self.putter.env.clock;
+        let start = clock.instant();
+        while !on.iter().all(knows_all) {
+            assert!(clock.instant() - start < SOON, "a node lacks a video");
+            clock.sleep(POLL).await;
+        }
+    }
+
+    /// Lets a day pass, after which every chunk has exactly three copies on these nodes.
     pub async fn until_only_homes_have_copies(&self, on: &[NodeId]) {
         self.until_all_have_three_copies(on, EVERY + SOON).await;
+        for node in &self.script.nodes {
+            node.pass_time(HOUR * 24);
+        }
         let clock = &self.putter.env.clock;
         let (chunks, start) = (self.chunks(), clock.instant());
         let map = self.script.known_map(on[0]).await;

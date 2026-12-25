@@ -93,6 +93,17 @@ impl Index {
             .collect()
     }
 
+    /// Those of the chunks whose hash starts with this byte.
+    pub(crate) fn ages_in(&self, first_byte: u8, now: Instant) -> Vec<(ChunkId, Duration)> {
+        let [mut first, mut last] = [[u8::MIN; 32], [u8::MAX; 32]];
+        first[0] = first_byte;
+        last[0] = first_byte;
+        self.chunks
+            .range(ChunkId::from_bytes(first)..=ChunkId::from_bytes(last))
+            .map(|(&id, chunk)| (id, chunk.last_use.age(now)))
+            .collect()
+    }
+
     /// Returns the size of the chunk, or `None` if it is not stored.
     pub(crate) fn mark_used(&mut self, id: ChunkId, now: Instant) -> Option<u32> {
         self.chunks.get_mut(&id).map(|chunk| {

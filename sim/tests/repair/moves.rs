@@ -15,7 +15,7 @@ fn old_chunks(seed: u64, map: &ClusterMap, live: &BTreeMap<ChunkId, Bytes>) -> S
     let mut setup = Setup::new(seed, map.clone());
     setup.put_on_homes(map, live);
     setup.age = UNUSED;
-    setup.deletion = Deletion::Delete;
+    setup.sweeping.deletion = Deletion::Delete;
     setup
 }
 
@@ -126,7 +126,7 @@ fn answers_for_an_old_map_delete_nothing() {
             setup.put(node, [(id, data.clone())]);
         }
         setup.age = UNUSED;
-        setup.deletion = Deletion::Delete;
+        setup.sweeping.deletion = Deletion::Delete;
         setup.full = NODES.into();
         setup.play(async move |script| {
             let looked = || script.log.looked.lock().unwrap().len();
@@ -143,9 +143,9 @@ fn answers_for_an_old_map_delete_nothing() {
             let known = Arc::clone(&former.running.borrow().as_ref().unwrap().map);
             let newer = after.clone();
             let learn: Job = Box::new(move || known.learn(newer));
-            *former.clock.before_next_look.lock().unwrap() = Some(learn);
+            *former.timer.before_next_look.lock().unwrap() = Some(learn);
             script.release();
-            let has_decided = || former.clock.before_next_look.lock().unwrap().is_none();
+            let has_decided = || former.timer.before_next_look.lock().unwrap().is_none();
             script.until(SOON, "it decides", has_decided).await;
             assert!(former.has(id));
 
@@ -219,7 +219,7 @@ fn a_node_that_has_not_heard_from_the_leader_deletes_nothing() {
         let mut setup = old_chunks(seed, &all, &[(id, data.clone())].into());
         setup.put(former, [(id, data)]);
         let short = Duration::from_secs(1);
-        setup.limits = GarbageLimits::new(short, short, short * 3).unwrap();
+        setup.sweeping.limits = GarbageLimits::new(short, short, short * 3).unwrap();
         setup.play(async move |script| {
             let node = script.node(former);
             script.act(Act::Kill(former));
@@ -257,7 +257,7 @@ fn nothing_goes_while_deletion_is_off_and_a_report_only_counts() {
             .map(|id| homes(&after, *id).iter().filter(|home| **home > 3).count())
             .sum();
         let mut setup = old_chunks(1, &before, &live);
-        setup.deletion = deletion;
+        setup.sweeping.deletion = deletion;
         // By default, `reeld` shows only this level and those above it.
         let lines = trace::logged("off,reel_storage::moves=info", || {
             setup.play(async move |script| {
@@ -304,7 +304,7 @@ fn a_former_home_can_die_while_it_deletes() {
         // Node 1 has every chunk, and the homes have theirs as well.
         setup.put(1, live.clone());
         let short = Duration::from_secs(1);
-        setup.limits = GarbageLimits::new(short, short, short * 3).unwrap();
+        setup.sweeping.limits = GarbageLimits::new(short, short, short * 3).unwrap();
         setup.play(async move |script| {
             let node = script.node(1);
             let extra = || {

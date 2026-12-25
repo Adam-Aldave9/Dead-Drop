@@ -31,6 +31,7 @@ use crate::{
     gateway::{HTTP_PORT, PART, Proposals},
     nodes::{Cluster, FIVE, NODES, Node, Running, host},
     repair::{all_homes_have, chunks_of, extra_copies},
+    sweep::HOUR,
 };
 
 const VIDEO: &str = "/Talk.mp4";
@@ -383,6 +384,9 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> Moved {
             env.clock.sleep(POLL).await;
         }
         let extra = extra_copies(&nodes, state.cluster_map(), &chunks).await;
+        for node in &nodes {
+            node.pass_time(HOUR * 24);
+        }
         while extra_copies(&nodes, state.cluster_map(), &chunks).await > 0 {
             env.clock.sleep(POLL).await;
         }

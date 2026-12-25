@@ -210,16 +210,18 @@ impl Script {
     }
 
     pub async fn commit(&self, node: NodeId, upload_id: UploadId) -> VideoId {
-        let change = Change::CommitVideo {
-            upload_id,
-            title: title(upload_id),
-            media_type: "video/mp4".into(),
-            object: object(upload_id),
-        };
-        match self.propose(node, change).await {
+        match self.propose(node, new_video(upload_id)).await {
             Outcome::VideoCommitted(video) => video,
             other => panic!("{other:?}"),
         }
+    }
+
+    pub async fn try_commit(
+        &self,
+        node: NodeId,
+        upload_id: UploadId,
+    ) -> Result<Outcome, StoreError> {
+        self.try_propose(node, new_video(upload_id)).await
     }
 
     async fn find_upload(&self, node: NodeId, id: UploadId) -> Result<Option<Upload>, StoreError> {
@@ -253,6 +255,15 @@ impl Script {
     pub fn others(&self, than: NodeId) -> [NodeId; 2] {
         let others = NODES.into_iter().filter(|node| *node != than);
         others.collect::<Vec<_>>().try_into().unwrap()
+    }
+}
+
+fn new_video(upload_id: UploadId) -> Change {
+    Change::CommitVideo {
+        upload_id,
+        title: title(upload_id),
+        media_type: "video/mp4".into(),
+        object: object(upload_id),
     }
 }
 

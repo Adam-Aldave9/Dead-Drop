@@ -6,6 +6,7 @@ use std::{
     io,
     net::SocketAddr,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -27,6 +28,17 @@ impl Env {
             random: Arc::new(SeededRandom(Mutex::new(StdRng::seed_from_u64(seed)))),
             blocking: Arc::new(InPlace),
         }
+    }
+
+    /// Lets every blocking job wait for up to this long before it starts, as if all threads were
+    /// busy. Otherwise nothing else could happen between two jobs.
+    #[must_use]
+    pub fn with_busy_threads(mut self, longest_wait: Duration) -> Self {
+        self.blocking = Arc::new(Busy {
+            random: Arc::clone(&self.random),
+            longest_wait,
+        });
+        self
     }
 }
 
@@ -92,5 +104,23 @@ struct InPlace;
 impl Blocking for InPlace {
     fn start(&self, work: Box<dyn FnOnce() + Send>) {
         work();
+    }
+}
+
+struct Busy {
+    random: Arc<dyn Random>,
+    longest_wait: Duration,
+}
+
+impl Blocking for Busy {
+    fn start(&self, work: Box<dyn FnOnce() + Send>) {
+        let mut lot = [0];
+        self.random.fill(&mut lot);
+        let wait = self.longest_wait * u32::from(lot[0]) / u32::from(u8::MAX);
+        // The runtime owns the job, and drops it when the host dies.
+        drop(tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            work();
+        }));
     }
 }

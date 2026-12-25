@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Weak,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -24,11 +24,11 @@ use reel_env::{
 };
 use reel_meta::{
     GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
-    SilenceLimits,
+    SilenceLimits, State,
 };
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, DiskCheck, Repair};
+use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
     ChunkId, Chunks, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists, Metadata,
     Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
@@ -36,13 +36,15 @@ use reel_types::{
 use tokio::{
     sync::{mpsc, oneshot},
     task::spawn_local,
+    time::Instant,
 };
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use crate::{
     faults::{Crash, Event, Fault},
-    gateway::{Gateway, Proposals, chunk_files, chunk_path, intact_chunks},
+    gateway::{Gateway, PART, Proposals, chunk_files, chunk_path, intact_chunks},
+    sweep::Copies,
     uploads::FOREVER,
 };
 
@@ -73,13 +75,6 @@ const POLL: Duration = Duration::from_millis(20);
 /// The only chunk that the nodes have if they do not store any.
 pub const CHUNK: &[u8] = b"chunk";
 
-/// Copies then move within a test. The metadata keeps the usual limits, because the clocks of some
-/// runs are wrong by hours.
-fn short_limits() -> GarbageLimits {
-    let second = Duration::from_secs(1);
-    GarbageLimits::new(second, second, second * 3).unwrap()
-}
-
 pub fn host(node: NodeId) -> String {
     format!("node-{node}")
 }
@@ -96,15 +91,36 @@ pub fn addresses() -> BTreeMap<NodeId, String> {
 /// A clock that somebody can set wrong. Its timer stays right.
 struct SettableClock {
     right: Arc<dyn Clock>,
-    hours_ahead: AtomicI64,
+    minutes_ahead: AtomicI64,
+    /// How many milliseconds have passed at once so far.
+    passed: AtomicU64,
+    /// The same for the timer, which stands still while a machine sleeps.
+    passed_by_timer: AtomicU64,
 }
 
 impl Clock for SettableClock {
     fn now(&self) -> Timestamp {
-        let ahead = self.hours_ahead.load(Ordering::Relaxed) * 60 * 60 * 1_000;
-        let right = self.right.now().as_millis();
+        let ahead = self.minutes_ahead.load(Ordering::Relaxed) * 60 * 1_000;
+        let right = self.right.now().as_millis() + self.passed.load(Ordering::Relaxed);
         Timestamp::from_millis(right.checked_add_signed(ahead).unwrap())
     }
+
+    fn instant(&self) -> Instant {
+        let passed = self.passed_by_timer.load(Ordering::Relaxed);
+        self.right.instant() + Duration::from_millis(passed)
+    }
+}
+
+/// How the nodes delete chunks. By default, they delete nothing.
+#[derive(Clone, Copy, Default)]
+pub struct Sweeping {
+    pub deletion: Deletion,
+    pub limits: GarbageLimits,
+    pub mistake: Option<reel_storage::Mistake>,
+    /// One that the leader makes with the list.
+    pub mistake_with_list: Option<Mistake>,
+    /// How long a job of the chunk store or of the sweep may wait for a thread.
+    pub longest_wait: Duration,
 }
 
 /// The metadata as the clients of a node see it.
@@ -122,7 +138,7 @@ pub struct Running {
     /// `None` if the node only keeps metadata.
     pub store: Option<ChunkStore>,
     /// The chunks of all nodes.
-    chunks: Arc<ClusterChunks>,
+    pub chunks: Arc<ClusterChunks>,
 }
 
 impl Running {
@@ -149,6 +165,9 @@ pub struct Node {
     data_disk: Cell<u32>,
     metadata: RefCell<Weak<RaftMetadata>>,
     mistake: Option<Mistake>,
+    sweeping: Sweeping,
+    /// `None` while the node is down, or if it only keeps metadata.
+    store: RefCell<Option<ChunkStore>>,
     /// Without one, the node only keeps metadata.
     pub gateway: Option<Gateway>,
     down: Cell<Duration>,
@@ -169,7 +188,9 @@ impl Node {
         let mut env = Env::simulated(seed.rotate_left(32) ^ id.get(), disk.clone());
         let clock = Arc::new(SettableClock {
             right: Arc::clone(&env.clock),
-            hours_ahead: AtomicI64::new(0),
+            minutes_ahead: AtomicI64::default(),
+            passed: AtomicU64::default(),
+            passed_by_timer: AtomicU64::default(),
         });
         env.clock = Arc::clone(&clock) as Arc<_>;
         Self {
@@ -182,6 +203,12 @@ impl Node {
             data_disk: Cell::default(),
             metadata: RefCell::default(),
             mistake: None,
+            // Nothing goes before a test lets a day pass.
+            sweeping: Sweeping {
+                deletion: Deletion::Delete,
+                ..Sweeping::default()
+            },
+            store: RefCell::default(),
             gateway: None,
             down: Cell::default(),
             check_period: Cell::new(DiskCheck::WEEK),
@@ -214,7 +241,46 @@ impl Node {
     }
 
     pub fn set_clock(&self, hours_ahead: i64) {
-        self.clock.hours_ahead.store(hours_ahead, Ordering::Relaxed);
+        self.set_clock_to_the_minute(hours_ahead * 60);
+    }
+
+    pub fn set_clock_to_the_minute(&self, minutes_ahead: i64) {
+        let ahead = &self.clock.minutes_ahead;
+        ahead.store(minutes_ahead, Ordering::Relaxed);
+    }
+
+    /// So much time passes at once.
+    pub fn pass_time(&self, time: Duration) {
+        self.sleep(time);
+        let time = time.as_millis() as u64;
+        let passed = &self.clock.passed_by_timer;
+        passed.fetch_add(time, Ordering::Relaxed);
+    }
+
+    /// The same, but the machine does not notice before it looks at its clock.
+    pub fn sleep(&self, time: Duration) {
+        let time = time.as_millis() as u64;
+        self.clock.passed.fetch_add(time, Ordering::Relaxed);
+    }
+
+    pub fn store(&self) -> Option<ChunkStore> {
+        self.store.borrow().clone()
+    }
+
+    /// `None` while the node is down, or if it keeps no metadata.
+    pub fn state(&self) -> Option<State> {
+        let metadata = self.metadata.borrow().upgrade()?;
+        Some(metadata.state())
+    }
+
+    /// For the chunk store and the sweep.
+    fn storage_env(&self) -> Env {
+        let (env, longest_wait) = (self.env.clone(), self.sweeping.longest_wait);
+        if longest_wait.is_zero() {
+            env
+        } else {
+            env.with_busy_threads(longest_wait)
+        }
     }
 
     pub fn disk_jobs_cut_short(&self) -> usize {
@@ -272,9 +338,17 @@ impl Node {
         }
         self.env.disk.sync_dir(Path::new("/"))?;
         let store = match self.gateway {
-            Some(_) => Some(Gateway::open_store(&self.env, &data_dir).await?),
+            Some(_) => {
+                let deletion = self.sweeping.deletion;
+                let store = Gateway::open_store(self.storage_env(), &data_dir, deletion).await?;
+                Some(match self.sweeping.mistake {
+                    Some(mistake) => store.with_mistake(mistake),
+                    None => store,
+                })
+            }
             None => None,
         };
+        self.store.replace(store.clone());
         let has_metadata = NODES.contains(&self.id);
         let metadata = if has_metadata {
             let metadata = Arc::new(self.open(data_dir.clone()).await?);
@@ -376,13 +450,13 @@ impl Node {
             period: self.check_period.get(),
         };
         let repair = Repair {
-            env: self.env.clone(),
+            env: self.storage_env(),
             node_id: self.id,
             store,
             live_lists: Arc::clone(&running.group) as Arc<_>,
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
-            limits: short_limits(),
+            limits: self.sweeping.limits,
         };
         tokio::select! {
             never = repair.keep_repairing() => never,
@@ -436,7 +510,7 @@ impl Node {
             nodes,
             snapshot_every: SNAPSHOT_EVERY,
             silence: self.silence,
-            garbage: GarbageLimits::default(),
+            garbage: self.sweeping.limits,
         };
         let env = self.env.clone();
         Ok(match self.mistake {
@@ -516,6 +590,7 @@ pub struct Cluster {
     cut_links: BTreeSet<(NodeId, NodeId)>,
     /// Until then, node 1 can have the only copy of the group. No node could replace that disk.
     anything_committed: bool,
+    pub copies: Option<Copies>,
 }
 
 impl Cluster {
@@ -564,6 +639,28 @@ impl Cluster {
         Self::start_nodes(sim, FIVE.map(node))
     }
 
+    /// `chunks` are all that the clients will upload.
+    pub fn start_sweeping(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        silence: SilenceLimits,
+        sweeping: Sweeping,
+        chunks: BTreeSet<ChunkId>,
+    ) -> Self {
+        let proposals = Proposals::default();
+        let node = |id| Node {
+            gateway: Some(Gateway::new(Arc::clone(&proposals), PART)),
+            silence,
+            sweeping,
+            mistake: sweeping.mistake_with_list,
+            ..Node::new(id, seed)
+        };
+        Self {
+            copies: Some(Copies::of(chunks)),
+            ..Self::start_nodes(sim, FIVE.map(node))
+        }
+    }
+
     /// Only the first three are there from the start. Each of the others joins once it is started.
     pub fn start_growing(
         sim: &mut Sim<'_>,
@@ -597,6 +694,7 @@ impl Cluster {
             wrong_clocks: Vec::new(),
             cut_links: BTreeSet::new(),
             anything_committed: false,
+            copies: None,
         }
     }
 
@@ -639,6 +737,9 @@ impl Cluster {
                 self.crash(sim, &node, *crash);
                 if self.anything_committed {
                     node.data_disk.set(*disk);
+                    if let Some(copies) = &mut self.copies {
+                        copies.lose(node.id);
+                    }
                 }
             }
             Event::CrashInDiskJob { node, calls, crash } => {
@@ -664,12 +765,20 @@ impl Cluster {
                 self.wrong_clocks.push(WrongClock { node, hours, until });
                 self.set_clocks();
             }
+            Event::PassTime(time) => {
+                for node in &self.nodes {
+                    node.pass_time(*time);
+                }
+            }
         }
         self.set_links(sim);
     }
 
     /// Call this after every step.
     pub fn watch(&mut self, sim: &mut Sim<'_>) {
+        if let Some(copies) = &mut self.copies {
+            copies.step(&self.nodes);
+        }
         for node in self.nodes.clone() {
             if let Some(failure) = node.failure.take() {
                 panic!("{failure}");
@@ -713,8 +822,12 @@ impl Cluster {
     }
 
     pub fn crash(&mut self, sim: &mut Sim<'_>, node: &Node, crash: Crash) {
+        if let Some(copies) = &mut self.copies {
+            copies.count(&self.nodes);
+        }
         node.down.set(crash.down);
         node.questions.take();
+        node.store.take();
         node.after_disk_job.take();
         if let Some(gateway) = &node.gateway {
             gateway.die();

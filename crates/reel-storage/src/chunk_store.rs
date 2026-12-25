@@ -39,6 +39,8 @@ pub enum Deletion {
 #[derive(Clone)]
 pub struct ChunkStore {
     files: Arc<Files>,
+    #[cfg(feature = "sim")]
+    mistake: Option<crate::Mistake>,
 }
 
 struct Files {
@@ -87,7 +89,31 @@ impl ChunkStore {
             .await??;
         Ok(Self {
             files: Arc::new(files),
+            #[cfg(feature = "sim")]
+            mistake: None,
         })
+    }
+
+    /// The node makes this mistake from then on.
+    #[cfg(feature = "sim")]
+    #[must_use]
+    pub fn with_mistake(mut self, mistake: crate::Mistake) -> Self {
+        self.mistake = Some(mistake);
+        self
+    }
+
+    #[cfg(feature = "sim")]
+    pub(crate) fn mistake(&self) -> Option<crate::Mistake> {
+        self.mistake
+    }
+
+    pub(crate) fn deletion(&self) -> Deletion {
+        self.files.deletion
+    }
+
+    /// For each chunk in one of the 256 folders, how long no upload has used it.
+    pub(crate) fn ages_in(&self, folder: u8) -> Vec<(ChunkId, Duration)> {
+        self.files.index().ages_in(folder, self.files.now())
     }
 
     /// Saves how long no upload has used each chunk, for the next start. From then on the store
@@ -144,10 +170,6 @@ impl ChunkStore {
 
     pub(crate) fn report_missing(&self, missing: Missing) {
         *lock(&self.files.missing) = Some(missing);
-    }
-
-    pub(crate) fn deletion(&self) -> Deletion {
-        self.files.deletion
     }
 
     pub fn counters(&self) -> Counters {

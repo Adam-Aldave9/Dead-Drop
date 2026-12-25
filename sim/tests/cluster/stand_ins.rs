@@ -118,6 +118,7 @@ fn a_stand_in_can_die_before_the_homes_have_the_chunk() {
             for gateway in NODES {
                 library.upload(gateway).await;
             }
+            library.until_known_on(&NODES).await;
             script.act(Act::Kill(stand_in));
             for node in pair {
                 script.act(Act::Start(node));

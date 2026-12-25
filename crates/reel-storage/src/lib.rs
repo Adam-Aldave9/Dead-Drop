@@ -11,6 +11,7 @@ mod known;
 mod mistake;
 mod moves;
 mod repair;
+mod sweep;
 
 pub use chunk_store::{ChunkStore, Deletion};
 pub use data_dir::{DataDir, OpenError};

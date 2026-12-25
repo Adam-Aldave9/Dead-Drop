@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::nodes::{FIVE, NODES};
 
 /// No fault comes after this.
-const LAST: Duration = Duration::from_secs(20);
+pub const LAST: Duration = Duration::from_secs(20);
 /// The most milliseconds that one of three nodes stays away after a crash.
 const AWAY: u64 = 3_000;
 /// The same for one of five, which is long enough to be marked Down.
@@ -67,6 +67,8 @@ pub enum Event {
         #[serde(with = "millis")]
         lasts: Duration,
     },
+    /// So much time passes at once for all nodes, as if they had all slept.
+    PassTime(#[serde(with = "millis")] Duration),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ impl Fault {
                 Event::Split { lasts, .. }
                 | Event::Delay { lasts, .. }
                 | Event::WrongClock { lasts, .. } => *lasts,
+                Event::PassTime(_) => Duration::ZERO,
             }
     }
 }
@@ -183,7 +186,8 @@ pub fn with_a_bad_disk(faults: &[Fault]) -> Option<NodeId> {
         | Event::CrashInDiskJob { .. }
         | Event::Split { .. }
         | Event::Delay { .. }
-        | Event::WrongClock { .. } => None,
+        | Event::WrongClock { .. }
+        | Event::PassTime(_) => None,
     })
 }
 

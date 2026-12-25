@@ -91,7 +91,7 @@ impl Script {
                 self.confirm(d, id).await;
                 self.leader.says(1, [id]);
                 self.wait(UPLOAD + MOMENT).await;
-                if self.node(d).mistake.is_none() {
+                if self.node(d).sweeping.mistake.is_none() {
                     assert_eq!(self.questions(), 0);
                 }
                 self.sweep(a, id).await;
@@ -112,7 +112,7 @@ impl Script {
             }
             // The nodes `d` and `e` stand for those that become homes only while others are away.
             Order::HomesThatReturn => {
-                self.leader.says(1, []);
+                self.leader.says(1, [id]);
                 self.wait(UPLOAD + MOMENT).await;
                 self.tell(&[c, d, e], &map(2, &[c, d, e], &[a, b]));
                 let (_, data) = chunk(1, SIZE);
@@ -153,10 +153,10 @@ fn run(order: Order, seed: u64, mistake: Option<Mistake>) -> usize {
         .map(NodeId::get)
         .collect();
     let mut setup = Setup::new(seed, before.clone());
-    setup.limits = GarbageLimits::new(LIST, UPLOAD, TOO_YOUNG).unwrap();
+    setup.sweeping.limits = GarbageLimits::new(LIST, UPLOAD, TOO_YOUNG).unwrap();
     setup.age = UNUSED;
-    setup.deletion = Deletion::Delete;
-    setup.mistake = mistake;
+    setup.sweeping.deletion = Deletion::Delete;
+    setup.sweeping.mistake = mistake;
     let first = match order {
         Order::AskedThenUsed
         | Order::AnsweredLate
@@ -201,7 +201,7 @@ fn no_order_of_events_costs_a_chunk_its_safe_copies() {
 fn victims(mistake: Mistake) -> &'static [Order] {
     match mistake {
         // Moved copies have nothing to do with it.
-        Mistake::SweepAnyAge => &[],
+        Mistake::SweepAnyAge | Mistake::SweepWithOldList | Mistake::SweepAfterOneLook => &[],
         Mistake::MoveWithoutAsking => &[Order::AHomeWithoutACopy],
         Mistake::MoveAnyAge => &[Order::UsedThenAsked, Order::HomesThatReturn],
         Mistake::AskTooEarly => &[Order::AskedTooEarly],
@@ -211,7 +211,7 @@ fn victims(mistake: Mistake) -> &'static [Order] {
 
 #[test]
 fn every_mistake_with_a_moved_copy_is_noticed() {
-    let runs: Vec<_> = Mistake::ALL
+    let runs: Vec<_> = Mistake::DECISIONS
         .into_iter()
         .flat_map(|mistake| victims(mistake).iter().map(move |order| (mistake, *order)))
         .flat_map(|(mistake, order)| (1..=5).map(move |seed| (mistake, order, seed)))

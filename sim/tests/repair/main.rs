@@ -14,6 +14,7 @@ mod limits;
 mod moves;
 mod orders;
 mod rounds;
+mod sweeps;
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,7 +26,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -97,30 +98,58 @@ fn map(epoch: u64, up: &[u64], down: &[u64]) -> ClusterMap {
     }
 }
 
+fn news(map: &ClusterMap) -> News {
+    News {
+        newer_map: Some(map.clone()),
+        ..News::default()
+    }
+}
+
 fn homes(map: &ClusterMap, id: ChunkId) -> Vec<u64> {
     let ranked = rank(id, &map.nodes).into_iter();
     ranked.take(3).map(NodeId::get).collect()
 }
 
 /// Every node asks this one, over no network.
-#[derive(Default)]
-struct Leader(Mutex<Option<LiveList>>);
+struct Leader {
+    clock: Arc<dyn Clock>,
+    list: Mutex<Option<LiveList>>,
+    /// How many milliseconds an answer takes, after the leader has built the list.
+    delay: AtomicU64,
+}
 
 impl Leader {
+    fn new(env: &Env) -> Self {
+        Self {
+            clock: Arc::clone(&env.clock),
+            list: Mutex::default(),
+            delay: AtomicU64::default(),
+        }
+    }
+
     fn says(&self, version: u64, live: impl IntoIterator<Item = ChunkId>) {
         let list = LiveList::new(LogPosition::new(version), live.into_iter().collect());
-        *self.0.lock().unwrap() = Some(list);
+        *self.list.lock().unwrap() = Some(list);
     }
 
     fn vanishes(&self) {
-        self.0.lock().unwrap().take();
+        self.list.lock().unwrap().take();
+    }
+
+    fn takes(&self, delay: Duration) {
+        let delay = delay.as_millis() as u64;
+        self.delay.store(delay, Ordering::Relaxed);
     }
 }
 
 impl LiveLists for Leader {
     fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>> {
-        let list = self.0.lock().unwrap().clone();
+        let list = self.list.lock().unwrap().clone();
+        let delay = Duration::from_millis(self.delay.load(Ordering::Relaxed));
         Box::pin(async move {
+            if !delay.is_zero() {
+                self.clock.sleep(delay).await;
+            }
             let list = list.ok_or_else(|| StoreError::Unavailable("there is no leader".into()))?;
             Ok((known != Some(list.version())).then_some(list))
         })
@@ -177,14 +206,29 @@ impl NodeChunks for Watched {
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Does something right before a node next looks at its clock. The store does so while it holds the
-/// lock of a chunk, just before it decides whether to delete it.
-struct WatchedClock {
+struct Running {
+    store: ChunkStore,
+    map: Arc<KnownMap>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sweeping {
+    deletion: Deletion,
+    limits: GarbageLimits,
+    mistake: Option<Mistake>,
+    /// How long a job of the chunk store or of the sweep may wait for a thread.
+    longest_wait: Duration,
+}
+
+/// Hours can pass at once for this timer. It can also do something right before a node next looks at
+/// it. The store looks while it holds the lock of a chunk, just before it decides whether to delete it.
+struct Timer {
     right: Arc<dyn Clock>,
+    passed: AtomicU64,
     before_next_look: Mutex<Option<Job>>,
 }
 
-impl Clock for WatchedClock {
+impl Clock for Timer {
     fn now(&self) -> Timestamp {
         self.right.now()
     }
@@ -193,28 +237,22 @@ impl Clock for WatchedClock {
         if let Some(job) = self.before_next_look.lock().unwrap().take() {
             job();
         }
-        self.right.instant()
+        let passed = self.passed.load(Ordering::Relaxed);
+        self.right.instant() + Duration::from_millis(passed)
     }
-}
-
-struct Running {
-    store: ChunkStore,
-    map: Arc<KnownMap>,
 }
 
 struct Node {
     number: u64,
     env: Env,
-    clock: Arc<WatchedClock>,
+    timer: Arc<Timer>,
+    sweeping: Sweeping,
     disk: SimDisk,
     capacity: Cell<u64>,
     /// What an upload has put here before the first start.
     first_chunks: RefCell<BTreeMap<ChunkId, Bytes>>,
     /// How long no upload had used them by then.
     first_age: Duration,
-    limits: GarbageLimits,
-    deletion: Deletion,
-    mistake: Option<Mistake>,
     /// Learned at every start.
     newest_map: RefCell<ClusterMap>,
     /// Otherwise it only learns maps from other nodes.
@@ -249,8 +287,18 @@ impl Node {
         }
         self.env.disk.sync_dir(Path::new("/"))?;
         self.look();
-        let data_dir = DataDir::open(self.env.clone(), ROOT.into()).await?;
-        let store = ChunkStore::open(data_dir, self.capacity.get(), self.deletion).await?;
+        let storage_env = if self.sweeping.longest_wait.is_zero() {
+            self.env.clone()
+        } else {
+            let env = self.env.clone();
+            env.with_busy_threads(self.sweeping.longest_wait)
+        };
+        let data_dir = DataDir::open(storage_env.clone(), ROOT.into()).await?;
+        let (capacity, deletion) = (self.capacity.get(), self.sweeping.deletion);
+        let mut store = ChunkStore::open(data_dir, capacity, deletion).await?;
+        if let Some(mistake) = self.sweeping.mistake {
+            store = store.with_mistake(mistake);
+        }
         for (id, data) in self.first_chunks.take() {
             if self.first_age.is_zero() {
                 store.put(id, data).await?;
@@ -278,19 +326,13 @@ impl Node {
             map: Arc::clone(&map),
         };
         let repair = Repair {
-            env: self.env.clone(),
+            env: storage_env,
             node_id: NodeId::new(self.number),
             store: store.clone(),
             live_lists: Arc::clone(&self.leader) as Arc<_>,
             chunks: Arc::new(ClusterChunks::new(self.env.clone(), Arc::clone(&map))),
             map: Arc::clone(&map),
-            limits: self.limits,
-        };
-        let repairing = async {
-            match self.mistake {
-                None => repair.keep_repairing().await,
-                Some(mistake) => repair.keep_repairing_with(mistake).await,
-            }
+            limits: self.sweeping.limits,
         };
         let disk_check = DiskCheck {
             env: self.env.clone(),
@@ -300,7 +342,7 @@ impl Node {
         self.running.replace(Some(Running { store, map }));
         tokio::select! {
             served = reel_rpc::serve(connections, services, pending()) => Ok(served?),
-            never = repairing => never,
+            never = repair.keep_repairing() => never,
             never = disk_check.keep_checking() => never,
             never = self.keep_meddling() => never,
         }
@@ -309,10 +351,7 @@ impl Node {
     fn tell(&self, known: &KnownMap) {
         let map = self.newest_map.borrow().clone();
         if self.hears_the_leader.get() {
-            known.hear(News {
-                newer_map: Some(map),
-                ..News::default()
-            });
+            known.hear(news(&map));
         } else {
             known.learn(map);
         }
@@ -323,7 +362,7 @@ impl Node {
         loop {
             self.env.clock.sleep(POLL).await;
             if let Some(id) = self.sweep.take() {
-                let (store, limits) = (self.store(), self.limits);
+                let (store, limits) = (self.store(), self.sweeping.limits);
                 let decide = move |unused_for| {
                     assert!(unused_for >= Some(limits.unused()), "{unused_for:?}");
                     Decision::Delete
@@ -387,6 +426,11 @@ impl Node {
         self.running.borrow().as_ref()?.store.unused_for(id)
     }
 
+    fn pass_time(&self, time: Duration) {
+        let time = time.as_millis() as u64;
+        self.timer.passed.fetch_add(time, Ordering::Relaxed);
+    }
+
     fn has(&self, id: ChunkId) -> bool {
         self.unused_for(id).is_some()
     }
@@ -427,9 +471,7 @@ struct Setup {
     /// How long no upload has used them.
     age: Duration,
     map: ClusterMap,
-    limits: GarbageLimits,
-    deletion: Deletion,
-    mistake: Option<Mistake>,
+    sweeping: Sweeping,
     /// These nodes have no room for any other chunk.
     full: BTreeSet<u64>,
 }
@@ -443,9 +485,7 @@ impl Setup {
             copies: BTreeMap::new(),
             age: Duration::ZERO,
             map,
-            limits: GarbageLimits::default(),
-            deletion: Deletion::Off,
-            mistake: None,
+            sweeping: Sweeping::default(),
             full: BTreeSet::new(),
         }
     }
@@ -469,7 +509,8 @@ impl Setup {
             .max_message_latency(self.longest_delay)
             .simulation_duration(Duration::from_secs(600))
             .build();
-        let leader = Arc::<Leader>::default();
+        let env = Env::simulated(!self.seed, SimDisk::new());
+        let leader = Arc::new(Leader::new(&env));
         let log = Arc::<Log>::default();
         let copies = self.copies.values().flat_map(BTreeMap::keys);
         let chunks = copies.copied().collect();
@@ -479,22 +520,21 @@ impl Setup {
             let stored = first_chunks.values().map(|data| data.len() as u64).sum();
             let is_full = self.full.contains(&number);
             let mut env = Env::simulated(self.seed.rotate_left(32) ^ number, disk.clone());
-            let clock = Arc::new(WatchedClock {
+            let timer = Arc::new(Timer {
                 right: Arc::clone(&env.clock),
+                passed: AtomicU64::default(),
                 before_next_look: Mutex::default(),
             });
-            env.clock = Arc::clone(&clock) as Arc<_>;
+            env.clock = Arc::clone(&timer) as Arc<_>;
             Rc::new(Node {
                 number,
                 env,
-                clock,
+                timer,
+                sweeping: self.sweeping,
                 disk,
                 capacity: Cell::new(if is_full { stored } else { NO_LIMIT }),
                 first_chunks: RefCell::new(first_chunks),
                 first_age: self.age,
-                limits: self.limits,
-                deletion: self.deletion,
-                mistake: self.mistake,
                 newest_map: RefCell::new(self.map.clone()),
                 hears_the_leader: Cell::new(true),
                 leader: Arc::clone(&leader),
@@ -521,7 +561,7 @@ impl Setup {
             });
         }
         let script = Rc::new(Script {
-            env: Env::simulated(!self.seed, SimDisk::new()),
+            env,
             nodes: nodes.into(),
             leader,
             log,

@@ -2,9 +2,11 @@
 
 use std::sync::{MutexGuard, PoisonError};
 
-use openraft::ReadPolicy;
+use openraft::{ReadPolicy, async_runtime::WatchReceiver, errors::Fatal};
 use reel_types::{LiveList, LiveLists, LogPosition, Reply};
 
+#[cfg(feature = "sim")]
+use super::Mistake;
 use super::{
     GroupMetadata, RaftMetadata, RaftMetadataError, RaftStorageError, RemoteGroup,
     metadata::ANSWER_TIME,
@@ -12,14 +14,13 @@ use super::{
 use crate::State;
 
 impl RaftMetadata {
-    /// Settles every earlier entry first, so that no committed video can be missing. A node may
-    /// delete what is not on the list, so this does not rely on a lease.
+    /// A node may delete what is not on the list, so no video that has committed or still can may be
+    /// missing. This therefore does not rely on a lease.
     async fn live_list(
         &self,
         known: Option<LogPosition>,
     ) -> Result<Option<LiveList>, RaftMetadataError> {
-        let confirmed = self.raft.ensure_linearizable(ReadPolicy::ReadIndex);
-        self.env.timeout(ANSWER_TIME, confirmed).await??;
+        self.env.timeout(ANSWER_TIME, self.settle()).await??;
         let version = self.state.read(State::last_video_change);
         // Snapshots from before milestone 3 do not say when a video last changed. Until the next
         // change, two different lists could therefore have version 0.
@@ -41,6 +42,22 @@ impl RaftMetadata {
         let list = building.await.map_err(RaftStorageError::from)?;
         *self.last_list() = Some(list.clone());
         Ok(Some(list))
+    }
+
+    /// Waits for every entry that this leader has written down, too. If the others were away for a
+    /// day, such an entry can still commit, and the upload has not expired at the time it carries.
+    async fn settle(&self) -> Result<(), RaftMetadataError> {
+        self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
+        #[cfg(feature = "sim")]
+        if self.state.disk.mistake == Some(Mistake::ListTooEarly) {
+            return Ok(());
+        }
+        let last = self.raft.metrics().borrow_watched().last_log_index;
+        let applied = self.raft.wait(None);
+        let applied = applied.applied_index_at_least(last, "the list has every video");
+        // Without a time limit, this only fails if Raft stops.
+        applied.await.map_err(|_| Fatal::Stopped)?;
+        Ok(())
     }
 
     fn last_list(&self) -> MutexGuard<'_, Option<LiveList>> {

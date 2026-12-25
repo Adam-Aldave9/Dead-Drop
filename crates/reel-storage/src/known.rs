@@ -6,10 +6,10 @@ use std::{sync::Arc, time::Duration};
 use reel_env::Clock;
 use reel_placement::rank;
 use reel_rpc::KnownMap;
-use reel_types::{ChunkId, GarbageLimits, LiveList, NodeId};
+use reel_types::{ChunkId, Epoch, GarbageLimits, LiveList, NodeId};
 use tokio::time::Instant;
 
-use crate::decide::{Answers, Decide, Decision, Knowledge, List};
+use crate::decide::{Answers, Decision, Knowledge, List, decide};
 
 const HOMES: usize = 3;
 
@@ -20,29 +20,43 @@ pub(crate) struct Known {
     pub(crate) node: NodeId,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) limits: GarbageLimits,
-    pub(crate) decide: Arc<Decide>,
     pub(crate) map: Arc<KnownMap>,
     pub(crate) list: LiveList,
-    /// The list has every video that was committed before this.
+    /// The list has every video whose commit was proposed before this.
     pub(crate) asked_at: Instant,
+    /// The epoch of this node when it asked.
+    pub(crate) asked_in: Epoch,
+    #[cfg(feature = "sim")]
+    pub(crate) mistake: Option<crate::Mistake>,
 }
 
 impl Known {
+    /// Whether the cluster map has not changed since this node asked for the list. While a machine
+    /// sleeps, its timer stands still, so afterwards the list looks younger than it is. By then the
+    /// others have marked the node Down, and it needs a newer map before it may say that it has a
+    /// chunk. It never sweeps such a chunk by the old list.
+    pub(crate) fn is_from_this_epoch(&self) -> bool {
+        self.map.current().epoch == self.asked_in
+    }
+
     /// Goes by the age of the list and by the cluster map at this moment. Any map will do to fetch a
-    /// chunk. One that is here stays until the leader has confirmed the map, because this node may
-    /// have acted on a newer one before it started.
+    /// chunk, and a chunk that no video uses goes without a look at its homes. Any other copy stays
+    /// until the leader has confirmed the map, because this node may have acted on a newer one before
+    /// it started.
     pub(crate) fn decide(
         &self,
         chunk: ChunkId,
         unused_for: Option<Duration>,
         answers: Option<Answers<'_>>,
     ) -> Decision {
-        let map = match unused_for {
-            None => self.map.current(),
-            Some(_) => match self.map.confirmed() {
+        let live = self.list.contains(chunk);
+        let map = if live && unused_for.is_some() {
+            match self.map.confirmed() {
                 Some(map) => map,
                 None => return Decision::Keep,
-            },
+            }
+        } else {
+            self.map.current()
         };
         let mut homes = rank(chunk, &map.nodes);
         homes.truncate(HOMES);
@@ -53,10 +67,14 @@ impl Known {
             unused_for,
             list: Some(List {
                 age: self.clock.instant() - self.asked_at,
-                live: self.list.contains(chunk),
+                live,
             }),
             answers,
         };
-        (self.decide)(&knowledge, &self.limits)
+        #[cfg(feature = "sim")]
+        if let Some(mistake) = self.mistake {
+            return mistake.decide(&knowledge, &self.limits);
+        }
+        decide(&knowledge, &self.limits)
     }
 }

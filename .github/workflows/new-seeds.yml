@@ -27,15 +27,16 @@ jobs:
           end=$((SECONDS + SECONDS_TO_TRY))
           failed=0
           while ((SECONDS < end)); do
-            seeds="$first..$((first + 500))"
+            seeds="$first..$((first + 100))"
             echo "seeds $seeds"
             if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --no-fail-fast \
               --test node --test cluster -- --nocapture \
-              crashes::an_upload losses::no_video nothing_is_lost uploads_survive > run.log 2>&1; then
+              crashes::an_upload losses::no_video nothing_is_lost uploads_survive \
+              no_sweep_takes nothing_needed_is_lost > run.log 2>&1; then
               failed=1
               cat run.log
             fi
-            first=$((first + 500))
+            first=$((first + 100))
           done
           exit $failed
       - name: Show the runs to save in sim/schedules

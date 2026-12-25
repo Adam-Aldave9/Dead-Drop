@@ -7,6 +7,7 @@
 )]
 
 mod clients;
+mod everything;
 mod faults;
 mod gateway;
 mod growth;

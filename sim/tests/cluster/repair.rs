@@ -83,13 +83,15 @@ pub async fn extra_copies(
     let mut extra = 0;
     for node in nodes {
         let stored = stored_on(node, chunks).await.unwrap_or_default();
-        let is_extra = |id: &&ChunkId| {
-            let mut homes = rank(**id, &map.nodes).into_iter().take(HOMES);
-            homes.all(|home| home != node.id)
-        };
-        extra += stored.iter().filter(is_extra).count();
+        let extra_here = stored.iter().filter(|id| !is_home(node.id, **id, map));
+        extra += extra_here.count();
     }
     extra
+}
+
+pub fn is_home(node: NodeId, chunk: ChunkId, map: &ClusterMap) -> bool {
+    let mut homes = rank(chunk, &map.nodes).into_iter().take(HOMES);
+    homes.any(|home| home == node)
 }
 
 pub fn chunks_of(data: &[u8]) -> impl Iterator<Item = ChunkId> {

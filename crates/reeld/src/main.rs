@@ -107,11 +107,11 @@ struct Args {
 #[derive(Clone, Copy, Default, ValueEnum)]
 enum DeletionMode {
     /// Keep them.
-    #[default]
     Off,
     /// Keep them, and log which ones could go.
     Report,
     /// Delete them once nothing can need them any more.
+    #[default]
     Delete,
 }
 

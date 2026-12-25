@@ -1,6 +1,6 @@
 //! Whole nodes delete the chunks of deleted videos. Hours pass at once, with the real limits.
 
-mod random;
+pub mod random;
 mod scripted;
 
 pub use random::MAIN_TEST;
@@ -24,8 +24,15 @@ const STEPS_PER_LOOK: u64 = 10;
 /// Follows how many nodes have each chunk, and which chunks a video uses.
 pub struct Copies {
     chunks: Vec<ChunkId>,
-    /// One bit for each of the chunks. A node that is down has what it had before.
+    /// The good ones, as one bit for each of the chunks. A node that is down has what it had before.
     stored: BTreeMap<NodeId, u64>,
+    /// The damaged ones in the same way. Until a node finds out, it counts them as stored.
+    damaged: BTreeMap<NodeId, u64>,
+    /// When each chunk can last have lost one of its first two copies to a permanent fault. Gone once
+    /// three nodes have the chunk, or once nobody works on an upload that is older.
+    weakened: BTreeMap<usize, Duration>,
+    /// When each client began the upload that it is working on.
+    uploads: Vec<Rc<Cell<Option<Duration>>>>,
     live: u64,
     /// The last change to the videos that any node knew of.
     version: LogPosition,
@@ -35,7 +42,7 @@ pub struct Copies {
 }
 
 /// How many copies the nodes have deleted so far.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Deleted {
     /// Of chunks that no video used.
     pub unneeded: u32,
@@ -49,6 +56,9 @@ impl Copies {
         Self {
             chunks: chunks.into_iter().collect(),
             stored: BTreeMap::new(),
+            damaged: BTreeMap::new(),
+            weakened: BTreeMap::new(),
+            uploads: Vec::new(),
             live: 0,
             version: LogPosition::default(),
             steps: 0,
@@ -66,26 +76,75 @@ impl Copies {
         Rc::clone(&self.deleted)
     }
 
+    /// The client sets this while it uploads.
+    pub fn uploading_since(&mut self) -> Rc<Cell<Option<Duration>>> {
+        let since = Rc::default();
+        self.uploads.push(Rc::clone(&since));
+        since
+    }
+
+    /// Call this after every permanent fault.
+    pub fn expect_a_loss(&mut self, now: Duration) {
+        self.weakened = (0..self.chunks.len()).map(|chunk| (chunk, now)).collect();
+    }
+
+    /// Whether every chunk that a video uses or may soon use can lose a copy.
+    pub fn are_whole(&self) -> bool {
+        self.weakened.is_empty() && self.live & !self.on_nodes(3) == 0
+    }
+
+    /// The chunks that a video uses and that have too few good copies: fewer than two, or none if
+    /// the chunk is still weakened.
+    pub fn lacking(&self) -> Vec<ChunkId> {
+        let (on_one, on_two) = (self.on_nodes(1), self.on_nodes(2));
+        let chunks = self.chunks.iter().enumerate();
+        let lacking = chunks.filter(|(chunk, _)| {
+            let enough = if self.weakened.contains_key(chunk) {
+                on_one
+            } else {
+                on_two
+            };
+            (self.live & !enough) >> chunk & 1 == 1
+        });
+        lacking.map(|(_, id)| *id).collect()
+    }
+
+    /// The chunks that at least so many nodes have.
+    fn on_nodes(&self, count: usize) -> u64 {
+        // The chunks that at least 0, 1, 2 and 3 of the nodes so far have.
+        let mut on = [u64::MAX, 0, 0, 0];
+        for stored in self.stored.values() {
+            for more in (1..on.len()).rev() {
+                on[more] |= on[more - 1] & stored;
+            }
+        }
+        on[count]
+    }
+
     /// Call this when a node loses its disk.
     pub fn lose(&mut self, node: NodeId) {
         self.stored.remove(&node);
+        self.damaged.remove(&node);
     }
 
     /// Call this after every step.
-    pub fn step(&mut self, nodes: &[Rc<Node>]) {
+    pub fn step(&mut self, now: Duration, nodes: &[Rc<Node>]) {
         self.steps += 1;
         if self.steps.is_multiple_of(STEPS_PER_LOOK) {
-            self.count(nodes);
+            self.count(now, nodes);
         }
     }
 
     /// Call this before a node dies.
-    pub fn count(&mut self, nodes: &[Rc<Node>]) {
+    pub fn count(&mut self, now: Duration, nodes: &[Rc<Node>]) {
         for node in nodes {
             if let Some(store) = node.store() {
-                let stored = self.bits(|id| store.unused_for(*id).is_some());
+                let damaged = node.damaged_chunks();
+                let damaged = self.bits(|id| damaged.contains(id));
+                let stored = self.bits(|id| store.unused_for(*id).is_some()) & !damaged;
+                self.damaged.insert(node.id, damaged);
                 let before = self.stored.insert(node.id, stored);
-                let gone = before.unwrap_or_default() & !stored;
+                let gone = before.unwrap_or_default() & !(stored | damaged);
                 let mut deleted = self.deleted.get();
                 deleted.unneeded += (gone & !self.live).count_ones();
                 deleted.moved += (gone & self.live).count_ones();
@@ -101,6 +160,19 @@ impl Copies {
                 self.live = self.bits(|id| live.contains(id));
             }
         }
+        let (live, on_three) = (self.live, self.on_nodes(3));
+        let oldest_upload = self.uploads.iter().filter_map(|since| since.get()).min();
+        self.weakened.retain(|chunk, at| {
+            if live >> *chunk & 1 == 1 {
+                on_three >> *chunk & 1 == 0
+            } else {
+                oldest_upload.is_some_and(|since| since <= *at)
+            }
+        });
+        // An upload can rely on a copy that nobody has found to be damaged.
+        let damaged = self.damaged.values().fold(0, |all, damaged| all | damaged);
+        let damaged = (0..self.chunks.len()).filter(|chunk| damaged >> chunk & 1 == 1);
+        self.weakened.extend(damaged.map(|chunk| (chunk, now)));
         let live = (0..self.chunks.len()).filter(|chunk| self.live >> chunk & 1 == 1);
         let copies = live.map(|chunk| {
             let nodes = self.stored.values();

@@ -39,8 +39,6 @@ pub enum Deletion {
 #[derive(Clone)]
 pub struct ChunkStore {
     files: Arc<Files>,
-    #[cfg(feature = "sim")]
-    mistake: Option<crate::Mistake>,
 }
 
 struct Files {
@@ -55,6 +53,8 @@ struct Files {
     reads: AtomicU64,
     /// What the last round of repair has left to do.
     missing: Mutex<Option<Missing>>,
+    #[cfg(feature = "sim")]
+    mistake: std::sync::OnceLock<crate::Mistake>,
 }
 
 /// Where a chunk comes from.
@@ -89,22 +89,27 @@ impl ChunkStore {
             .await??;
         Ok(Self {
             files: Arc::new(files),
-            #[cfg(feature = "sim")]
-            mistake: None,
         })
     }
 
     /// The node makes this mistake from then on.
     #[cfg(feature = "sim")]
-    #[must_use]
-    pub fn with_mistake(mut self, mistake: crate::Mistake) -> Self {
-        self.mistake = Some(mistake);
-        self
+    pub async fn make_mistake(&self, mistake: crate::Mistake) -> Result<(), StoreError> {
+        let _ = self.files.mistake.set(mistake);
+        if mistake != crate::Mistake::KeepAges {
+            return Ok(());
+        }
+        // The node has just read them.
+        self.run(|files| {
+            let ages = files.index().ages(files.now());
+            ages::save(&files.data_dir, ages).map_err(store_error)
+        })
+        .await
     }
 
     #[cfg(feature = "sim")]
     pub(crate) fn mistake(&self) -> Option<crate::Mistake> {
-        self.mistake
+        self.files.mistake.get().copied()
     }
 
     pub(crate) fn deletion(&self) -> Deletion {
@@ -280,6 +285,8 @@ impl Files {
             closed: AtomicBool::new(false),
             reads: AtomicU64::new(0),
             missing: Mutex::default(),
+            #[cfg(feature = "sim")]
+            mistake: std::sync::OnceLock::new(),
         })
     }
 
@@ -433,6 +440,10 @@ impl Files {
 
     /// The caller holds the folder's lock, so no good copy can have just arrived.
     fn forget_damaged(&self, id: ChunkId) {
+        #[cfg(feature = "sim")]
+        if self.mistake.get() == Some(&crate::Mistake::KeepDamaged) {
+            return;
+        }
         if !self.index().forget_damaged(id) {
             return;
         }

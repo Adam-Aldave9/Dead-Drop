@@ -382,7 +382,7 @@ async fn only_a_clean_stop_carries_the_ages_of_chunks_to_the_next_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_deletes_the_chunks_of_a_deleted_video_only_if_it_is_told_to() {
+async fn a_node_deletes_the_chunks_of_a_deleted_video_unless_it_is_told_to_keep_them() {
     let cluster = Cluster::new().await;
     let mut nodes = cluster.start_all().await;
     let mut videos = Vec::new();
@@ -407,7 +407,7 @@ async fn a_node_deletes_the_chunks_of_a_deleted_video_only_if_it_is_told_to() {
         assert_eq!(make_a_day_older(&cluster.data_dir(node)), 2);
     }
     // Both at once, because a node whose question for the list fails asks again 30 s later.
-    let deleting = cluster.start_with(0, &["--deletion", "delete"]);
+    let deleting = cluster.start(0);
     let mut reporting = cluster.start_with(1, &["--deletion", "report"]);
     other.wait_for_chunks(0, 1).await;
     let mut lines = reporting.log.by_ref().lines();

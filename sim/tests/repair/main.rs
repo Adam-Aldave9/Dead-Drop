@@ -274,6 +274,8 @@ struct Node {
     damage: Cell<Option<ChunkId>>,
     /// The node deletes this chunk as soon as it sees this, as a sweep does.
     sweep: Cell<Option<ChunkId>>,
+    /// The node saves the ages of its chunks as soon as it sees this, as before a clean stop.
+    is_stopping: Cell<bool>,
 }
 
 impl Node {
@@ -295,9 +297,9 @@ impl Node {
         };
         let data_dir = DataDir::open(storage_env.clone(), ROOT.into()).await?;
         let (capacity, deletion) = (self.capacity.get(), self.sweeping.deletion);
-        let mut store = ChunkStore::open(data_dir, capacity, deletion).await?;
+        let store = ChunkStore::open(data_dir, capacity, deletion).await?;
         if let Some(mistake) = self.sweeping.mistake {
-            store = store.with_mistake(mistake);
+            store.make_mistake(mistake).await?;
         }
         for (id, data) in self.first_chunks.take() {
             if self.first_age.is_zero() {
@@ -381,6 +383,10 @@ impl Node {
             }
             if self.is_asked.take() {
                 self.look();
+            }
+            if self.is_stopping.get() {
+                self.store().close().await.unwrap();
+                self.is_stopping.set(false);
             }
         }
     }
@@ -547,6 +553,7 @@ impl Setup {
                 running: RefCell::default(),
                 damage: Cell::default(),
                 sweep: Cell::default(),
+                is_stopping: Cell::default(),
             })
         });
         for node in &nodes {

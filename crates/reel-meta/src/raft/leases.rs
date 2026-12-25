@@ -38,6 +38,8 @@ struct Records {
 struct Leading {
     term: u64,
     last_round: Instant,
+    /// Since then, it has heard every worker that there is, without a pause.
+    listens_since: Instant,
     running: BTreeMap<LeaseToken, Running>,
     /// The longest that a part of each size has taken.
     slowest: BTreeMap<(ObjectId, Quality), Duration>,
@@ -75,6 +77,7 @@ impl Records {
             self.leading = Some(Leading {
                 term,
                 last_round: now,
+                listens_since: now,
                 running: BTreeMap::new(),
                 slowest: BTreeMap::new(),
                 workers: BTreeMap::new(),
@@ -189,6 +192,45 @@ impl Leases {
         }
     }
 
+    /// The waiting jobs that only workers from before an update to `tool` could do. There are none
+    /// until this node has listened for long enough to know all the workers.
+    pub(super) fn outdated(
+        &self,
+        term: u64,
+        state: &State,
+        tool: &ToolVersion,
+        clock: &dyn Clock,
+    ) -> Vec<Job> {
+        let now = clock.instant();
+        let limit = self.limits.lease_over_after();
+        let mut records = self.records();
+        if records.leading(term, now).is_none() {
+            return Vec::new();
+        }
+        let Records {
+            leading: Some(leading),
+            reserved,
+        } = &mut *records
+        else {
+            return Vec::new();
+        };
+        leading.forget_silent(limit, now);
+        let has_listened = now.saturating_duration_since(leading.listens_since) >= limit;
+        if leading.has_paused(now) || !has_listened || !leading.has_worker_with(tool) {
+            return Vec::new();
+        }
+        let outdated = state.jobs().filter(|queued| {
+            let is_waiting = match queued.state {
+                JobState::Waiting { .. } => true,
+                JobState::Running { .. } => false,
+            };
+            is_waiting
+                && !reserved.contains(&queued.job.id)
+                && !leading.has_worker_with(&queued.job.tool)
+        });
+        outdated.map(|queued| queued.job.clone()).collect()
+    }
+
     /// The workers that have not been silent for too long, and what they do.
     pub(super) fn workers(&self, term: u64, state: &State, clock: &dyn Clock) -> Vec<WorkerStatus> {
         let now = clock.instant();
@@ -230,8 +272,11 @@ impl Leases {
         let Some(leading) = records.leading(term, now) else {
             return BTreeSet::new();
         };
-        let has_paused = now.saturating_duration_since(leading.last_round) > LONGEST_PAUSE;
+        let has_paused = leading.has_paused(now);
         leading.last_round = now;
+        if has_paused {
+            leading.listens_since = now;
+        }
         let limit = self.limits.lease_over_after();
         leading.forget_silent(limit, now);
         let mut before = std::mem::take(&mut leading.running);
@@ -271,6 +316,15 @@ impl Leading {
     /// Every worker that starts has a new ID, so the old ones would pile up.
     fn forget_silent(&mut self, limit: Duration, now: Instant) {
         self.workers.retain(|_, heard| heard.silence(now) < limit);
+    }
+
+    /// This node may have stood still and heard nobody.
+    fn has_paused(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_round) > LONGEST_PAUSE
+    }
+
+    fn has_worker_with(&self, tool: &ToolVersion) -> bool {
+        self.workers.values().any(|heard| heard.tool == *tool)
     }
 
     /// Whether another worker than the one that has the job should try it as well.
@@ -426,7 +480,7 @@ mod tests {
                 video_id,
                 title: title.into(),
                 media_type: "video/mp4".into(),
-                first_job: Some(Job::first(original)),
+                first_job: Some(Job::first(original, ToolVersion::current())),
                 object,
             });
             original
@@ -496,6 +550,19 @@ mod tests {
             self.leases.workers(term, &self.state, &self.clock())
         }
 
+        fn hear_new(&self, worker: WorkerId) {
+            let tool = newer();
+            self.leases.heard(1, worker, tool, &NOTHING, &self.clock());
+        }
+
+        /// How many jobs a leader with newer tools would renew.
+        fn outdated(&self, term: u64) -> usize {
+            let jobs = self
+                .leases
+                .outdated(term, &self.state, &newer(), &self.clock());
+            jobs.len()
+        }
+
         fn silent(&self, term: u64) -> BTreeSet<LeaseToken> {
             self.leases.silent(term, &self.state, &self.clock())
         }
@@ -508,6 +575,20 @@ mod tests {
             }
             self.millis += 1_000;
             self.silent(1)
+        }
+    }
+
+    fn newer() -> ToolVersion {
+        ToolVersion::new("newer tools")
+    }
+
+    /// Looks once a second for so long, while workers with these tools stay in touch.
+    fn listen(leader: &mut Leader, seconds: u64, old: &[WorkerId], new: &[WorkerId]) {
+        for _ in 0..seconds {
+            leader.millis += 1_000;
+            leader.silent(1);
+            old.iter().for_each(|worker| leader.hear(*worker, &NOTHING));
+            new.iter().for_each(|worker| leader.hear_new(*worker));
         }
     }
 
@@ -666,6 +747,82 @@ mod tests {
         assert!(leader.silent(1).is_empty());
         assert!(leader.silent_after(29).is_empty());
         assert_eq!(leader.silent_after(1), [token].into());
+    }
+
+    #[test]
+    fn jobs_are_outdated_once_all_workers_with_their_tools_were_silent_for_30_seconds() {
+        let mut leader = Leader::new();
+        leader.upload("first");
+        leader.upload("second");
+        listen(&mut leader, 60, &[ONE], &[TWO]);
+        assert_eq!(leader.outdated(1), 0);
+        listen(&mut leader, 29, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 0);
+        listen(&mut leader, 1, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 2);
+        assert_eq!(leader.outdated(0), 0, "that term is over");
+    }
+
+    #[test]
+    fn nothing_is_outdated_without_a_worker_that_could_do_it() {
+        let mut leader = Leader::new();
+        leader.upload("talk");
+        listen(&mut leader, 60, &[], &[]);
+        assert_eq!(leader.outdated(1), 0);
+        leader.hear_new(TWO);
+        assert_eq!(leader.outdated(1), 1);
+    }
+
+    #[test]
+    fn a_new_leader_listens_for_30_seconds_before_anything_is_outdated() {
+        let mut leader = Leader::new();
+        leader.upload("talk");
+        leader.silent(1);
+        listen(&mut leader, 29, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 0);
+        listen(&mut leader, 1, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 1);
+        assert_eq!(leader.outdated(2), 0);
+    }
+
+    /// An old worker may have named its leases while the leader stood still.
+    #[test]
+    fn a_leader_that_stood_still_listens_again_before_anything_is_outdated() {
+        let mut leader = Leader::new();
+        leader.upload("talk");
+        listen(&mut leader, 60, &[], &[TWO]);
+        leader.millis += 10_000;
+        leader.hear_new(TWO);
+        assert_eq!(
+            leader.outdated(1),
+            0,
+            "it has not looked for silent workers yet"
+        );
+        listen(&mut leader, 30, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 0);
+        listen(&mut leader, 1, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 1);
+    }
+
+    #[test]
+    fn a_job_that_is_leased_or_about_to_be_is_not_outdated() {
+        let mut leader = Leader::new();
+        leader.upload("first");
+        leader.upload("second");
+        let (_, token) = leader.lease(ONE).unwrap();
+        listen(&mut leader, 60, &[], &[TWO]);
+        assert_eq!(leader.outdated(1), 1);
+        let reserved = leader.reserve(ONE).unwrap();
+        assert_eq!(leader.outdated(1), 0);
+        drop(reserved);
+        let job_id = leader.state.leased(token).unwrap().0.job.id;
+        leader.write(Command::RequeueJob {
+            job_id,
+            token,
+            reason: reel_types::RequeueReason::Lost,
+            not_before: Timestamp::default(),
+        });
+        assert_eq!(leader.outdated(1), 2);
     }
 
     #[test]

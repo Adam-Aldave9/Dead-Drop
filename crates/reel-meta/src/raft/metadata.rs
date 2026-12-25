@@ -16,7 +16,8 @@ use reel_env::{Env, TimedOut};
 use reel_rpc::{InvalidAddress, RemoteRaft};
 use reel_types::{
     Change, Command, CommandSet, Entry, GarbageLimits, InstanceId, LiveList, Metadata, NodeId,
-    Outcome, Processing, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    Outcome, Processing, Reply, RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId,
+    Video, VideoId,
 };
 use tracing::info;
 
@@ -183,6 +184,8 @@ pub struct RaftMetadata {
     /// The list of live chunks that this node has built last.
     pub(super) last_list: Mutex<Option<LiveList>>,
     pub(super) upload_lifetime: Duration,
+    /// What this node gives new jobs to.
+    pub(super) tool: ToolVersion,
 }
 
 impl RaftMetadata {
@@ -193,13 +196,14 @@ impl RaftMetadata {
         settings: RaftSettings,
     ) -> Result<Self, RaftMetadataError> {
         let storage = RaftStorage::open(env.clone(), folder).await?;
-        Self::start(env, settings, storage).await
+        Self::start(env, settings, storage, ToolVersion::current()).await
     }
 
     pub(super) async fn start(
         env: Env,
         settings: RaftSettings,
         storage: RaftStorage,
+        tool: ToolVersion,
     ) -> Result<Self, RaftMetadataError> {
         let config = Arc::new(settings.config()?);
         if !settings.nodes.contains_key(&FOUNDER) {
@@ -246,6 +250,7 @@ impl RaftMetadata {
             leases: Leases::new(silence),
             last_list: Mutex::default(),
             upload_lifetime: garbage.upload(),
+            tool,
         })
     }
 

@@ -32,7 +32,7 @@ impl RaftMetadata {
                     media_type,
                     first_job: self
                         .all_know(CommandSet::JOBS)
-                        .then(|| Job::first(object.id())),
+                        .then(|| Job::first(object.id(), self.tool.clone())),
                     object,
                 };
                 self.write(request_id, commit).await
@@ -60,7 +60,7 @@ impl RaftMetadata {
         }
         let start = |_| Command::StartProcessing {
             original,
-            first_job: Job::first(original),
+            first_job: Job::first(original, self.tool.clone()),
         };
         self.write(request_id, start).await
     }

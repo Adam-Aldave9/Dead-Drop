@@ -14,18 +14,26 @@ use std::{
 };
 
 use proptest::{prelude::*, sample::Index};
-use reel_meta::{State, apply};
+use reel_meta::{JobState, State, apply};
 use reel_types::{
     ChunkId, Command, Encoded, Entry, FrameRate, Job, JobId, JobOutput, LONGEST_VIDEO, LeaseToken,
     LogPosition, MOST_JOBS, Object, ObjectId, Outcome, Plan, Planned, Processing, Progress,
-    Quality, Rendition, RequestId, RequeueReason, Segment, Task, Timestamp, Timing, UploadId,
-    Version, VersionNumber, VideoId, WorkerId,
+    Quality, Rendition, RequestId, RequeueReason, Segment, Task, Timestamp, Timing, ToolVersion,
+    UploadId, Version, VersionNumber, VideoId, WorkerId,
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const LEASE: Duration = Duration::from_secs(12 * 60 * 60);
 const SMALL: Quality = Quality::new(360);
 const LARGE: Quality = Quality::new(720);
+
+fn older() -> ToolVersion {
+    ToolVersion::new("older tools")
+}
+
+fn renewed(job: &Job, tool: &ToolVersion) -> Job {
+    Job::new(job.original, tool.clone(), job.task.clone())
+}
 
 fn file(number: u8) -> Object {
     Object::new(1, 1, vec![ChunkId::of(&[number])]).unwrap()
@@ -114,7 +122,7 @@ impl Log {
     }
 
     fn upload(&mut self, original: u8) -> VideoId {
-        let first_job = Some(Job::first(file(original).id()));
+        let first_job = Some(Job::first(file(original).id(), ToolVersion::current()));
         self.upload_with(original, first_job)
     }
 
@@ -147,8 +155,22 @@ impl Log {
         let original = file(original).id();
         self.write(Command::StartProcessing {
             original,
-            first_job: Job::first(original),
+            first_job: Job::first(original, ToolVersion::current()),
         })
+    }
+
+    fn renew<'a>(&mut self, tool: &ToolVersion, jobs: impl IntoIterator<Item = &'a Job>) {
+        let jobs = jobs.into_iter().map(|job| (job.id, renewed(job, tool).id));
+        let outcome = self.write(Command::RenewJobs {
+            tool: tool.clone(),
+            jobs: jobs.collect(),
+        });
+        assert_eq!(outcome, Outcome::JobsRenewed);
+    }
+
+    fn renew_all(&mut self, tool: &ToolVersion) {
+        let jobs: Vec<_> = self.state.jobs().map(|queued| queued.job.clone()).collect();
+        self.renew(tool, &jobs);
     }
 
     fn try_grant(&mut self, job_id: JobId) -> Outcome {
@@ -295,6 +317,11 @@ enum Move {
     GiveBack(Index, RequeueReason),
     /// Every attempt at a job fails.
     FailForGood(Index),
+    /// Names every job of the original that there ever was, whether it waits or not.
+    Renew {
+        original: u8,
+        is_way_back: bool,
+    },
     Wait {
         hours: u32,
     },
@@ -318,6 +345,8 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
         1 => (index(), index()).prop_map(|(job, token)| Move::Mix(job, token)),
         3 => (index(), reason).prop_map(|(lease, reason)| Move::GiveBack(lease, reason)),
         1 => index().prop_map(Move::FailForGood),
+        2 => (0..3_u8, any::<bool>())
+            .prop_map(|(original, is_way_back)| Move::Renew { original, is_way_back }),
         1 => (0..14_u32).prop_map(|hours| Move::Wait { hours }),
     ];
     prop::collection::vec(one, 0..150)
@@ -427,7 +456,8 @@ impl Game {
                 original,
                 has_first_job,
             } => {
-                let first_job = has_first_job.then(|| Job::first(file(original).id()));
+                let first_job =
+                    has_first_job.then(|| Job::first(file(original).id(), ToolVersion::current()));
                 self.log.upload_with(original, first_job);
             }
             Move::Delete(index) => {
@@ -491,7 +521,39 @@ impl Game {
                     }
                 }
             }
+            Move::Renew {
+                original,
+                is_way_back,
+            } => {
+                let tool = if is_way_back {
+                    older()
+                } else {
+                    ToolVersion::current()
+                };
+                self.renew(file(original).id(), &tool);
+            }
             Move::Wait { hours } => self.log.wait(HOUR * hours),
+        }
+    }
+
+    fn renew(&mut self, original: ObjectId, tool: &ToolVersion) {
+        let before: Vec<_> = self.log.state.jobs().cloned().collect();
+        let known = self.leases.ever.iter().map(|(job, _)| job.clone());
+        let known = known.chain(self.queue());
+        let jobs: Vec<_> = known.filter(|job| job.original == original).collect();
+        self.log.renew(tool, &jobs);
+        let state = &self.log.state;
+        assert_eq!(state.jobs().count(), before.len());
+        for old in before {
+            let is_leased = old.state.leases().next().is_some();
+            if is_leased || old.job.original != original || old.job.tool == *tool {
+                assert_eq!(state.job(old.job.id), Some(&old));
+                continue;
+            }
+            let new = renewed(&old.job, tool);
+            let queued = state.job(new.id).unwrap();
+            assert_eq!(queued.job, new);
+            assert_eq!((queued.since, queued.failures), (old.since, 0));
         }
     }
 
@@ -526,17 +588,19 @@ impl Game {
     /// published.
     fn check_record(&self, original: ObjectId, record: &Processing) {
         let queued: BTreeSet<_> = self.queue().iter().map(|job| job.id).collect();
+        let versions =
+            |job: &Job| [ToolVersion::current(), older()].map(|tool| renewed(job, &tool).id);
+        let is_queued = |job: &Job| versions(job).iter().any(|id| queued.contains(id));
         let count = |job: &Job, is_done| {
-            [
-                queued.contains(&job.id),
-                record.failed.contains_key(&job.id),
-                is_done,
-            ]
-            .into_iter()
-            .filter(|is_there| *is_there)
-            .count()
+            let ids = versions(job);
+            let queued = ids.iter().filter(|id| queued.contains(id)).count();
+            let failed = ids
+                .iter()
+                .filter(|id| record.failed.contains_key(id))
+                .count();
+            queued + failed + usize::from(is_done)
         };
-        let first = Job::first(original);
+        let first = Job::first(original, ToolVersion::current());
         let is_planned = !matches!(record.progress, Progress::Unplanned);
         assert_eq!(count(&first, is_planned), 1);
         if !is_planned {
@@ -549,7 +613,7 @@ impl Game {
             let is_done = match &job.task {
                 Task::Probe => panic!("only the first job is a probe"),
                 Task::Sound { .. } => {
-                    waits_for_sound = queued.contains(&job.id);
+                    waits_for_sound = is_queued(&job);
                     planned.sound.is_some()
                 }
                 Task::Part { quality, part, .. } => {
@@ -932,6 +996,108 @@ fn processing_starts_only_for_an_original_that_a_video_uses() {
     assert_eq!(log.state.jobs().count(), 1);
     log.delete(video);
     assert_eq!(log.start(1), Outcome::NoSuchVideo);
+}
+
+#[test]
+fn a_renewed_job_keeps_its_place_and_starts_afresh() {
+    let mut log = Log::default();
+    log.upload_and_plan(&plan(2, &[SMALL], true));
+    let old = log.sound();
+    let token = log.grant(old.id);
+    log.write(Command::RequeueJob {
+        job_id: old.id,
+        token,
+        reason: RequeueReason::Failed("it broke".into()),
+        not_before: log.now.saturating_add(HOUR),
+    });
+    let place = log.state.job(old.id).unwrap().since;
+    let last_change = log.state.last_video_change();
+    log.wait(Duration::from_secs(1));
+
+    log.renew(&older(), [&old]);
+    let new = renewed(&old, &older());
+    let queued = log.state.job(new.id).unwrap().clone();
+    assert_eq!(queued.job, new);
+    assert_eq!((queued.since, queued.failures), (place, 0));
+    let at_once = JobState::Waiting {
+        not_before: Timestamp::default(),
+    };
+    assert_eq!(queued.state, at_once);
+    assert_eq!(log.state.job(old.id), None);
+    assert_eq!(log.try_grant(old.id), Outcome::LeaseRefused);
+    assert_eq!(log.state.last_video_change(), last_change);
+
+    // The next leader does not know that the last one has written the same.
+    let before: Vec<_> = log.state.jobs().cloned().collect();
+    log.renew(&older(), [&old]);
+    assert!(log.state.jobs().eq(&before));
+}
+
+#[test]
+fn a_job_is_renewed_only_after_its_last_lease() {
+    let mut log = Log::default();
+    let plan = plan(1, &[SMALL], true);
+    log.upload_and_plan(&plan);
+    let sound = log.sound();
+    let [first, second] = [(); 2].map(|()| log.grant(sound.id));
+    let new = renewed(&sound, &older());
+    for lease in [first, second] {
+        log.renew(&older(), [&sound]);
+        assert_eq!(log.state.job(new.id), None);
+        log.give_back(sound.id, lease, RequeueReason::Lost);
+    }
+    log.renew(&older(), [&sound]);
+    assert!(log.state.job(new.id).is_some());
+    assert_eq!(log.report(&sound, second, &plan), Outcome::LeaseOver);
+}
+
+/// The jobs of its plan are for the same tools as the probe.
+#[test]
+fn a_probe_from_before_an_update_leads_to_jobs_that_can_be_renewed() {
+    let mut log = Log::default();
+    let plan = plan(2, &[SMALL, LARGE], true);
+    let video = log.upload(1);
+    let probe = log.job(|_| true);
+    let token = log.grant(probe.id);
+    log.renew_all(&older());
+    assert_eq!(log.report(&probe, token, &plan), Outcome::JobCompleted);
+    log.renew_all(&older());
+    assert!(log.state.jobs().all(|queued| queued.job.tool == older()));
+    assert_eq!(log.state.jobs().count() as u64, plan.job_count());
+    log.run(&plan, |_| true);
+    let newest = versions(&log.record(video)).pop().unwrap();
+    assert_eq!(newest, version(&[SMALL, LARGE], true));
+}
+
+#[test]
+fn a_job_that_gets_its_old_id_back_accepts_no_old_token() {
+    let mut log = Log::default();
+    let plan = plan(1, &[SMALL], true);
+    log.upload_and_plan(&plan);
+    let sound = log.sound();
+    let old = log.grant(sound.id);
+    log.give_back(sound.id, old, RequeueReason::Lost);
+    log.renew_all(&older());
+    log.renew_all(&ToolVersion::current());
+    assert_eq!(log.sound(), sound);
+    assert_eq!(log.report(&sound, old, &plan), Outcome::LeaseOver);
+    let new = log.grant(sound.id);
+    assert_eq!(log.report(&sound, old, &plan), Outcome::LeaseOver);
+    assert_eq!(log.report(&sound, new, &plan), Outcome::JobCompleted);
+}
+
+#[test]
+fn a_failed_job_is_renewed_once_it_is_tried_again() {
+    let mut log = Log::default();
+    let plan = plan(1, &[SMALL], true);
+    let video = log.upload_and_plan(&plan);
+    let sound = log.sound();
+    log.fail_for_good(sound.id, "no codec");
+    log.renew(&older(), [&sound]);
+    assert!(log.record(video).failed.contains_key(&sound.id));
+    log.start(1);
+    log.renew_all(&older());
+    assert_eq!(log.sound(), renewed(&sound, &older()));
 }
 
 /// Repair and garbage collection go by this.

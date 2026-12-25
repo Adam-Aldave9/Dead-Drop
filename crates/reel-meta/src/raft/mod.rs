@@ -48,7 +48,7 @@ pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
 #[cfg(feature = "sim")]
-pub use mistake::{Applied, Members, Mistake};
+pub use mistake::{Applied, Members, Mistake, Watched};
 pub use remote_group::RemoteGroup;
 pub use state_machine::StateMachine;
 pub use store::RaftStorageError;

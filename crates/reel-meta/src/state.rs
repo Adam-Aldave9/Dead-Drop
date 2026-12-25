@@ -107,6 +107,10 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             original,
             first_job,
         } => state.start_processing(position, original, first_job),
+        Command::RenewJobs { tool, jobs } => {
+            state.work.renew(&tool, jobs);
+            Outcome::JobsRenewed
+        }
         Command::UpdateClusterMap { epoch, change } => state.update_cluster_map(epoch, change),
     };
     let answer = Answer {
@@ -205,6 +209,11 @@ impl State {
     #[cfg(feature = "sim")]
     pub(crate) fn count_tokens_of(&mut self, job_id: JobId) {
         self.work.count_tokens_of(job_id);
+    }
+
+    #[cfg(feature = "sim")]
+    pub(crate) fn end_leases_of(&mut self, job_id: JobId) {
+        self.work.end_leases_of(job_id);
     }
 
     fn advance(&mut self, proposed_at: Timestamp) {

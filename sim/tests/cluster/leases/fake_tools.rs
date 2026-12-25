@@ -37,6 +37,16 @@ fn plan() -> Plan {
     }
 }
 
+/// The tools before an update. It leads to [`ToolVersion::current`].
+pub fn older() -> ToolVersion {
+    ToolVersion::new("older tools")
+}
+
+/// The same job for each of the tools.
+fn versions_of(job: &Job) -> [Job; 2] {
+    [ToolVersion::current(), older()].map(|tool| Job::new(job.original, tool, job.task.clone()))
+}
+
 /// What the tools do with a job, each time they get it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
@@ -54,11 +64,13 @@ pub enum Fates {
 }
 
 impl Fates {
+    /// The same for all tools.
     pub fn of(self, job: &Job) -> Fate {
         let Self::Drawn { seed } = self else {
             return Fate::Works;
         };
-        let (id, _) = job.id.as_bytes().split_first_chunk().unwrap();
+        let [newest, _] = versions_of(job);
+        let (id, _) = newest.id.as_bytes().split_first_chunk().unwrap();
         let dice = Dice::new(seed ^ u64::from_le_bytes(*id));
         match (&job.task, dice.number(0..100)) {
             (_, 0..5) => Fate::AlwaysFails,
@@ -69,7 +81,7 @@ impl Fates {
 
     /// Whether the tools can make everything that this file needs.
     pub fn expected(self, original: ObjectId) -> Expected {
-        let probe = Job::first(original);
+        let probe = Job::first(original, ToolVersion::current());
         match self.of(&probe) {
             Fate::AlwaysFails => return Expected::NoPlan,
             Fate::IsRefused => return Expected::Refused,
@@ -132,7 +144,12 @@ fn segments_of(job: &Job) -> Range<u32> {
     }
 }
 
-pub fn encoded(job: &Job) -> Encoded {
+/// Whether any of the tools has made this from the job.
+pub fn is_made_from(job: &Job, made: &Encoded) -> bool {
+    versions_of(job).iter().any(|job| encoded(job) == *made)
+}
+
+fn encoded(job: &Job) -> Encoded {
     let segments = segments_of(job).map(|number| {
         let data = segment_of(job, number);
         Segment {
@@ -148,18 +165,18 @@ pub fn encoded(job: &Job) -> Encoded {
     }
 }
 
-/// Every chunk that the jobs of this file can make.
-pub fn chunks_made_from(original: ObjectId) -> Vec<ChunkId> {
-    let jobs = plan().jobs(original, &ToolVersion::current());
-    let made = jobs.iter().map(encoded).flat_map(|encoded| {
+/// Every chunk that the jobs of this file can make with these tools.
+pub fn chunks_made_from(original: ObjectId, tools: &[ToolVersion]) -> Vec<ChunkId> {
+    let jobs = tools.iter().flat_map(|tool| plan().jobs(original, tool));
+    let made = jobs.map(|job| encoded(&job)).flat_map(|encoded| {
         let segments = encoded.segments.into_iter().map(|segment| segment.chunk);
         segments.chain([encoded.init])
     });
     made.collect()
 }
 
-/// What a gateway has to send for a path that ends like `360p/3.m4s` or `sound/init-0.mp4`.
-pub fn bytes_at(original: ObjectId, path: &str) -> Bytes {
+/// What a gateway may send for a path that ends like `360p/3.m4s` or `sound/init-0.mp4`.
+pub fn bytes_at(original: ObjectId, path: &str) -> [Bytes; 2] {
     let mut names = path.rsplit('/');
     let (file, track) = (names.next().unwrap(), names.next().unwrap());
     let quality = (track != "sound").then(|| track.parse().unwrap());
@@ -167,11 +184,14 @@ pub fn bytes_at(original: ObjectId, path: &str) -> Bytes {
     let mut jobs = jobs.into_iter().filter(|job| quality_of(job) == quality);
     let (name, _) = file.split_once('.').unwrap();
     match name.strip_prefix("init-") {
-        Some(part) => init_of(&jobs.nth(part.parse().unwrap()).unwrap()),
+        Some(part) => {
+            let job = jobs.nth(part.parse().unwrap()).unwrap();
+            versions_of(&job).map(|job| init_of(&job))
+        }
         None => {
             let number = name.parse().unwrap();
             let job = jobs.find(|job| segments_of(job).contains(&number));
-            segment_of(&job.unwrap(), number)
+            versions_of(&job.unwrap()).map(|job| segment_of(&job, number))
         }
     }
 }

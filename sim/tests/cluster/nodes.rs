@@ -24,7 +24,7 @@ use reel_env::{
 };
 use reel_meta::{
     Applied, GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
-    SilenceLimits, State,
+    SilenceLimits, State, Watched,
 };
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
@@ -32,7 +32,7 @@ use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
     ChunkId, Chunks, CommandSet, Counters, Entry, FailureDomain, GarbageLimits, InstanceId,
     LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
-    Reply, StoreError, Timestamp,
+    Reply, StoreError, Timestamp, ToolVersion,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -175,6 +175,8 @@ pub struct Node {
     /// Since [`take_applied`](Self::take_applied) was last called.
     applied: Applied,
     mistake: Option<Mistake>,
+    /// What it is built for, from its next start on.
+    pub tool: RefCell<ToolVersion>,
     sweeping: Sweeping,
     /// `None` while the node is down, or if it only keeps metadata.
     store: RefCell<Option<ChunkStore>>,
@@ -222,6 +224,7 @@ impl Node {
             metadata: RefCell::default(),
             applied: Applied::default(),
             mistake: None,
+            tool: RefCell::new(ToolVersion::current()),
             // Nothing goes before a test lets a day pass.
             sweeping: Sweeping {
                 deletion: Deletion::Delete,
@@ -587,8 +590,12 @@ impl Node {
             silence: self.silence,
             garbage: self.sweeping.limits,
         };
-        let (env, applied) = (self.env.clone(), Arc::clone(&self.applied));
-        Ok(RaftMetadata::open_watched(env, folder, settings, self.mistake, applied).await?)
+        let watched = Watched {
+            mistake: self.mistake,
+            applied: Arc::clone(&self.applied),
+            tool: self.tool.borrow().clone(),
+        };
+        Ok(RaftMetadata::open_watched(self.env.clone(), folder, settings, watched).await?)
     }
 }
 

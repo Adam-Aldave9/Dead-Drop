@@ -180,7 +180,9 @@ next!(Epoch LeaseToken VersionNumber);
 impl CommandSet {
     /// The commands for jobs, and the first job of a new video.
     pub const JOBS: Self = Self(1);
-    pub const NEWEST: Self = Self::JOBS;
+    /// The command that gives waiting jobs to newer tools.
+    pub const RENEWED_JOBS: Self = Self(2);
+    pub const NEWEST: Self = Self::RENEWED_JOBS;
 }
 
 impl ChunkId {

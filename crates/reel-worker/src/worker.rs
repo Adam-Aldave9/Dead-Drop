@@ -336,7 +336,7 @@ mod tests {
         };
         let original = Object::new(1, 1, vec![ChunkId::of(b"1")]).unwrap();
         let leased = LeasedJob {
-            job: Job::first(original.id()),
+            job: Job::first(original.id(), ToolVersion::current()),
             token: LeaseToken::new(1),
             original,
             lasts: Duration::from_secs(60),

@@ -87,6 +87,8 @@ pub struct WorkerHost {
     env: Env,
     disk: SimDisk,
     tools: Tools,
+    /// What it is built for, from its next start on.
+    pub tool: RefCell<ToolVersion>,
     down: Cell<Duration>,
     is_frozen: Cell<bool>,
     thawed: RefCell<Option<Waker>>,
@@ -197,7 +199,7 @@ impl WorkerHost {
         }
         let tools = FakeTools {
             env: env.clone(),
-            version: ToolVersion::current(),
+            version: self.tool.borrow().clone(),
             fates: self.tools.fates,
             takes: self.tools.fastest..self.tools.slowest,
             failures: self.tools.failures,
@@ -267,6 +269,7 @@ impl Workers {
                 env,
                 disk,
                 tools,
+                tool: RefCell::new(ToolVersion::current()),
                 down: Cell::default(),
                 is_frozen: Cell::default(),
                 thawed: RefCell::default(),

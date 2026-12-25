@@ -167,6 +167,8 @@ fn symptom(mistake: Mistake) -> &'static str {
         Mistake::TrustOwnAbsence | Mistake::ApplyRepeats | Mistake::TrustOwnClock => "rule 5",
         Mistake::ListTooEarly | Mistake::ListOnlyPublished => "rule 4",
         Mistake::AcceptAnyToken | Mistake::CountTokensPerJob | Mistake::LeaseForever => "rule 3",
+        Mistake::RenewWithOwnTool => "two nodes disagree",
+        Mistake::RenewLeased => "is live: true",
     }
 }
 
@@ -181,7 +183,9 @@ fn test_that_notices(mistake: Mistake) -> &'static str {
         Mistake::ListOnlyPublished
         | Mistake::AcceptAnyToken
         | Mistake::CountTokensPerJob
-        | Mistake::LeaseForever => leases::MAIN_TEST,
+        | Mistake::LeaseForever
+        | Mistake::RenewWithOwnTool
+        | Mistake::RenewLeased => leases::MAIN_TEST,
     }
 }
 

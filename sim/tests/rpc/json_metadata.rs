@@ -8,7 +8,7 @@ use reel_env::Env;
 use reel_meta::{State, apply};
 use reel_types::{
     Change, Command, Entry, GarbageLimits, Job, LogPosition, Metadata, Outcome, Processing, Reply,
-    RequestId, StoreError, Upload, UploadId, Video, VideoId,
+    RequestId, StoreError, ToolVersion, Upload, UploadId, Video, VideoId,
 };
 
 const PATH: &str = "/data/metadata.json";
@@ -62,7 +62,7 @@ impl Metadata for JsonMetadata {
                 video_id: VideoId::from_bytes(self.env.random_bytes()),
                 title,
                 media_type,
-                first_job: Some(Job::first(object.id())),
+                first_job: Some(Job::first(object.id(), ToolVersion::current())),
                 object,
             },
             Change::DeleteVideo { video_id } => Command::DeleteVideo { video_id },
@@ -73,7 +73,7 @@ impl Metadata for JsonMetadata {
                 let original = video.original.id();
                 Command::StartProcessing {
                     original,
-                    first_job: Job::first(original),
+                    first_job: Job::first(original, ToolVersion::current()),
                 }
             }
         };

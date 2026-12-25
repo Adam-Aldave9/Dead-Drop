@@ -457,6 +457,7 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::ClusterMapUpdated(epoch) => Self::ClusterMapUpdated(epoch.get()),
             Outcome::WrongEpoch(epoch) => Self::WrongEpoch(epoch.get()),
             Outcome::ProcessingStarted => Self::ProcessingStarted(proto::ProcessingStarted {}),
+            Outcome::JobsRenewed => Self::JobsRenewed(proto::JobsRenewed {}),
             Outcome::LeaseGranted(token) => Self::LeaseGranted(token.get()),
             Outcome::LeaseRefused => Self::LeaseRefused(proto::LeaseRefused {}),
             Outcome::JobCompleted => Self::JobCompleted(proto::JobCompleted {}),
@@ -485,6 +486,7 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
             propose_reply::Outcome::ProcessingStarted(proto::ProcessingStarted {}) => {
                 Self::ProcessingStarted
             }
+            propose_reply::Outcome::JobsRenewed(proto::JobsRenewed {}) => Self::JobsRenewed,
             propose_reply::Outcome::LeaseGranted(token) => {
                 Self::LeaseGranted(LeaseToken::new(token))
             }
@@ -518,6 +520,7 @@ mod tests {
             Outcome::ClusterMapUpdated(Epoch::new(4)),
             Outcome::WrongEpoch(Epoch::new(5)),
             Outcome::ProcessingStarted,
+            Outcome::JobsRenewed,
             Outcome::LeaseGranted(LeaseToken::new(6)),
             Outcome::LeaseRefused,
             Outcome::JobCompleted,

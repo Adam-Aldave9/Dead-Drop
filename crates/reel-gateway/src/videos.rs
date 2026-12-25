@@ -108,6 +108,7 @@ pub(crate) async fn delete(
         | Outcome::ClusterMapUpdated(_)
         | Outcome::WrongEpoch(_)
         | Outcome::ProcessingStarted
+        | Outcome::JobsRenewed
         | Outcome::LeaseGranted(_)
         | Outcome::LeaseRefused
         | Outcome::JobCompleted
@@ -138,6 +139,7 @@ pub(crate) async fn process(
         | Outcome::NoSuchUpload
         | Outcome::ClusterMapUpdated(_)
         | Outcome::WrongEpoch(_)
+        | Outcome::JobsRenewed
         | Outcome::LeaseGranted(_)
         | Outcome::LeaseRefused
         | Outcome::JobCompleted

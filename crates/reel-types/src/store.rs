@@ -89,6 +89,8 @@ pub enum Outcome {
     /// The change was based on another map than the current one, which has this epoch.
     WrongEpoch(Epoch),
     ProcessingStarted,
+    /// Each of the jobs that was still waiting.
+    JobsRenewed,
     LeaseGranted(LeaseToken),
     /// The job has left the queue or has two leases, or the new lease would be over already.
     LeaseRefused,

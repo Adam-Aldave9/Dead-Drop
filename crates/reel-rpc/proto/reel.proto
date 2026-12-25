@@ -140,6 +140,7 @@ message ProposeReply {
     JobFailed job_failed = 14;
     LeaseOver lease_over = 15;
     OutputRefused output_refused = 16;
+    JobsRenewed jobs_renewed = 17;
   }
   uint64 position = 8;
 }
@@ -149,6 +150,8 @@ message NoSuchUpload {}
 message NoSuchVideo {}
 
 message ProcessingStarted {}
+
+message JobsRenewed {}
 
 message LeaseRefused {}
 

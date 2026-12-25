@@ -37,6 +37,7 @@ pub(crate) async fn open(
         | Outcome::ClusterMapUpdated(_)
         | Outcome::WrongEpoch(_)
         | Outcome::ProcessingStarted
+        | Outcome::JobsRenewed
         | Outcome::LeaseGranted(_)
         | Outcome::LeaseRefused
         | Outcome::JobCompleted
@@ -104,6 +105,7 @@ pub(crate) async fn commit(
         | Outcome::ClusterMapUpdated(_)
         | Outcome::WrongEpoch(_)
         | Outcome::ProcessingStarted
+        | Outcome::JobsRenewed
         | Outcome::LeaseGranted(_)
         | Outcome::LeaseRefused
         | Outcome::JobCompleted

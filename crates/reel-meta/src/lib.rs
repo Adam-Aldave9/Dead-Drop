@@ -5,7 +5,7 @@ mod raft;
 mod state;
 
 #[cfg(feature = "sim")]
-pub use raft::{Applied, Members, Mistake};
+pub use raft::{Applied, Members, Mistake, Watched};
 pub use raft::{
     GroupMetadata, InvalidLimits, LogStore, Member, Profile, RaftMetadata, RaftMetadataError,
     RaftSettings, RaftStorage, RaftStorageError, RemoteGroup, SilenceLimits, StateMachine,

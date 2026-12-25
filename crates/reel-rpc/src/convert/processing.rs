@@ -394,7 +394,10 @@ mod tests {
     fn planned(frame_rate: FrameRate) -> Processing {
         let plan = plan(frame_rate, Some(12));
         let mut jobs = plan.jobs(ObjectId::from_bytes([1; 32]), &ToolVersion::new("tool"));
-        jobs.push(Job::first(ObjectId::from_bytes([2; 32])));
+        jobs.push(Job::first(
+            ObjectId::from_bytes([2; 32]),
+            ToolVersion::current(),
+        ));
         let failed = jobs.into_iter().map(|job| {
             let reason = format!("{:?} failed", job.id);
             (job.id, FailedJob { job, reason })

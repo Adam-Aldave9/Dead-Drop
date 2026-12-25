@@ -238,6 +238,7 @@ impl RaftMetadata {
             | Outcome::ClusterMapUpdated(_)
             | Outcome::WrongEpoch(_)
             | Outcome::ProcessingStarted
+            | Outcome::JobsRenewed
             | Outcome::LeaseGranted(_)
             | Outcome::LeaseRefused => Err(RaftMetadataError::OtherRequest),
         }

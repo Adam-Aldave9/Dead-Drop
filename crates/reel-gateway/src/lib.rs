@@ -4,6 +4,7 @@
 mod cluster;
 mod error;
 mod playback;
+mod playlists;
 mod range;
 mod readiness;
 mod uploads;

@@ -1,5 +1,6 @@
 //! Does the jobs that turn an original into what the player needs.
 
+mod encode;
 mod ffmpeg;
 mod folders;
 mod media_tools;

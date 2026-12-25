@@ -13,6 +13,7 @@ mod broken_programs;
 mod clips;
 mod harmful_files;
 mod lost_nodes;
+mod parts;
 mod plans;
 
 use std::{

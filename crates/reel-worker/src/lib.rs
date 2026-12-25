@@ -3,6 +3,8 @@
 mod ffmpeg;
 mod folders;
 mod media_tools;
+mod plan;
+mod probe;
 mod source;
 
 pub use ffmpeg::{Call, CallError, Ffmpeg, Tool, UnusableFfmpeg};

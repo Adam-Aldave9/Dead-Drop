@@ -77,6 +77,12 @@ id!(
 );
 
 id!(
+    /// The BLAKE3 hash of a job's input, type, settings and tool version.
+    JobId,
+    32
+);
+
+id!(
     /// Names one disk's copy of the metadata, and is the node's ID in Raft. A node that loses
     /// its disk returns with a new one.
     InstanceId,
@@ -132,6 +138,17 @@ number!(
     /// The index of an entry in the metadata log.
     #[derive(Default)]
     LogPosition
+);
+
+number!(
+    /// Proves that a worker may report a job. All jobs share one counter, so that no number is ever
+    /// used twice.
+    #[derive(Default)]
+    LeaseToken
+);
+number!(
+    /// Counts what has been published of one original, from 1.
+    VersionNumber
 );
 
 impl Epoch {

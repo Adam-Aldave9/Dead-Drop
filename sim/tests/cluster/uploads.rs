@@ -16,6 +16,7 @@ use hyper::{
     client::conn::http1,
 };
 use hyper_util::rt::TokioIo;
+use reel_cli::PutError;
 use reel_env::{Env, sim::SimDisk};
 use reel_sim::{
     CrashKind,
@@ -56,15 +57,29 @@ pub struct Putter {
 
 impl Putter {
     pub async fn put(&self, data: &[u8]) -> VideoInfo {
+        self.put_through(&[self.gateway], data).await.unwrap()
+    }
+
+    /// If one of these gateways fails, the next one takes over. `None` if the nodes have no room.
+    pub async fn put_through(&self, gateways: &[NodeId], data: &[u8]) -> Option<VideoInfo> {
         let file = self.env.disk.open_or_create(Path::new(VIDEO)).unwrap();
         file.set_len(0).unwrap();
         file.write_at(0, data).unwrap();
-        let gateway = format!("http://{}:{HTTP_PORT}", host(self.gateway));
-        let gateway = gateway.parse().unwrap();
-        let video = reel_cli::put(self.env.clone(), gateway, Path::new(VIDEO), |_| {}).await;
-        let video = video.unwrap_or_else(|error| panic!("{error:?}")).video;
+        let gateways = gateways
+            .iter()
+            .map(|node| format!("http://{}:{HTTP_PORT}", host(*node)));
+        let gateways = gateways.collect::<Vec<_>>().join(",").parse().unwrap();
+        let video = reel_cli::put(self.env.clone(), gateways, Path::new(VIDEO), |_| {}).await;
+        let video = match video {
+            Err(PutError::Refused(refusal))
+                if refusal.status == StatusCode::INSUFFICIENT_STORAGE =>
+            {
+                return None;
+            }
+            video => video.unwrap_or_else(|error| panic!("{error:?}")).video,
+        };
         assert_eq!(video.size, data.len() as u64);
-        video
+        Some(video)
     }
 
     pub async fn play(&self, video: &VideoInfo) -> Bytes {
@@ -75,14 +90,24 @@ impl Putter {
     }
 
     pub async fn send(&self, method: Method, path: &str, body: Bytes) -> Response<Incoming> {
+        self.try_send(method, path, body).await.unwrap()
+    }
+
+    /// `None` if the node does not answer.
+    pub async fn try_send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Bytes,
+    ) -> Option<Response<Incoming>> {
         let host = host(self.gateway);
         let connected = self.env.network.connect(&host, HTTP_PORT).await;
-        let stream = TokioIo::new(connected.unwrap());
-        let (mut sender, connection) = http1::handshake(stream).await.unwrap();
+        let stream = TokioIo::new(connected.ok()?);
+        let (mut sender, connection) = http1::handshake(stream).await.ok()?;
         tokio::spawn(connection);
         let request = Request::builder().method(method).uri(path);
         let request = request.header("host", host).body(Full::new(body));
-        sender.send_request(request.unwrap()).await.unwrap()
+        sender.send_request(request.unwrap()).await.ok()
     }
 }
 

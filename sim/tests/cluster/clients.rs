@@ -141,9 +141,9 @@ impl Clients {
             .sum()
     }
 
-    /// Waits until every metadata node has the same state, and all nodes are up on the cluster map
-    /// that each of them knows. The metadata nodes on the map must also be the only members of the
-    /// group.
+    /// Waits until every metadata node has the same state, and just these nodes are up on the cluster
+    /// map that each of them knows. The metadata nodes on the map must also be the only members of
+    /// the group.
     pub async fn settle(&self) -> State {
         loop {
             if let Some(state) = self.agreed_state().await {
@@ -167,12 +167,16 @@ impl Clients {
         }
         let (state, members) = states.pop()?;
         let map = state.cluster_map();
+        let up = map
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.state == NodeState::Up);
+        let up = up.map(|(id, _)| id);
         let agree = states.iter().all(|(other, _)| *other == state)
             && states.iter().all(|(_, other)| *other == members)
             && members == only_members(map)
             && maps.iter().all(|known| **known == *map)
-            && map.nodes.keys().eq(self.nodes.iter().map(|node| &node.id))
-            && map.nodes.values().all(|node| node.state == NodeState::Up);
+            && up.eq(self.nodes.iter().map(|node| &node.id));
         agree.then_some(state)
     }
 }

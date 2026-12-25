@@ -23,6 +23,12 @@ pub enum Mistake {
     AskTooEarly,
     /// Deletes the copy of a moved chunk once every home has said yes, whatever happened since.
     SkipSecondLook,
+    /// Leaves its file of ages in place, so that a later start reads ages that are wrong by then.
+    KeepAges,
+    /// Finds a damaged copy, but still counts it as stored.
+    KeepDamaged,
+    /// Never reads its chunks to look for damage.
+    SkipDiskCheck,
 }
 
 impl Mistake {
@@ -54,6 +60,10 @@ impl Mistake {
             | Self::MoveAnyAge
             | Self::AskTooEarly
             | Self::SkipSecondLook => false,
+            // Its decisions are right.
+            Self::KeepAges | Self::KeepDamaged | Self::SkipDiskCheck => {
+                return decide(&chunk, limits);
+            }
         };
         if list.live == is_about_dead_chunks {
             return decide(&chunk, limits);
@@ -69,7 +79,7 @@ impl Mistake {
                 });
             }
             // Each of its two decisions is right, but it does not make the second one.
-            Self::SweepAfterOneLook => {}
+            Self::SweepAfterOneLook | Self::KeepAges | Self::KeepDamaged | Self::SkipDiskCheck => {}
             Self::MoveWithoutAsking => {
                 chunk.answers = Some(Answers {
                     epoch: chunk.epoch,

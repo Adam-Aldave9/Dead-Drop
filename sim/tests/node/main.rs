@@ -71,6 +71,7 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
         storage: Some(StorageConfig {
             node_id: NodeId::new(node as u64 + 1),
             address: None,
+            failure_domain: None,
             grpc_listen: (Ipv4Addr::UNSPECIFIED, 9000).into(),
             data_dir: DATA_DIR.into(),
             capacity,
@@ -79,6 +80,7 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
             deletion: Deletion::Off,
             garbage: GarbageLimits::default(),
         }),
+        web_dir: None,
         part_size,
     }
 }

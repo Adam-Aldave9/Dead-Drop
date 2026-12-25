@@ -42,8 +42,11 @@ use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use crate::{
+    clients::only_members,
     faults::{Crash, Event, Fault},
-    gateway::{Gateway, PART, Proposals, chunk_files, chunk_path, intact_chunks},
+    gateway::{
+        Gateway, PART, Proposals, chunk_files, chunk_of, chunk_path, intact_chunks, is_damaged,
+    },
     sweep::Copies,
     uploads::FOREVER,
 };
@@ -52,6 +55,9 @@ use crate::{
 pub const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 /// The last two only store chunks and serve clients.
 pub const FIVE: [NodeId; 5] = [NODES[0], NODES[1], NODES[2], NodeId::new(4), NodeId::new(5)];
+
+/// The last one joins later.
+pub const SIX: [NodeId; 6] = [FIVE[0], FIVE[1], FIVE[2], FIVE[3], FIVE[4], NodeId::new(6)];
 
 /// The last four join later.
 pub const SEVEN: [NodeId; 7] = [
@@ -173,8 +179,16 @@ pub struct Node {
     down: Cell<Duration>,
     /// The time in which it checks all its chunks.
     check_period: Cell<Duration>,
+    /// The most bytes of chunks that it takes from its next start on.
+    room: Cell<u64>,
     /// Bits that flip as soon as the node runs.
     damage: RefCell<Vec<u64>>,
+    /// The chunks that these have hit, each with the number of its disk, until they are whole again
+    /// or gone.
+    damaged: RefCell<BTreeSet<(u32, ChunkId)>>,
+    /// How long the node will stay away once it has saved the ages of its chunks.
+    stopping: Cell<Option<Duration>>,
+    has_stopped: Cell<bool>,
     /// Closed while the node is down.
     questions: RefCell<Option<mpsc::Sender<Question>>>,
     after_disk_job: Cell<Option<Crash>>,
@@ -212,7 +226,11 @@ impl Node {
             gateway: None,
             down: Cell::default(),
             check_period: Cell::new(DiskCheck::WEEK),
+            room: Cell::new(u64::MAX),
             damage: RefCell::default(),
+            damaged: RefCell::default(),
+            stopping: Cell::default(),
+            has_stopped: Cell::default(),
             questions: RefCell::default(),
             after_disk_job: Cell::default(),
             disk_jobs_cut_short: Cell::default(),
@@ -271,6 +289,20 @@ impl Node {
     pub fn state(&self) -> Option<State> {
         let metadata = self.metadata.borrow().upgrade()?;
         Some(metadata.state())
+    }
+
+    fn leads(&self) -> bool {
+        let metadata = self.metadata.borrow().upgrade();
+        metadata.is_some_and(|metadata| metadata.leads())
+    }
+
+    /// Those of its current disk that are damaged, whether the node knows it or not.
+    pub fn damaged_chunks(&self) -> BTreeSet<ChunkId> {
+        let damaged = self.damaged.borrow();
+        let here = damaged
+            .iter()
+            .filter(|(disk, _)| *disk == self.data_disk.get());
+        here.map(|(_, id)| *id).collect()
     }
 
     /// For the chunk store and the sweep.
@@ -339,12 +371,14 @@ impl Node {
         self.env.disk.sync_dir(Path::new("/"))?;
         let store = match self.gateway {
             Some(_) => {
-                let deletion = self.sweeping.deletion;
-                let store = Gateway::open_store(self.storage_env(), &data_dir, deletion).await?;
-                Some(match self.sweeping.mistake {
-                    Some(mistake) => store.with_mistake(mistake),
-                    None => store,
-                })
+                let (room, deletion) = (self.room.get(), self.sweeping.deletion);
+                let env = self.storage_env();
+                self.find_damage()?;
+                let store = Gateway::open_store(env, &data_dir, room, deletion).await?;
+                if let Some(mistake) = self.sweeping.mistake {
+                    store.make_mistake(mistake).await?;
+                }
+                Some(store)
             }
             None => None,
         };
@@ -452,7 +486,7 @@ impl Node {
         let repair = Repair {
             env: self.storage_env(),
             node_id: self.id,
-            store,
+            store: store.clone(),
             live_lists: Arc::clone(&running.group) as Arc<_>,
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
@@ -461,19 +495,39 @@ impl Node {
         tokio::select! {
             never = repair.keep_repairing() => never,
             never = disk_check.keep_checking() => never,
-            never = self.keep_damaging() => never,
+            never = self.keep_meddling(&store) => never,
         }
     }
 
     /// Only the node itself can reach its disk.
-    async fn keep_damaging(&self) -> ! {
+    async fn keep_meddling(&self, store: &ChunkStore) -> ! {
         loop {
             for chosen in self.damage.take() {
                 // If this fails, the node is about to crash.
                 let _ = self.damage_any(chosen);
             }
+            let disk = self.data_disk.get();
+            self.damaged.borrow_mut().retain(|(on, id)| {
+                *on != disk || is_damaged(&self.env, &self.data_dir(), *id).unwrap_or(true)
+            });
+            if self.stopping.get().is_some() && !self.has_stopped.get() {
+                // The same.
+                let _ = store.close().await;
+                self.has_stopped.set(true);
+            }
             self.env.clock.sleep(POLL).await;
         }
+    }
+
+    /// A power cut can undo that the node deleted or replaced a damaged file.
+    fn find_damage(&self) -> io::Result<()> {
+        for file in chunk_files(&self.env, &self.data_dir())? {
+            let id = chunk_of(&file);
+            if is_damaged(&self.env, &self.data_dir(), id)? {
+                self.damaged.borrow_mut().insert((self.data_disk.get(), id));
+            }
+        }
+        Ok(())
     }
 
     fn damage_any(&self, chosen: u64) -> io::Result<()> {
@@ -481,14 +535,18 @@ impl Node {
         let Some(file) = chosen.checked_rem(files.len() as u64) else {
             return Ok(());
         };
-        flip_a_bit(&self.env, &files[file as usize], chosen >> 8)
+        let file = &files[file as usize];
+        let id = chunk_of(file);
+        self.damaged.borrow_mut().insert((self.data_disk.get(), id));
+        flip_a_bit(&self.env, file, chosen >> 8)
     }
 
     /// Answers clients, over HTTP as well if the node is a gateway.
     async fn answer(&self, running: &Rc<Running>) -> Result<Infallible, Box<dyn Error>> {
         if let Some(gateway) = &self.gateway {
             let (group, chunks) = (Arc::clone(&running.group), Arc::clone(&running.chunks));
-            gateway.start(&self.env, group, chunks).await?;
+            let map = Arc::clone(&running.map);
+            gateway.start(&self.env, group, chunks, map).await?;
         }
         let (sender, mut questions) = mpsc::channel::<Question>(QUESTIONS_AT_ONCE);
         self.questions.replace(Some(sender));
@@ -581,13 +639,26 @@ struct WrongClock {
     until: Duration,
 }
 
+struct FullDisk {
+    node: NodeId,
+    until: Duration,
+}
+
+/// The bytes of a disk that has no room for another chunk.
+const FULL: u64 = 0;
+
 /// The nodes, their network, and what is wrong with either at the moment.
 pub struct Cluster {
     pub nodes: Vec<Rc<Node>>,
     cuts: Vec<Cut>,
     delays: Vec<Delay>,
     wrong_clocks: Vec<WrongClock>,
+    full_disks: Vec<FullDisk>,
     cut_links: BTreeSet<(NodeId, NodeId)>,
+    /// Those that have not joined yet and those that will never return. Nothing happens to them.
+    pub absent: BTreeSet<NodeId>,
+    /// Whether all three metadata nodes have everything, so that one of them could lose its disk.
+    metadata_is_whole: bool,
     /// Until then, node 1 can have the only copy of the group. No node could replace that disk.
     anything_committed: bool,
     pub copies: Option<Copies>,
@@ -639,10 +710,12 @@ impl Cluster {
         Self::start_nodes(sim, FIVE.map(node))
     }
 
-    /// `chunks` are all that the clients will upload.
-    pub fn start_sweeping(
+    /// `chunks` are all that the clients will upload. Only the first five nodes are there from the
+    /// start.
+    pub fn start_sweeping<const SIZE: usize>(
         sim: &mut Sim<'_>,
         seed: u64,
+        nodes: [NodeId; SIZE],
         silence: SilenceLimits,
         sweeping: Sweeping,
         chunks: BTreeSet<ChunkId>,
@@ -653,11 +726,18 @@ impl Cluster {
             silence,
             sweeping,
             mistake: sweeping.mistake_with_list,
+            down: Cell::new(if FIVE.contains(&id) {
+                Duration::ZERO
+            } else {
+                FOREVER
+            }),
             ..Node::new(id, seed)
         };
+        let absent = nodes.iter().filter(|id| !FIVE.contains(id));
         Self {
             copies: Some(Copies::of(chunks)),
-            ..Self::start_nodes(sim, FIVE.map(node))
+            absent: absent.copied().collect(),
+            ..Self::start_nodes(sim, nodes.map(node))
         }
     }
 
@@ -692,7 +772,10 @@ impl Cluster {
             cuts: Vec::new(),
             delays: Vec::new(),
             wrong_clocks: Vec::new(),
+            full_disks: Vec::new(),
             cut_links: BTreeSet::new(),
+            absent: BTreeSet::new(),
+            metadata_is_whole: false,
             anything_committed: false,
             copies: None,
         }
@@ -728,15 +811,60 @@ impl Cluster {
         Rc::clone(self.nodes.iter().find(|node| node.id == id).unwrap())
     }
 
-    pub fn inject(&mut self, sim: &mut Sim<'_>, fault: &Fault) {
+    /// Whether the copies that this permanent fault costs can be spared, if it costs any.
+    pub fn can_bear(&mut self, sim: &Sim<'_>, event: &Event) -> bool {
+        if let Some(copies) = self.copies.as_mut().filter(|copies| copies.are_whole()) {
+            copies.count(sim.elapsed(), &self.nodes);
+        }
+        let present = event.node().filter(|id| !self.absent.contains(id));
+        let Some(node) = present.map(|id| self.node(id)) else {
+            return true;
+        };
+        let metadata_is_safe = match event {
+            Event::ChangeDisk { .. } | Event::Remove { .. } => {
+                !NODES.contains(&node.id) || self.metadata_is_whole
+            }
+            Event::Damage { .. } => {
+                let store = node.store();
+                store.is_some_and(|store| store.counters().chunks > 0)
+            }
+            Event::Crash { .. }
+            | Event::CrashInDiskJob { .. }
+            | Event::Split { .. }
+            | Event::Delay { .. }
+            | Event::WrongClock { .. }
+            | Event::PassTime(_)
+            | Event::Stop { .. }
+            | Event::Join { .. }
+            | Event::FillDisk { .. }
+            | Event::HideFromLeader { .. } => true,
+        };
+        let mut nodes = self.nodes.iter();
+        let has_none_to_come = nodes.all(|node| node.damage.borrow().is_empty());
+        let copies = self.copies.as_ref();
+        metadata_is_safe && has_none_to_come && copies.is_none_or(Copies::are_whole)
+    }
+
+    /// Returns whether anything happened.
+    pub fn inject(&mut self, sim: &mut Sim<'_>, fault: &Fault) -> bool {
         let until = fault.end();
+        let is_about_absent = fault
+            .event
+            .node()
+            .is_some_and(|id| self.absent.contains(&id));
+        if is_about_absent && !matches!(fault.event, Event::Join { .. }) {
+            return false;
+        }
+        let mut has_happened = true;
         match &fault.event {
             Event::Crash { node, crash } => self.crash(sim, &self.node(*node), *crash),
             Event::ChangeDisk { node, disk, crash } => {
                 let node = self.node(*node);
                 self.crash(sim, &node, *crash);
-                if self.anything_committed {
+                has_happened = self.anything_committed;
+                if has_happened {
                     node.data_disk.set(*disk);
+                    self.metadata_is_whole &= !NODES.contains(&node.id);
                     if let Some(copies) = &mut self.copies {
                         copies.lose(node.id);
                     }
@@ -770,14 +898,51 @@ impl Cluster {
                     node.pass_time(*time);
                 }
             }
+            Event::Stop { node, down } => self.node(*node).stopping.set(Some(*down)),
+            Event::Join { node } => {
+                self.absent.remove(node);
+                self.restart(sim, *node);
+            }
+            Event::Remove { node } => {
+                let node = self.node(*node);
+                let crash = Crash {
+                    kind: CrashKind::PowerCut,
+                    down: FOREVER,
+                };
+                self.crash(sim, &node, crash);
+                self.absent.insert(node.id);
+                self.metadata_is_whole &= !NODES.contains(&node.id);
+                if let Some(copies) = &mut self.copies {
+                    copies.lose(node.id);
+                }
+            }
+            Event::FillDisk { node, .. } => {
+                self.node(*node).room.set(FULL);
+                self.restart(sim, *node);
+                self.full_disks.push(FullDisk { node: *node, until });
+            }
+            Event::HideFromLeader { node, .. } => {
+                let leader = self.nodes.iter().find(|node| node.leads());
+                if let Some(leader) = leader.filter(|leader| leader.id != *node) {
+                    let links = vec![(*node, leader.id), (leader.id, *node)];
+                    self.cuts.push(Cut { links, until });
+                }
+            }
+        }
+        if has_happened
+            && fault.event.is_permanent()
+            && let Some(copies) = &mut self.copies
+        {
+            copies.expect_a_loss(sim.elapsed());
         }
         self.set_links(sim);
+        has_happened
     }
 
     /// Call this after every step.
     pub fn watch(&mut self, sim: &mut Sim<'_>) {
         if let Some(copies) = &mut self.copies {
-            copies.step(&self.nodes);
+            copies.step(sim.elapsed(), &self.nodes);
         }
         for node in self.nodes.clone() {
             if let Some(failure) = node.failure.take() {
@@ -789,6 +954,23 @@ impl Cluster {
                     .set(node.disk_jobs_cut_short.get() + 1);
                 self.crash(sim, &node, crash);
             }
+            if node.has_stopped.get() {
+                let crash = Crash {
+                    kind: CrashKind::Kill,
+                    down: node.stopping.get().unwrap_or_default(),
+                };
+                self.crash(sim, &node, crash);
+            }
+        }
+        let is_over = |full: &mut FullDisk| full.until <= sim.elapsed();
+        for full in self.full_disks.extract_if(.., is_over).collect::<Vec<_>>() {
+            self.node(full.node).room.set(u64::MAX);
+            if !self.absent.contains(&full.node) {
+                self.restart(sim, full.node);
+            }
+        }
+        if !self.metadata_is_whole {
+            self.metadata_is_whole = self.has_whole_metadata();
         }
         if !self.anything_committed {
             self.anything_committed = self.nodes.iter().any(|node| node.has_a_map());
@@ -803,6 +985,18 @@ impl Cluster {
             self.wrong_clocks.retain(|wrong| wrong.until > now);
             self.set_clocks();
         }
+    }
+
+    /// Whether all metadata nodes are members of the group and know the same.
+    fn has_whole_metadata(&self) -> bool {
+        let known = NODES.map(|id| {
+            let metadata = self.node(id).metadata.borrow().upgrade()?;
+            Some((metadata.state(), metadata.members()))
+        });
+        let [Some(first), Some(second), Some(third)] = known else {
+            return false;
+        };
+        first == second && second == third && first.1 == only_members(first.0.cluster_map())
     }
 
     fn set_clocks(&self) {
@@ -821,13 +1015,23 @@ impl Cluster {
         }
     }
 
+    fn restart(&mut self, sim: &mut Sim<'_>, node: NodeId) {
+        let crash = Crash {
+            kind: CrashKind::Kill,
+            down: Duration::ZERO,
+        };
+        self.crash(sim, &self.node(node), crash);
+    }
+
     pub fn crash(&mut self, sim: &mut Sim<'_>, node: &Node, crash: Crash) {
         if let Some(copies) = &mut self.copies {
-            copies.count(&self.nodes);
+            copies.count(sim.elapsed(), &self.nodes);
         }
         node.down.set(crash.down);
         node.questions.take();
         node.store.take();
+        node.stopping.take();
+        node.has_stopped.take();
         node.after_disk_job.take();
         if let Some(gateway) = &node.gateway {
             gateway.die();

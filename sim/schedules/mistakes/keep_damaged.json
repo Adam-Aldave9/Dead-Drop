@@ -1,0 +1,283 @@
+{
+  "seed": 245,
+  "faults": [
+    {
+      "at": 2906,
+      "event": {
+        "damage": {
+          "node": 5,
+          "chosen": 86034516582
+        }
+      }
+    },
+    {
+      "at": 4467,
+      "event": {
+        "pass_time": 26400000
+      }
+    },
+    {
+      "at": 4595,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 5,
+          "calls": 349,
+          "crash": {
+            "kind": "kill",
+            "down": 2480
+          }
+        }
+      }
+    },
+    {
+      "at": 4808,
+      "event": {
+        "remove": {
+          "node": 2
+        }
+      }
+    },
+    {
+      "at": 7109,
+      "event": {
+        "pass_time": 1200000
+      }
+    },
+    {
+      "at": 8029,
+      "event": {
+        "change_disk": {
+          "node": 3,
+          "disk": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 5193
+          }
+        }
+      }
+    },
+    {
+      "at": 8166,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "kill",
+            "down": 74
+          }
+        }
+      }
+    },
+    {
+      "at": 9006,
+      "event": {
+        "wrong_clock": {
+          "node": 1,
+          "hours": 6,
+          "lasts": 634
+        }
+      }
+    },
+    {
+      "at": 9986,
+      "event": {
+        "join": {
+          "node": 6
+        }
+      }
+    },
+    {
+      "at": 10928,
+      "event": {
+        "pass_time": 87600000
+      }
+    },
+    {
+      "at": 11062,
+      "event": {
+        "damage": {
+          "node": 2,
+          "chosen": 955045381241
+        }
+      }
+    },
+    {
+      "at": 12032,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 4301
+          }
+        }
+      }
+    },
+    {
+      "at": 12179,
+      "event": {
+        "fill_disk": {
+          "node": 2,
+          "lasts": 4059
+        }
+      }
+    },
+    {
+      "at": 12184,
+      "event": {
+        "damage": {
+          "node": 2,
+          "chosen": 616491190320
+        }
+      }
+    },
+    {
+      "at": 12512,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 5,
+          "calls": 267,
+          "crash": {
+            "kind": "kill",
+            "down": 1556
+          }
+        }
+      }
+    },
+    {
+      "at": 12602,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 6,
+          "calls": 271,
+          "crash": {
+            "kind": "kill",
+            "down": 1427
+          }
+        }
+      }
+    },
+    {
+      "at": 14416,
+      "event": {
+        "pass_time": 88260000
+      }
+    },
+    {
+      "at": 14817,
+      "event": {
+        "change_disk": {
+          "node": 6,
+          "disk": 2,
+          "crash": {
+            "kind": "kill",
+            "down": 7756
+          }
+        }
+      }
+    },
+    {
+      "at": 14883,
+      "event": {
+        "split": {
+          "links": [
+            [
+              6,
+              1
+            ],
+            [
+              1,
+              6
+            ],
+            [
+              6,
+              2
+            ],
+            [
+              2,
+              6
+            ],
+            [
+              6,
+              3
+            ],
+            [
+              3,
+              6
+            ],
+            [
+              6,
+              4
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              6,
+              5
+            ],
+            [
+              5,
+              6
+            ]
+          ],
+          "lasts": 1093
+        }
+      }
+    },
+    {
+      "at": 15074,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 140,
+          "crash": {
+            "kind": "power_cut",
+            "down": 434
+          }
+        }
+      }
+    },
+    {
+      "at": 15566,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 166
+          }
+        }
+      }
+    },
+    {
+      "at": 17777,
+      "event": {
+        "delay": {
+          "nodes": [
+            2,
+            3
+          ],
+          "up_to": 2262,
+          "lasts": 548
+        }
+      }
+    },
+    {
+      "at": 18208,
+      "event": {
+        "damage": {
+          "node": 1,
+          "chosen": 901577441472
+        }
+      }
+    },
+    {
+      "at": 18326,
+      "event": {
+        "pass_time": 89940000
+      }
+    }
+  ]
+}

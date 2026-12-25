@@ -32,6 +32,10 @@ impl DiskCheck {
 
     /// It can be dropped at any time.
     pub async fn keep_checking(&self) -> ! {
+        #[cfg(feature = "sim")]
+        if self.store.mistake() == Some(crate::Mistake::SkipDiskCheck) {
+            std::future::pending::<()>().await;
+        }
         // A node that restarts often would never get to its last chunks from a fixed start.
         let mut last = ChunkId::from_bytes(self.env.random_bytes());
         let mut checked = 0_u64;

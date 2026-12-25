@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
@@ -40,6 +40,16 @@ impl GarbageLimits {
             .fit_together()
             .then_some(limits)
             .ok_or(InvalidGarbageLimits)
+    }
+
+    /// Shorter limits with the same proportions, so that a test need not wait for a day.
+    ///
+    /// What is left for clocks that disagree gets shorter as well, but leaders may still be hours
+    /// apart. This is therefore safe only if all nodes have the same clock.
+    pub fn divided_by(&self, divisor: NonZeroU32) -> Result<Self, InvalidGarbageLimits> {
+        let divided = [self.list, self.upload, self.unused].map(|limit| limit / divisor.get());
+        let [list, upload, unused] = divided;
+        Self::new(list, upload, unused)
     }
 
     /// How old a list of live chunks may get before nothing is deleted with it any more.
@@ -86,6 +96,16 @@ mod tests {
             GarbageLimits::new(most, most, most),
             Err(InvalidGarbageLimits)
         );
+    }
+
+    #[test]
+    fn divided_limits_still_fit_together() {
+        let divided = |by| GarbageLimits::default().divided_by(NonZeroU32::new(by).unwrap());
+        let minutes = |count| HOUR / 60 * count;
+        let expected = GarbageLimits::new(minutes(1), minutes(12), minutes(24));
+        assert_eq!(divided(60), expected);
+        assert_eq!(divided(1), Ok(GarbageLimits::default()));
+        assert!(divided(u32::MAX).is_ok());
     }
 
     #[test]

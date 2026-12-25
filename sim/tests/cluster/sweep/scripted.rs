@@ -54,7 +54,7 @@ fn play(seed: u64, sweeping: Sweeping, test: impl AsyncFnOnce(Library) + 'static
             let data = file(number, SIZE);
             chunks_of(&data).collect::<Vec<_>>()
         });
-        let cluster = Cluster::start_sweeping(sim, seed, silence, sweeping, chunks.collect());
+        let cluster = Cluster::start_sweeping(sim, seed, FIVE, silence, sweeping, chunks.collect());
         output.replace(cluster.copies.as_ref().map(Copies::fewest));
         cluster
     };

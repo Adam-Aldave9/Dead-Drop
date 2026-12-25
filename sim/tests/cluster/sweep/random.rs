@@ -21,17 +21,17 @@ use crate::{
     clients::Clients,
     faults::{self, Event, Fault, LAST},
     gateway::PART,
-    nodes::{Cluster, FIVE, NODES, Running, Sweeping},
-    repair::{EVERY, SOON, all_homes_have, chunks_of},
+    nodes::{Cluster, FIVE, Running, Sweeping},
+    repair::{EVERY, SOON, all_homes_have, chunks_of, is_home},
     uploads::{FOREVER, Putter, file},
 };
 
-const FILES: u64 = 8;
-const CLIENTS: u64 = 3;
-const BLOCK: u64 = 512;
-const POLL: Duration = Duration::from_millis(20);
+pub const FILES: u64 = 8;
+pub const CLIENTS: u64 = 3;
+pub const BLOCK: u64 = 512;
+pub const POLL: Duration = Duration::from_millis(20);
 /// By then, a client that waits for a node has given up.
-const PATIENCE: Duration = Duration::from_secs(150);
+pub const PATIENCE: Duration = Duration::from_secs(150);
 pub const MAIN_TEST: &str = "sweep::random::no_sweep_takes_a_chunk_that_a_video_needs";
 
 /// Often a whole day goes by, because nothing is swept before that. In a third of the runs, one node
@@ -44,25 +44,13 @@ fn draw(seed: u64) -> Vec<Fault> {
         faults::draw_for_five(seed)
     };
     if dice.percent(50) {
-        let fast = dice.number(0..3) as usize;
-        for (node, hours) in [(NODES[fast], 4), (NODES[(fast + 1) % 3], -4)] {
-            let event = Event::WrongClock {
-                node,
-                hours,
-                lasts: LAST,
-            };
-            let at = Duration::ZERO;
-            faults.push(Fault { at, event });
-        }
+        let at = Duration::ZERO;
+        let clocks = faults::disagreeing_clocks(&dice);
+        faults.extend(clocks.map(|event| Fault { at, event }));
     }
     let mut at = dice.millis(2_000..5_000);
     while at < LAST {
-        let minutes = match dice.number(0..100) {
-            0..15 => dice.number(1..60),
-            15..30 => dice.number(60..12 * 60),
-            _ => dice.number(24 * 60..25 * 60),
-        };
-        let event = Event::PassTime(Duration::from_mins(minutes));
+        let event = Event::PassTime(faults::draw_hours(&dice));
         faults.push(Fault { at, event });
         at += dice.millis(500..4_000);
     }
@@ -70,18 +58,27 @@ fn draw(seed: u64) -> Vec<Fault> {
     faults
 }
 
-fn data_of(number: u64) -> Vec<u8> {
+pub fn data_of(number: u64) -> Vec<u8> {
     file(number, PART as usize * (number as usize % 3 + 1) - 300)
 }
 
+/// Of all files.
+pub fn all_chunks() -> BTreeSet<ChunkId> {
+    let chunks = (0..FILES).flat_map(|number| {
+        let data = data_of(number);
+        chunks_of(&data).collect::<Vec<_>>()
+    });
+    chunks.collect()
+}
+
 #[derive(Clone, Copy, Default)]
-struct Planted {
-    in_sweep: Option<Mistake>,
-    in_list: Option<reel_meta::Mistake>,
+pub struct Planted {
+    pub in_sweep: Option<Mistake>,
+    pub in_list: Option<reel_meta::Mistake>,
 }
 
 impl Planted {
-    fn from_env() -> Self {
+    pub fn from_env() -> Self {
         let Ok(name) = env::var("REEL_MISTAKE") else {
             return Self::default();
         };
@@ -97,23 +94,21 @@ impl Planted {
 }
 
 /// A video that no client has deleted, and the number of its file.
-type Uploaded = Rc<RefCell<Vec<(VideoInfo, u64)>>>;
+pub type Uploaded = Rc<RefCell<Vec<(VideoInfo, u64)>>>;
 
-struct Client {
-    dice: Dice,
-    putter: Putter,
-    nodes: Vec<Rc<Node>>,
-    uploaded: Uploaded,
+pub struct Client {
+    pub dice: Dice,
+    pub putter: Putter,
+    pub nodes: Vec<Rc<Node>>,
+    pub uploaded: Uploaded,
 }
 
 impl Client {
     async fn work(&mut self, until: Duration) {
         while turmoil::sim_elapsed().unwrap() < until {
             if self.dice.percent(50) {
-                self.putter.gateway = *self.dice.pick(&FIVE);
-                let number = self.dice.number(0..FILES);
-                let video = self.putter.put(&data_of(number)).await;
-                self.uploaded.borrow_mut().push((video, number));
+                let gateway = *self.dice.pick(&FIVE);
+                self.upload(&[gateway]).await;
             } else {
                 self.delete().await;
             }
@@ -122,8 +117,15 @@ impl Client {
         }
     }
 
+    pub async fn upload(&self, gateways: &[NodeId]) {
+        let (number, putter) = (self.dice.number(0..FILES), &self.putter);
+        if let Some(video) = putter.put_through(gateways, &data_of(number)).await {
+            self.uploaded.borrow_mut().push((video, number));
+        }
+    }
+
     /// Asks one node after another until one of them answers.
-    async fn delete(&self) {
+    pub async fn delete(&self) {
         let count = self.uploaded.borrow().len() as u64;
         if count == 0 {
             return;
@@ -163,13 +165,10 @@ fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
         longest_wait: Duration::from_millis(*dice.pick(&[0, 4, 40])),
         ..Sweeping::default()
     };
-    let all = (0..FILES).flat_map(|number| {
-        let data = data_of(number);
-        chunks_of(&data).collect::<Vec<_>>()
-    });
-    let all: BTreeSet<_> = all.collect();
+    let all = all_chunks();
     let silence = crate::short_silence();
-    let mut cluster = Cluster::start_sweeping(&mut sim, run.seed, silence, sweeping, all.clone());
+    let mut cluster =
+        Cluster::start_sweeping(&mut sim, run.seed, FIVE, silence, sweeping, all.clone());
     let (fewest, deleted) = {
         let copies = cluster.copies.as_ref().unwrap();
         (copies.fewest(), copies.deleted())
@@ -228,8 +227,9 @@ fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
     deleted_before_the_end.unwrap_or_default()
 }
 
-/// Every chunk of a video is on its three homes, and a day later no node has any other.
-async fn check_the_end(
+/// Every chunk of a video is on its three homes, and a day later no node has any other. `nodes` are
+/// those that are left.
+pub async fn check_the_end(
     env: Env,
     nodes: Vec<Rc<Node>>,
     all: BTreeSet<ChunkId>,
@@ -255,21 +255,33 @@ async fn check_the_end(
         node.pass_time(HOUR * 24);
     }
     let start = env.clock.instant();
-    // A message of an upload can still have been on its way, and then its chunks are younger.
-    let is_left = |id: &ChunkId| {
-        let mut stores = nodes.iter().filter_map(|node| node.store());
-        stores.any(|store| store.unused_for(*id) >= Some(HOUR * 24))
+    // A message of an upload or a repair can still have been on its way, and then its chunks are
+    // younger.
+    let is_old = |node: &Node, id: &ChunkId| {
+        let store = node.store();
+        store.is_some_and(|store| store.unused_for(*id) >= Some(HOUR * 24))
     };
+    let is_left = |id: &ChunkId| nodes.iter().any(|node| is_old(node, id));
     while all.difference(&live).any(is_left) {
         let waited = env.clock.instant() - start;
         assert!(waited < EVERY + SOON * 3, "rule 8: a dead chunk is left");
+        env.clock.sleep(POLL).await;
+    }
+    let has_moved = |id: &ChunkId| {
+        let is_left =
+            |node: &Rc<Node>| !is_home(node.id, *id, state.cluster_map()) && is_old(node, id);
+        nodes.iter().any(is_left)
+    };
+    while live.iter().any(has_moved) {
+        let waited = env.clock.instant() - start;
+        assert!(waited < EVERY * 2 + SOON * 3, "a moved copy is left");
         env.clock.sleep(POLL).await;
     }
     assert!(all_homes_have(&nodes, state.cluster_map(), &live).await);
     for (number, (video, file)) in uploaded.iter().enumerate() {
         let putter = Putter {
             env: env.clone(),
-            gateway: FIVE[number % FIVE.len()],
+            gateway: nodes[number % nodes.len()].id,
         };
         assert!(putter.play(video).await == data_of(*file), "{video:?}");
     }

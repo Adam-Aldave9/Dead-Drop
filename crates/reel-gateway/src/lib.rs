@@ -1,12 +1,14 @@
-//! The HTTP API. It reaches chunks, metadata and the cluster only through their traits, so it
-//! never needs to know how many nodes are behind them.
+//! The HTTP API and the web page. They reach chunks, metadata and the cluster only through their
+//! traits, so they never need to know how many nodes are behind them.
 
 mod cluster;
 mod error;
 mod playback;
 mod range;
+mod readiness;
 mod uploads;
 mod videos;
+mod web_page;
 
 use std::sync::Arc;
 
@@ -15,10 +17,12 @@ use axum::{
     routing::{get, post, put},
 };
 use reel_env::Env;
+use reel_rpc::KnownMap;
 use reel_types::{Chunks, Cluster, Metadata};
 use tokio::sync::Semaphore;
 
 use error::ApiError;
+pub use web_page::{WebPage, WebPageError};
 
 /// More uploads than this wait for their turn.
 const PARTS_IN_MEMORY: usize = 32;
@@ -29,6 +33,8 @@ struct Gateway {
     chunks: Arc<dyn Chunks>,
     metadata: Arc<dyn Metadata>,
     cluster: Arc<dyn Cluster>,
+    map: Arc<KnownMap>,
+    web_page: Arc<WebPage>,
     part_size: u32,
     part_slots: Arc<Semaphore>,
 }
@@ -39,6 +45,8 @@ pub fn router(
     chunks: Arc<dyn Chunks>,
     metadata: Arc<dyn Metadata>,
     cluster: Arc<dyn Cluster>,
+    map: Arc<KnownMap>,
+    web_page: WebPage,
     part_size: u32,
 ) -> Router {
     Router::new()
@@ -49,13 +57,16 @@ pub fn router(
         .route("/v1/videos/{id}", get(videos::show).delete(videos::delete))
         .route("/v1/videos/{id}/original", get(videos::original))
         .route("/v1/cluster", get(cluster::show))
-        .fallback(async || ApiError::NoSuchAddress)
+        .route("/readyz", get(readiness::show))
+        .fallback(web_page::show)
         .method_not_allowed_fallback(async || ApiError::WrongMethod)
         .with_state(Gateway {
             env,
             chunks,
             metadata,
             cluster,
+            map,
+            web_page: Arc::new(web_page),
             part_size,
             part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),
         })

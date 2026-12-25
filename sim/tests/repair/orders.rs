@@ -26,15 +26,17 @@ enum Order {
     AskedTooEarly,
     HomesThatReturn,
     AHomeWithoutACopy,
+    OldAges,
 }
 
-const ORDERS: [Order; 6] = [
+const ORDERS: [Order; 7] = [
     Order::AskedThenUsed,
     Order::AnsweredLate,
     Order::UsedThenAsked,
     Order::AskedTooEarly,
     Order::HomesThatReturn,
     Order::AHomeWithoutACopy,
+    Order::OldAges,
 ];
 
 impl Script {
@@ -58,6 +60,14 @@ impl Script {
 
     pub fn release(&self) {
         self.log.held.lock().unwrap().clear();
+    }
+
+    async fn restart(&self, node: u64) {
+        self.act(Act::Kill(node));
+        self.wait(POLL).await;
+        self.act(Act::Start(node));
+        let runs = || self.node(node).running.borrow().is_some();
+        self.until(SOON, "the node runs again", runs).await;
     }
 
     async fn play_order(&self, order: Order, id: ChunkId, ranked: &[u64]) {
@@ -132,10 +142,25 @@ impl Script {
                 assert!(!self.node(b).has(id) && !self.node(c).has(id));
                 for home in [b, c] {
                     self.node(home).capacity.set(NO_LIMIT);
-                    self.act(Act::Kill(home));
-                    self.wait(POLL).await;
-                    self.act(Act::Start(home));
+                    self.restart(home).await;
                 }
+            }
+            Order::OldAges => {
+                self.leader.says(1, [id]);
+                self.wait(EVERY + MOMENT).await;
+                self.node(a).is_stopping.set(true);
+                let has_stopped = || !self.node(a).is_stopping.get();
+                self.until(SOON, "the ages are saved", has_stopped).await;
+                self.restart(a).await;
+                assert!(self.node(a).unused_for(id) >= Some(UNUSED));
+                self.confirm(a, id).await;
+                self.confirm(b, id).await;
+                // From before the new video.
+                self.leader.says(2, []);
+                self.restart(a).await;
+                self.wait(MOMENT).await;
+                self.leader.says(3, [id]);
+                self.sweep(c, id).await;
             }
         }
         self.wait(MOMENT).await;
@@ -162,7 +187,7 @@ fn run(order: Order, seed: u64, mistake: Option<Mistake>) -> usize {
         | Order::AnsweredLate
         | Order::UsedThenAsked
         | Order::AskedTooEarly => &ranked[..4],
-        Order::HomesThatReturn => &ranked[..3],
+        Order::HomesThatReturn | Order::OldAges => &ranked[..3],
         Order::AHomeWithoutACopy => {
             setup.full = ranked[1..3].iter().copied().collect();
             &[ranked[0], ranked[3]][..]
@@ -201,18 +226,24 @@ fn no_order_of_events_costs_a_chunk_its_safe_copies() {
 fn victims(mistake: Mistake) -> &'static [Order] {
     match mistake {
         // Moved copies have nothing to do with it.
-        Mistake::SweepAnyAge | Mistake::SweepWithOldList | Mistake::SweepAfterOneLook => &[],
+        Mistake::SweepAnyAge
+        | Mistake::SweepWithOldList
+        | Mistake::SweepAfterOneLook
+        | Mistake::KeepDamaged
+        | Mistake::SkipDiskCheck => &[],
         Mistake::MoveWithoutAsking => &[Order::AHomeWithoutACopy],
         Mistake::MoveAnyAge => &[Order::UsedThenAsked, Order::HomesThatReturn],
         Mistake::AskTooEarly => &[Order::AskedTooEarly],
         Mistake::SkipSecondLook => &[Order::AskedThenUsed, Order::AnsweredLate],
+        Mistake::KeepAges => &[Order::OldAges],
     }
 }
 
 #[test]
-fn every_mistake_with_a_moved_copy_is_noticed() {
+fn every_mistake_with_a_moved_copy_or_an_age_is_noticed() {
     let runs: Vec<_> = Mistake::DECISIONS
         .into_iter()
+        .chain([Mistake::KeepAges])
         .flat_map(|mistake| victims(mistake).iter().map(move |order| (mistake, *order)))
         .flat_map(|(mistake, order)| (1..=5).map(move |seed| (mistake, order, seed)))
         .collect();

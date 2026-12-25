@@ -15,6 +15,7 @@ export function Player({ video }: { video: Video }) {
   const [hasPicture, setHasPicture] = useState(true);
   const player = useRef<HTMLVideoElement>(null);
   const retries = useRef(0);
+  const isSilent = useRef(false);
   const stopped = useRef({ at: 0, wasPlaying: false, hadLoaded: false });
 
   async function recover({ error, readyState, currentTime, paused }: HTMLVideoElement) {
@@ -26,8 +27,9 @@ export function Player({ video }: { video: Video }) {
     }
     const answer = await showVideo(video.id);
     const isCut =
-      error?.code === MediaError.MEDIA_ERR_NETWORK ||
-      (error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
+      !error ||
+      error.code === MediaError.MEDIA_ERR_NETWORK ||
+      (error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
         stopped.current.hadLoaded);
 
     let reason = "This browser cannot play the format of this video.";
@@ -49,7 +51,15 @@ export function Player({ video }: { video: Video }) {
     }
     retries.current += 1;
     setIsRetrying(true);
-    setTimeout(() => player.current?.load(), RETRY_PAUSE);
+    setTimeout(() => player.current?.load(), error ? RETRY_PAUSE : 0);
+  }
+
+  /** A gateway can vanish without closing its connections. The browser would wait for it forever. */
+  function recoverFromSilence(player: HTMLVideoElement) {
+    if (isSilent.current && player.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+      isSilent.current = false;
+      void recover(player);
+    }
   }
 
   function resume(player: HTMLVideoElement) {
@@ -76,6 +86,14 @@ export function Player({ video }: { video: Video }) {
           controls
           onLoadedMetadata={(event) => resume(event.currentTarget)}
           onError={(event) => void recover(event.currentTarget)}
+          onProgress={() => {
+            isSilent.current = false;
+          }}
+          onStalled={(event) => {
+            isSilent.current = true;
+            recoverFromSilence(event.currentTarget);
+          }}
+          onWaiting={(event) => recoverFromSilence(event.currentTarget)}
         />
       )}
       {isRetrying && (

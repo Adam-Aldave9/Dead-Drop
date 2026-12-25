@@ -19,11 +19,12 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::{DirEntry, Disk, Env, File, Lock};
-use reel_storage::{ChunkStore, DataDir};
+use reel_storage::{ChunkStore, DataDir, Decision, Deletion};
 use reel_types::{ChunkId, Chunks, NodeChunks, StoreError};
 use tokio::{sync::Barrier, task::JoinSet};
 
 const THREADS: usize = 4;
+const OLD: Duration = Duration::from_hours(24);
 
 #[derive(Debug, Clone, Copy)]
 enum Call {
@@ -32,6 +33,8 @@ enum Call {
     Have,
     Get,
     Delete,
+    /// Deletes the chunk only if no upload has used it for [`OLD`].
+    DeleteOld,
 }
 
 /// What a call says about the chunk.
@@ -57,7 +60,9 @@ fn chunk() -> (ChunkId, Bytes) {
 
 async fn open(env: Env, folder: &Path) -> ChunkStore {
     let data_dir = DataDir::open(env, folder.to_owned()).await.unwrap();
-    ChunkStore::open(data_dir, u64::MAX).await.unwrap()
+    ChunkStore::open(data_dir, u64::MAX, Deletion::Delete)
+        .await
+        .unwrap()
 }
 
 async fn make(store: &ChunkStore, call: Call) -> Effect {
@@ -88,8 +93,19 @@ async fn make(store: &ChunkStore, call: Call) -> Effect {
             Err(error) => panic!("{error:?}"),
         },
         Call::Delete => {
-            store.delete(id).await.unwrap();
+            assert!(store.delete_if(id, |_| Decision::Delete).await.unwrap());
             Effect::Deletes
+        }
+        Call::DeleteOld => {
+            let decide = |unused_for| match unused_for {
+                Some(unused_for) if unused_for >= OLD => Decision::Delete,
+                Some(_) | None => Decision::Keep,
+            };
+            if store.delete_if(id, decide).await.unwrap() {
+                Effect::Deletes
+            } else {
+                finds(store.unused_for(id).is_some())
+            }
         }
     }
 }
@@ -183,7 +199,7 @@ async fn nobody_is_told_of_a_chunk_that_was_already_deleted() {
     }
 }
 
-/// Stops the next thread that opens a chunk, until it is told to go on.
+/// Stops the next thread that has opened a chunk, until it is told to go on.
 struct PausingDisk {
     disk: Arc<dyn Disk>,
     armed: AtomicBool,
@@ -204,11 +220,12 @@ impl PausingDisk {
 
 impl Disk for PausingDisk {
     fn open(&self, path: &Path) -> io::Result<Box<dyn File>> {
+        let file = self.disk.open(path);
         if path.ends_with(chunk().0.to_string()) && self.armed.swap(false, Ordering::SeqCst) {
             self.paused.wait();
             self.go_on.wait();
         }
-        self.disk.open(path)
+        file
     }
 
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn File>> {
@@ -248,7 +265,6 @@ impl Disk for PausingDisk {
 /// is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_overtakes_the_write_of_a_chunk() {
-    const OLD: Duration = Duration::from_hours(24);
     let folder = tempfile::tempdir().unwrap();
     let ages = folder.path().join("ages.json");
     let (id, _) = chunk();
@@ -258,6 +274,7 @@ async fn nothing_overtakes_the_write_of_a_chunk() {
         Some(Call::Confirm),
         Some(Call::Have),
         Some(Call::Delete),
+        Some(Call::DeleteOld),
         None,
     ] {
         let file = Env::real().disk.open_or_create(&ages).unwrap();
@@ -292,7 +309,9 @@ async fn nothing_overtakes_the_write_of_a_chunk() {
 
         let expected = match call {
             Some(Call::Delete) => Some(Effect::Deletes),
-            Some(Call::Put | Call::Confirm | Call::Have | Call::Get) => Some(Effect::FindsIt),
+            Some(Call::Put | Call::Confirm | Call::Have | Call::Get | Call::DeleteOld) => {
+                Some(Effect::FindsIt)
+            }
             None => None,
         };
         assert_eq!(effect.await.unwrap(), expected);
@@ -300,5 +319,73 @@ async fn nothing_overtakes_the_write_of_a_chunk() {
         let store = open(Env::real(), folder.path()).await;
         assert!(store.unused_for(id) < Some(OLD), "{call:?}");
         make(&store, Call::Put).await;
+    }
+}
+
+/// An upload uses the chunk after the node has decided to delete it, but before it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_overtakes_the_deletion_of_a_chunk() {
+    let folder = tempfile::tempdir().unwrap();
+    let env = Env::real();
+    let store = open(env.clone(), folder.path()).await;
+    let (id, _) = chunk();
+    for (call, expected) in [
+        (Call::Put, Effect::Stores),
+        (Call::Confirm, Effect::FindsNothing),
+        (Call::Have, Effect::FindsNothing),
+    ] {
+        make(&store, Call::Put).await;
+        let [decided, go_on] = [(); 2].map(|()| Arc::new(std::sync::Barrier::new(2)));
+        let (deciding, waiting) = (Arc::clone(&decided), Arc::clone(&go_on));
+        let deleter = store.clone();
+        let deleted = tokio::spawn(async move {
+            let decide = move |_| {
+                deciding.wait();
+                waiting.wait();
+                Decision::Delete
+            };
+            deleter.delete_if(id, decide).await
+        });
+        env.blocking(move || decided.wait()).await.unwrap();
+        let other = store.clone();
+        let effect = tokio::spawn(async move { make(&other, call).await });
+        env.clock.sleep(Duration::from_millis(50)).await;
+        let waits = !effect.is_finished();
+        go_on.wait();
+        assert!(deleted.await.unwrap().unwrap());
+        assert!(waits, "{call:?} did not wait");
+        assert_eq!(effect.await.unwrap(), expected, "{call:?}");
+        let is_stored = expected == Effect::Stores;
+        assert_eq!(store.have(vec![id]).await.unwrap(), [is_stored]);
+        assert_eq!(store.get(id).await.is_ok(), is_stored);
+    }
+}
+
+/// The reader still has the damaged file open when a good one takes its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_good_copy_is_not_moved_away_by_somebody_who_saw_the_damaged_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let disk = Arc::new(PausingDisk::new());
+    let mut env = Env::real();
+    env.disk = Arc::clone(&disk) as Arc<_>;
+    let store = open(env.clone(), folder.path()).await;
+    let (id, data) = chunk();
+    for _ in 0..5 {
+        make(&store, Call::Put).await;
+        let name = id.to_string();
+        let path = folder.path().join("chunks").join(&name[..2]).join(name);
+        let file = env.disk.open_or_create(&path).unwrap();
+        file.write_at(500, &[data[500] ^ 1]).unwrap();
+
+        disk.armed.store(true, Ordering::SeqCst);
+        let reader = store.clone();
+        let read = tokio::spawn(async move { reader.get(id).await });
+        let paused = Arc::clone(&disk);
+        env.blocking(move || paused.paused.wait()).await.unwrap();
+        make(&store, Call::Put).await;
+        disk.go_on.wait();
+        assert_eq!(read.await.unwrap().unwrap(), data);
+        assert_eq!(make(&store, Call::Have).await, Effect::FindsIt);
+        assert_eq!(make(&store, Call::Get).await, Effect::FindsIt);
     }
 }

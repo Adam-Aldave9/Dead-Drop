@@ -1,12 +1,15 @@
 use std::{array, iter, time::Duration};
 
 use reel_env::Env;
-use reel_types::api::{ClusterStatus, Health, NodeStatus};
+use reel_types::{
+    Missing,
+    api::{ClusterStatus, Health, NodeStatus},
+};
 
 use crate::{Gateways, StatusError, client::Client};
 
 const STATUS_PATH: &str = "/v1/cluster";
-const COLUMNS: usize = 8;
+const COLUMNS: usize = 9;
 const HEADINGS: [&str; COLUMNS] = [
     "NODE",
     "STATE",
@@ -14,6 +17,7 @@ const HEADINGS: [&str; COLUMNS] = [
     "LAST CHECK-IN",
     "CHUNKS",
     "STORED",
+    "MISSING",
     "READS IN 10 S",
     "CLOCK",
 ];
@@ -60,6 +64,13 @@ pub fn table(status: &ClusterStatus) -> String {
         let cells = rows.iter().map(|row| row[column].chars().count());
         cells.max().unwrap_or_default()
     });
+    let Missing { copies, lost } = status.missing;
+    if copies > 0 {
+        text += &format!("missing copies: {copies}\n");
+    }
+    if lost > 0 {
+        text += &format!("ALERT: missing copies that no other node can supply: {lost}\n");
+    }
     text.push('\n');
     for row in &rows {
         let cells = row.iter().zip(widths).enumerate();
@@ -92,6 +103,8 @@ fn row(status: &ClusterStatus, node: &NodeStatus) -> [String; COLUMNS] {
             format!("{} ago", time(last.millis_ago)),
             last.chunks.to_string(),
             size(last.bytes),
+            last.missing
+                .map_or_else(nothing, |missing| missing.copies.to_string()),
             last.recent_reads.to_string(),
             if status.leader == Some(node.id) {
                 nothing()
@@ -105,7 +118,7 @@ fn row(status: &ClusterStatus, node: &NodeStatus) -> [String; COLUMNS] {
             },
         ],
     };
-    let [last_check_in, chunks, stored, reads, clock] = numbers;
+    let [last_check_in, chunks, stored, missing, reads, clock] = numbers;
     [
         node.id.to_string(),
         health.into(),
@@ -113,6 +126,7 @@ fn row(status: &ClusterStatus, node: &NodeStatus) -> [String; COLUMNS] {
         last_check_in,
         chunks,
         stored,
+        missing,
         reads,
         clock,
     ]
@@ -162,29 +176,62 @@ mod tests {
             bytes: chunks * 4_194_304,
             recent_reads: chunks / 10,
             clock_ahead_millis,
+            missing: (chunks > 0).then_some(Missing::default()),
         };
-        let status = ClusterStatus {
-            epoch: Epoch::new(3),
-            leader: Some(NodeId::new(1)),
-            nodes: vec![
+        let status = ClusterStatus::new(
+            Epoch::new(3),
+            Some(NodeId::new(1)),
+            vec![
                 node(1, Health::Responding, Some(last(412, 120, 0))),
                 node(2, Health::Responding, Some(last(0, 0, -7_200_000))),
                 node(3, Health::NotResponding, Some(last(75_000, 1_200, 3))),
                 node(4, Health::Down, None),
                 node(10, Health::Unknown, None),
             ],
-        };
+        );
         let expected = "\
 epoch 3, node 1 leads
 
-NODE  STATE           ADDRESS        LAST CHECK-IN  CHUNKS    STORED  READS IN 10 S   CLOCK
-1     responding      reeld-1:9000      412 ms ago     120  503.3 MB             12       -
-2     responding      reeld-2:9000        0 ms ago       0       0 B              0  -2.0 h
-3     not responding  reeld-3:9000     1.2 min ago    1200    5.0 GB            120   +3 ms
-4     down            reeld-4:9000               -       -         -              -       -
-10    unknown         reeld-10:9000              -       -         -              -       -
+NODE  STATE           ADDRESS        LAST CHECK-IN  CHUNKS    STORED  MISSING  READS IN 10 S   CLOCK
+1     responding      reeld-1:9000      412 ms ago     120  503.3 MB        0             12       -
+2     responding      reeld-2:9000        0 ms ago       0       0 B        -              0  -2.0 h
+3     not responding  reeld-3:9000     1.2 min ago    1200    5.0 GB        0            120   +3 ms
+4     down            reeld-4:9000               -       -         -        -              -       -
+10    unknown         reeld-10:9000              -       -         -        -              -       -
 ";
         assert_eq!(table(&status), expected);
+    }
+
+    #[test]
+    fn a_table_begins_with_what_is_missing() {
+        let table = |copies, lost| {
+            let last_check_in = CheckInStatus {
+                millis_ago: 0,
+                chunks: 0,
+                bytes: 0,
+                recent_reads: 0,
+                clock_ahead_millis: 0,
+                missing: Some(Missing { copies, lost }),
+            };
+            let nodes = [1, 2].map(|id| node(id, Health::Responding, Some(last_check_in)));
+            table(&ClusterStatus::new(
+                Epoch::new(3),
+                Some(NodeId::new(1)),
+                nodes.into(),
+            ))
+        };
+        let beginning = |copies, lost| {
+            let table = table(copies, lost);
+            let (beginning, _) = table.split_once("\n\n").unwrap();
+            beginning.to_owned()
+        };
+        assert_eq!(beginning(0, 0), "epoch 3, node 1 leads");
+        assert_eq!(beginning(5, 0), "epoch 3, node 1 leads\nmissing copies: 10");
+        assert_eq!(
+            beginning(5, 1),
+            "epoch 3, node 1 leads\nmissing copies: 10\n\
+             ALERT: missing copies that no other node can supply: 2"
+        );
     }
 
     #[test]

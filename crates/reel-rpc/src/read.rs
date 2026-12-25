@@ -9,7 +9,7 @@ use reel_types::{ChunkId, NodeId, StoreError};
 use tokio::sync::Notify;
 use tracing::{debug, warn};
 
-use crate::RemoteChunks;
+use crate::{RemoteChunks, cluster_chunks::HOMES};
 
 /// If nothing arrives for this long, another node is asked as well.
 const PATIENCE: Duration = Duration::from_millis(150);
@@ -25,13 +25,24 @@ pub(crate) struct Candidate<C> {
     pub(crate) running_calls: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Place {
     Home,
     /// Further down in the ranking. It can have a copy from when the cluster map was another.
     Other,
     /// Marked Down on the cluster map. It may only be the leader that cannot reach it.
     Down,
+}
+
+impl Place {
+    /// `rank` counts from zero.
+    pub(crate) fn of(rank: usize) -> Self {
+        if rank < HOMES {
+            Self::Home
+        } else {
+            Self::Other
+        }
+    }
 }
 
 /// Puts the nodes, which come in the order of their rank, in the order in which to ask them.
@@ -55,8 +66,9 @@ pub(crate) fn line_up<C>(nodes: &mut [Candidate<C>], mut draw: impl FnMut() -> u
     }
 }
 
-/// Asks one node after another and returns the first good copy. A node that fails gets a second
-/// chance after all the others, because it may only have restarted.
+/// Asks one node after another and returns the first good copy. Each gets a second chance after all
+/// the others: one that failed may only have restarted, and one without a copy may have got it from
+/// a node that then deleted its own.
 pub(crate) async fn first_good_copy(
     env: &Env,
     chunk: ChunkId,
@@ -85,16 +97,16 @@ pub(crate) async fn first_good_copy(
                 let Some((node, client, is_first, result)) = read else {
                     return Err(failure);
                 };
+                if is_first && result.is_err() {
+                    line.push_back((node, client, false));
+                }
                 match result {
                     Ok(data) => return Ok(data),
                     Err(StoreError::NotFound(_)) => debug!(%chunk, %node, "a node has no copy"),
                     Err(error) => {
                         let reason = &error as &dyn Error;
                         warn!(%chunk, %node, error = reason, "a node did not give a chunk");
-                        client.note_failure(env.clock.instant());
-                        if is_first {
-                            line.push_back((node, client, false));
-                        }
+                        client.failed_read.note(env.clock.instant());
                         // An unreachable node may have a good copy, so it is worth asking again.
                         if !matches!(failure, StoreError::Unavailable(_)) {
                             failure = error;
@@ -108,7 +120,7 @@ pub(crate) async fn first_good_copy(
             () = env.clock.sleep(PATIENCE), if !line.is_empty() => {
                 if let Some((node, client)) = newest {
                     debug!(%chunk, %node, "a node is slow to give a chunk");
-                    client.note_failure(env.clock.instant());
+                    client.failed_read.note(env.clock.instant());
                 }
                 is_next_due = true;
             }

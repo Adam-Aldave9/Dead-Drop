@@ -77,6 +77,7 @@ impl DataDir {
             data_dir.replace(&data_dir.format_path(), &format)?;
         }
         ensure_folder(disk.as_ref(), &data_dir.chunks())?;
+        ensure_folder(disk.as_ref(), &data_dir.bad())?;
         data_dir.sync()?;
         Ok(data_dir)
     }
@@ -115,6 +116,11 @@ impl DataDir {
 
     pub(crate) fn chunks(&self) -> PathBuf {
         self.root.join("chunks")
+    }
+
+    /// Damaged chunks, each under its old name.
+    pub(crate) fn bad(&self) -> PathBuf {
+        self.root.join("bad")
     }
 
     /// Leaves the target whole at every moment. It is durable only after the caller

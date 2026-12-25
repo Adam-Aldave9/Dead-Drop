@@ -3,6 +3,7 @@
 pub mod api;
 mod cluster;
 mod id;
+mod limits;
 mod live_list;
 mod log;
 mod object;
@@ -10,12 +11,13 @@ mod store;
 mod time;
 
 pub use cluster::{
-    CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, News, Node, NodeState,
+    CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Missing, News, Node, NodeState,
 };
 pub use id::{
     ChunkId, Epoch, InstanceId, InvalidId, LogPosition, NodeId, ObjectId, RequestId, UploadId,
     VideoId,
 };
+pub use limits::{GarbageLimits, InvalidGarbageLimits};
 pub use live_list::LiveList;
 pub use log::{Command, Entry, MapChange};
 pub use object::{ChunkSlice, InvalidObject, MAX_CHUNK_SIZE, MAX_CHUNKS, Object, OutOfBounds};

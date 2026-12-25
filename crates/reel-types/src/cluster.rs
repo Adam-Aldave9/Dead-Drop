@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter::Sum,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +68,26 @@ pub struct Counters {
     pub bytes: u64,
     /// The chunks that it has handed out since it started.
     pub reads: u64,
+    /// `None` until it has compared its disk with the list of live chunks.
+    pub missing: Option<Missing>,
+}
+
+/// The copies that should be on a node, or on all of them together, and are not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missing {
+    pub copies: u64,
+    /// The part of them that cannot be fetched, because no other node that answers has the chunk.
+    /// Each chunk counts once for every node that lacks it.
+    pub lost: u64,
+}
+
+impl Sum for Missing {
+    fn sum<I: Iterator<Item = Self>>(parts: I) -> Self {
+        parts.fold(Self::default(), |total, part| Self {
+            copies: total.copies.saturating_add(part.copies),
+            lost: total.lost.saturating_add(part.lost),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

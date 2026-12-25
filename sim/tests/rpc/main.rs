@@ -36,7 +36,7 @@ use reel_rpc::{
     RemoteMetadata, RemoteRaft, RpcError, Services,
 };
 use reel_sim::trace;
-use reel_storage::{ChunkStore, DataDir};
+use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, LiveList,
     LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, News, NodeChunks, NodeId, Object,
@@ -46,6 +46,7 @@ use reel_types::{
 use tokio::sync::Notify;
 use turmoil::Sim;
 
+use cluster_chunks::assert_unavailable;
 use json_metadata::JsonMetadata;
 
 const NODE: &str = "node:9000";
@@ -62,7 +63,8 @@ async fn open_stores(env: &Env, capacity: u64) -> (Arc<ChunkStore>, Arc<JsonMeta
     }
     env.disk.sync_dir(Path::new("/")).unwrap();
     let data_dir = DataDir::open(env.clone(), ROOT.into()).await.unwrap();
-    let chunks = ChunkStore::open(data_dir, capacity).await.unwrap();
+    let chunks = ChunkStore::open(data_dir, capacity, Deletion::Off);
+    let chunks = chunks.await.unwrap();
     let metadata = JsonMetadata::open(env.clone());
     (Arc::new(chunks), Arc::new(metadata))
 }
@@ -90,7 +92,7 @@ fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64) {
                     live_lists: Arc::new(Silent),
                     raft: Arc::new(Echo),
                 }),
-                map: no_map(),
+                map: heard(ClusterMap::default()),
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
         }
@@ -101,8 +103,19 @@ fn caller() -> Env {
     Env::simulated(2, SimDisk::new())
 }
 
+/// Of a node that has just started.
 fn no_map() -> Arc<KnownMap> {
     Arc::new(KnownMap::new(caller()))
+}
+
+/// Of a node that has this map from the leader.
+fn heard(map: ClusterMap) -> Arc<KnownMap> {
+    let known = no_map();
+    known.hear(News {
+        newer_map: Some(map),
+        ..News::default()
+    });
+    known
 }
 
 fn identity() -> Identity {
@@ -383,7 +396,7 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
                 live_lists: Arc::new(Silent),
                 raft: Arc::new(Silent),
             }),
-            map: no_map(),
+            map: heard(ClusterMap::default()),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
         Ok(reel_rpc::serve(connections, services, pending()).await?)
@@ -445,7 +458,7 @@ fn a_node_whose_disk_hangs_keeps_only_so_many_chunks_in_memory() {
                     live_lists: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
-                map: no_map(),
+                map: heard(ClusterMap::default()),
             };
             let connections = accept(&Env::simulated(1, SimDisk::new())).await;
             Ok(reel_rpc::serve(connections, services, pending()).await?)
@@ -516,9 +529,7 @@ fn call_with_maps(node: Arc<KnownMap>, test: impl AsyncFnOnce(Env) + 'static) {
 
 #[test]
 fn a_caller_with_an_old_map_gets_the_new_one_in_one_round_trip() {
-    let nodes = no_map();
-    nodes.learn(map_of(2));
-    call_with_maps(nodes, async |env| {
+    call_with_maps(heard(map_of(2)), async |env| {
         for size in [100, MAX_CHUNK_SIZE as usize] {
             let map = no_map();
             map.learn(map_of(1));
@@ -545,9 +556,7 @@ fn a_caller_with_an_old_map_gets_the_new_one_in_one_round_trip() {
 #[test]
 fn a_node_resets_no_call_when_it_refuses_an_old_map() {
     let frames = trace::logged("off,h2::codec=debug", || {
-        let nodes = no_map();
-        nodes.learn(map_of(2));
-        call_with_maps(nodes, async |env| {
+        call_with_maps(heard(map_of(2)), async |env| {
             let chunks = RemoteChunks::new(env, NODE, no_map()).unwrap();
             let (id, data) = data(MAX_CHUNK_SIZE as usize, 1);
             let refused = rpc_error(chunks.put(id, data).await);
@@ -561,8 +570,7 @@ fn a_node_resets_no_call_when_it_refuses_an_old_map() {
 
 #[test]
 fn a_node_with_an_old_map_fetches_the_new_one_before_it_answers() {
-    let nodes = no_map();
-    nodes.learn(map_of(1));
+    let nodes = heard(map_of(1));
     let fetched = Arc::clone(&nodes);
     call_with_maps(nodes, async move |env| {
         let map = no_map();
@@ -594,11 +602,45 @@ fn a_node_with_an_old_map_fetches_the_new_one_before_it_answers() {
     });
 }
 
+/// Its map may be older than the one that it acted on before.
+#[test]
+fn a_node_that_has_just_started_only_reads_until_it_hears_from_the_leader() {
+    let nodes = no_map();
+    nodes.learn(map_of(1));
+    let restarted = Arc::clone(&nodes);
+    call_with_maps(nodes, async move |env| {
+        let map = heard(map_of(1));
+        let chunks = RemoteChunks::new(env.clone(), NODE, Arc::clone(&map)).unwrap();
+        let (id, data) = data(100, 1);
+        assert_unavailable(chunks.put(id, data.clone()).await);
+        assert_unavailable(chunks.confirm(vec![id]).await);
+        let start = env.clock.instant();
+        let missing = chunks.get(id).await;
+        assert!(matches!(missing, Err(StoreError::NotFound(_))));
+        assert_eq!(chunks.have(vec![id]).await.unwrap(), [false]);
+        assert!(env.clock.instant() - start < Duration::from_millis(500));
+
+        // It learns of its real map only now, and the caller has the older one.
+        let news = async {
+            restarted.outdated().await;
+            restarted.hear(News {
+                newer_map: Some(map_of(2)),
+                ..News::default()
+            });
+        };
+        let (refused, ()) = tokio::join!(chunks.put(id, data.clone()), news);
+        let refused = rpc_error(refused);
+        assert!(matches!(refused, RpcError::OldMap), "{refused:?}");
+        assert_eq!(*map.current(), map_of(2));
+        chunks.put(id, data).await.unwrap();
+        assert_eq!(chunks.confirm(vec![id]).await.unwrap(), [Some(100)]);
+    });
+}
+
 #[test]
 fn a_read_is_answered_whatever_map_either_side_has() {
     for (nodes_epoch, callers_epoch) in [(1, 2), (2, 1), (2, 2)] {
-        let nodes = no_map();
-        nodes.learn(map_of(nodes_epoch));
+        let nodes = heard(map_of(nodes_epoch));
         let shared = Arc::clone(&nodes);
         call_with_maps(nodes, async move |env| {
             let (id, data) = data(100, 1);
@@ -699,7 +741,7 @@ fn a_list_of_live_chunks_of_any_size_arrives_as_it_was_sent() {
                         live_lists: Arc::new(FixedList(list)),
                         raft: Arc::new(Silent),
                     }),
-                    map: no_map(),
+                    map: heard(ClusterMap::default()),
                 };
                 let connections = accept(&caller()).await;
                 Ok(reel_rpc::serve(connections, services, pending()).await?)
@@ -820,7 +862,7 @@ fn a_raft_message_for_another_instance_is_refused() {
                 live_lists: Arc::new(Silent),
                 raft: Arc::new(Unreached),
             }),
-            map: no_map(),
+            map: heard(ClusterMap::default()),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
         Ok(reel_rpc::serve(connections, services, pending()).await?)
@@ -877,7 +919,7 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
                     live_lists: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
-                map: no_map(),
+                map: heard(ClusterMap::default()),
             };
             let connections = accept(&env).await;
             reel_rpc::serve(connections, services, stopping.notified()).await?;
@@ -963,7 +1005,7 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
                 live_lists: Arc::new(Silent),
                 raft: Arc::new(Silent),
             }),
-            map: no_map(),
+            map: heard(ClusterMap::default()),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
         Ok(reel_rpc::serve(connections, services, pending()).await?)
@@ -1108,7 +1150,7 @@ fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
                     live_lists: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
-                map: no_map(),
+                map: heard(ClusterMap::default()),
             };
             Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
         }

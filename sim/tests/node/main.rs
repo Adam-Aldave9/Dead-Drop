@@ -11,6 +11,7 @@ mod api;
 mod client;
 mod clock;
 mod crashes;
+mod disk_check;
 mod five;
 mod lifecycle;
 mod losses;
@@ -31,8 +32,8 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_sim::CrashKind;
-use reel_types::{ChunkId, NodeId};
-use reeld::{Config, SilenceLimits, StorageConfig};
+use reel_types::{ChunkId, GarbageLimits, NodeId};
+use reeld::{Config, Deletion, SilenceLimits, StorageConfig};
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
@@ -75,6 +76,8 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
             capacity,
             snapshot_every: SNAPSHOT_EVERY,
             silence: SilenceLimits::default(),
+            deletion: Deletion::Off,
+            garbage: GarbageLimits::default(),
         }),
         part_size,
     }

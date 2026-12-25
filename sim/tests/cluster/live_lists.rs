@@ -1,8 +1,15 @@
 //! Every node gets the same list of live chunks, and it never lacks a video that was committed
 //! before the node asked.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    cell::Cell,
+    collections::BTreeSet,
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
+use futures_util::future::join_all;
 use reel_sim::runs::on_every_core;
 use reel_types::{
     Change, ChunkId, LiveList, LogPosition, NodeId, Outcome, StoreError, UploadId, VideoId,
@@ -131,4 +138,52 @@ fn a_leader_that_lost_the_others_gives_no_list() {
             }
         });
     });
+}
+
+/// The leader has written down the entry of a video, but both other nodes died before they got it.
+/// A day later they return, and the entry commits. Its time is from before the upload expired.
+#[test]
+fn no_list_lacks_a_video_that_commits_later_with_an_earlier_time() {
+    let seeds: Vec<_> = (0..40).collect();
+    let committed = AtomicUsize::new(0);
+    on_every_core(&seeds, |&seed| {
+        let exists = Rc::new(Cell::new(false));
+        let output = Rc::clone(&exists);
+        play_five(seed, async move |script| {
+            let leader = script.leader().await;
+            let others = script.others(leader);
+            let upload = script.open_upload(leader).await;
+            for other in others {
+                script.act(Act::Kill(other));
+            }
+            script.env.clock.sleep(Duration::from_millis(50)).await;
+            assert!(script.try_commit(leader, upload.id).await.is_err());
+            for node in &script.nodes {
+                node.pass_time(Duration::from_hours(24));
+            }
+            for other in others {
+                script.act(Act::Start(other));
+            }
+
+            let mut lists = Vec::new();
+            while lists.is_empty() {
+                let asked = (0..20).map(async |wait| {
+                    script.env.clock.sleep(Duration::from_millis(wait)).await;
+                    script.live_list(leader, None).await
+                });
+                lists.extend(join_all(asked).await.into_iter().flatten().flatten());
+            }
+            // The next entry settles whether the old one still commits.
+            script.open_upload(leader).await;
+            let state = script.node(leader).state().unwrap();
+            if !state.videos().is_empty() {
+                output.set(true);
+                let chunk = chunk_of(upload.id);
+                let lacking = lists.iter().filter(|list| !list.contains(chunk)).count();
+                assert_eq!(lacking, 0, "of {} lists", lists.len());
+            }
+        });
+        committed.fetch_add(exists.get().into(), Ordering::Relaxed);
+    });
+    assert!(committed.into_inner() > seeds.len() / 2);
 }

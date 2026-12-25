@@ -4,14 +4,14 @@ use std::{
     convert::Infallible,
     error::Error,
     future::pending,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
     sync::{
         Arc, Weak,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -24,25 +24,28 @@ use reel_env::{
 };
 use reel_meta::{
     GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
-    SilenceLimits,
+    SilenceLimits, State,
 };
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, Repair};
+use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
-    ChunkId, Chunks, Counters, FailureDomain, InstanceId, LiveLists, Metadata, Node as MapNode,
-    NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
+    ChunkId, Chunks, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists, Metadata,
+    Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::{
     sync::{mpsc, oneshot},
     task::spawn_local,
+    time::Instant,
 };
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use crate::{
     faults::{Crash, Event, Fault},
-    gateway::{Gateway, Proposals},
+    gateway::{Gateway, PART, Proposals, chunk_files, chunk_path, intact_chunks},
+    sweep::Copies,
+    uploads::FOREVER,
 };
 
 /// They keep the metadata.
@@ -50,12 +53,24 @@ pub const NODES: [NodeId; 3] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
 /// The last two only store chunks and serve clients.
 pub const FIVE: [NodeId; 5] = [NODES[0], NODES[1], NODES[2], NodeId::new(4), NodeId::new(5)];
 
+/// The last four join later.
+pub const SEVEN: [NodeId; 7] = [
+    FIVE[0],
+    FIVE[1],
+    FIVE[2],
+    FIVE[3],
+    FIVE[4],
+    NodeId::new(6),
+    NodeId::new(7),
+];
+
 const PORT: u16 = 9000;
 /// Few enough for restarts and slow nodes to need them.
 const SNAPSHOT_EVERY: u64 = 20;
 const USUAL_DELAY: Duration = Duration::from_millis(20);
 const QUESTIONS_AT_ONCE: usize = 16;
 const CAPACITY: u64 = 1_000;
+const POLL: Duration = Duration::from_millis(20);
 
 /// The only chunk that the nodes have if they do not store any.
 pub const CHUNK: &[u8] = b"chunk";
@@ -76,15 +91,36 @@ pub fn addresses() -> BTreeMap<NodeId, String> {
 /// A clock that somebody can set wrong. Its timer stays right.
 struct SettableClock {
     right: Arc<dyn Clock>,
-    hours_ahead: AtomicI64,
+    minutes_ahead: AtomicI64,
+    /// How many milliseconds have passed at once so far.
+    passed: AtomicU64,
+    /// The same for the timer, which stands still while a machine sleeps.
+    passed_by_timer: AtomicU64,
 }
 
 impl Clock for SettableClock {
     fn now(&self) -> Timestamp {
-        let ahead = self.hours_ahead.load(Ordering::Relaxed) * 60 * 60 * 1_000;
-        let right = self.right.now().as_millis();
+        let ahead = self.minutes_ahead.load(Ordering::Relaxed) * 60 * 1_000;
+        let right = self.right.now().as_millis() + self.passed.load(Ordering::Relaxed);
         Timestamp::from_millis(right.checked_add_signed(ahead).unwrap())
     }
+
+    fn instant(&self) -> Instant {
+        let passed = self.passed_by_timer.load(Ordering::Relaxed);
+        self.right.instant() + Duration::from_millis(passed)
+    }
+}
+
+/// How the nodes delete chunks. By default, they delete nothing.
+#[derive(Clone, Copy, Default)]
+pub struct Sweeping {
+    pub deletion: Deletion,
+    pub limits: GarbageLimits,
+    pub mistake: Option<reel_storage::Mistake>,
+    /// One that the leader makes with the list.
+    pub mistake_with_list: Option<Mistake>,
+    /// How long a job of the chunk store or of the sweep may wait for a thread.
+    pub longest_wait: Duration,
 }
 
 /// The metadata as the clients of a node see it.
@@ -102,7 +138,7 @@ pub struct Running {
     /// `None` if the node only keeps metadata.
     pub store: Option<ChunkStore>,
     /// The chunks of all nodes.
-    chunks: Arc<ClusterChunks>,
+    pub chunks: Arc<ClusterChunks>,
 }
 
 impl Running {
@@ -129,9 +165,16 @@ pub struct Node {
     data_disk: Cell<u32>,
     metadata: RefCell<Weak<RaftMetadata>>,
     mistake: Option<Mistake>,
+    sweeping: Sweeping,
+    /// `None` while the node is down, or if it only keeps metadata.
+    store: RefCell<Option<ChunkStore>>,
     /// Without one, the node only keeps metadata.
     pub gateway: Option<Gateway>,
     down: Cell<Duration>,
+    /// The time in which it checks all its chunks.
+    check_period: Cell<Duration>,
+    /// Bits that flip as soon as the node runs.
+    damage: RefCell<Vec<u64>>,
     /// Closed while the node is down.
     questions: RefCell<Option<mpsc::Sender<Question>>>,
     after_disk_job: Cell<Option<Crash>>,
@@ -145,7 +188,9 @@ impl Node {
         let mut env = Env::simulated(seed.rotate_left(32) ^ id.get(), disk.clone());
         let clock = Arc::new(SettableClock {
             right: Arc::clone(&env.clock),
-            hours_ahead: AtomicI64::new(0),
+            minutes_ahead: AtomicI64::default(),
+            passed: AtomicU64::default(),
+            passed_by_timer: AtomicU64::default(),
         });
         env.clock = Arc::clone(&clock) as Arc<_>;
         Self {
@@ -158,8 +203,16 @@ impl Node {
             data_disk: Cell::default(),
             metadata: RefCell::default(),
             mistake: None,
+            // Nothing goes before a test lets a day pass.
+            sweeping: Sweeping {
+                deletion: Deletion::Delete,
+                ..Sweeping::default()
+            },
+            store: RefCell::default(),
             gateway: None,
             down: Cell::default(),
+            check_period: Cell::new(DiskCheck::WEEK),
+            damage: RefCell::default(),
             questions: RefCell::default(),
             after_disk_job: Cell::default(),
             disk_jobs_cut_short: Cell::default(),
@@ -188,11 +241,71 @@ impl Node {
     }
 
     pub fn set_clock(&self, hours_ahead: i64) {
-        self.clock.hours_ahead.store(hours_ahead, Ordering::Relaxed);
+        self.set_clock_to_the_minute(hours_ahead * 60);
+    }
+
+    pub fn set_clock_to_the_minute(&self, minutes_ahead: i64) {
+        let ahead = &self.clock.minutes_ahead;
+        ahead.store(minutes_ahead, Ordering::Relaxed);
+    }
+
+    /// So much time passes at once.
+    pub fn pass_time(&self, time: Duration) {
+        self.sleep(time);
+        let time = time.as_millis() as u64;
+        let passed = &self.clock.passed_by_timer;
+        passed.fetch_add(time, Ordering::Relaxed);
+    }
+
+    /// The same, but the machine does not notice before it looks at its clock.
+    pub fn sleep(&self, time: Duration) {
+        let time = time.as_millis() as u64;
+        self.clock.passed.fetch_add(time, Ordering::Relaxed);
+    }
+
+    pub fn store(&self) -> Option<ChunkStore> {
+        self.store.borrow().clone()
+    }
+
+    /// `None` while the node is down, or if it keeps no metadata.
+    pub fn state(&self) -> Option<State> {
+        let metadata = self.metadata.borrow().upgrade()?;
+        Some(metadata.state())
+    }
+
+    /// For the chunk store and the sweep.
+    fn storage_env(&self) -> Env {
+        let (env, longest_wait) = (self.env.clone(), self.sweeping.longest_wait);
+        if longest_wait.is_zero() {
+            env
+        } else {
+            env.with_busy_threads(longest_wait)
+        }
     }
 
     pub fn disk_jobs_cut_short(&self) -> usize {
         self.disk_jobs_cut_short.get() + usize::from(self.disk.fault_reached())
+    }
+
+    /// The chunks whose files are good. `None` if the node is down.
+    pub async fn intact_chunks(&self) -> Option<BTreeSet<ChunkId>> {
+        let (env, data_dir) = (self.env.clone(), self.data_dir());
+        let look = async move |_: &Running| intact_chunks(&env, &data_dir);
+        self.ask(look).await?.ok()
+    }
+
+    /// The damaged files that the node has moved away from its current disk.
+    pub async fn moved_files(&self) -> Option<usize> {
+        let (env, bad) = (self.env.clone(), self.data_dir().join("bad"));
+        let look = async move |_: &Running| env.disk.read_dir(&bad).map(|files| files.len());
+        self.ask(look).await?.ok()
+    }
+
+    /// Flips a bit of this chunk.
+    pub async fn damage(&self, chunk: ChunkId) {
+        let (env, path) = (self.env.clone(), chunk_path(&self.data_dir(), chunk));
+        let flip = async move |_: &Running| flip_a_bit(&env, &path, 77).unwrap();
+        self.ask(flip).await.unwrap();
     }
 
     fn has_a_map(&self) -> bool {
@@ -225,9 +338,17 @@ impl Node {
         }
         self.env.disk.sync_dir(Path::new("/"))?;
         let store = match self.gateway {
-            Some(_) => Some(Gateway::open_store(&self.env, &data_dir).await?),
+            Some(_) => {
+                let deletion = self.sweeping.deletion;
+                let store = Gateway::open_store(self.storage_env(), &data_dir, deletion).await?;
+                Some(match self.sweeping.mistake {
+                    Some(mistake) => store.with_mistake(mistake),
+                    None => store,
+                })
+            }
             None => None,
         };
+        self.store.replace(store.clone());
         let has_metadata = NODES.contains(&self.id);
         let metadata = if has_metadata {
             let metadata = Arc::new(self.open(data_dir.clone()).await?);
@@ -256,8 +377,10 @@ impl Node {
             pending(),
         ));
 
+        let own_store = store.clone();
         let counters = || Counters {
             chunks: self.id.get(),
+            missing: own_store.as_ref().and_then(|own| own.counters().missing),
             ..Counters::default()
         };
         let Some(metadata) = metadata else {
@@ -282,7 +405,7 @@ impl Node {
             });
             return tokio::select! {
                 never = group.keep_checking_in(self.id, node, counters) => never,
-                never = self.repair(&running) => never,
+                never = self.look_after_chunks(&running) => never,
                 failed = self.answer(&running) => failed,
             };
         };
@@ -312,24 +435,53 @@ impl Node {
             never = metadata.watch_nodes() => never,
             never = metadata.replace_lost_disks() => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
-            never = self.repair(&running) => never,
+            never = self.look_after_chunks(&running) => never,
             failed = self.answer(&running) => failed,
         }
     }
 
-    async fn repair(&self, running: &Running) -> ! {
+    async fn look_after_chunks(&self, running: &Running) -> ! {
         let Some(store) = running.store.clone() else {
             pending().await
         };
-        let repair = Repair {
+        let disk_check = DiskCheck {
             env: self.env.clone(),
+            store: store.clone(),
+            period: self.check_period.get(),
+        };
+        let repair = Repair {
+            env: self.storage_env(),
             node_id: self.id,
             store,
             live_lists: Arc::clone(&running.group) as Arc<_>,
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
+            limits: self.sweeping.limits,
         };
-        repair.keep_repairing().await
+        tokio::select! {
+            never = repair.keep_repairing() => never,
+            never = disk_check.keep_checking() => never,
+            never = self.keep_damaging() => never,
+        }
+    }
+
+    /// Only the node itself can reach its disk.
+    async fn keep_damaging(&self) -> ! {
+        loop {
+            for chosen in self.damage.take() {
+                // If this fails, the node is about to crash.
+                let _ = self.damage_any(chosen);
+            }
+            self.env.clock.sleep(POLL).await;
+        }
+    }
+
+    fn damage_any(&self, chosen: u64) -> io::Result<()> {
+        let files = chunk_files(&self.env, &self.data_dir())?;
+        let Some(file) = chosen.checked_rem(files.len() as u64) else {
+            return Ok(());
+        };
+        flip_a_bit(&self.env, &files[file as usize], chosen >> 8)
     }
 
     /// Answers clients, over HTTP as well if the node is a gateway.
@@ -358,6 +510,7 @@ impl Node {
             nodes,
             snapshot_every: SNAPSHOT_EVERY,
             silence: self.silence,
+            garbage: self.sweeping.limits,
         };
         let env = self.env.clone();
         Ok(match self.mistake {
@@ -367,6 +520,18 @@ impl Node {
             }
         })
     }
+}
+
+fn flip_a_bit(env: &Env, path: &Path, chosen: u64) -> io::Result<()> {
+    let file = env.disk.open_or_create(path)?;
+    let Some(at) = (chosen >> 3).checked_rem(file.size()?) else {
+        return Ok(());
+    };
+    let mut byte = [0];
+    file.read_at(at, &mut byte)?;
+    file.write_at(at, &[byte[0] ^ 1 << (chosen % 8)])?;
+    // turmoil would otherwise write this into the file that replaces it.
+    file.sync()
 }
 
 struct OneChunk;
@@ -425,6 +590,7 @@ pub struct Cluster {
     cut_links: BTreeSet<(NodeId, NodeId)>,
     /// Until then, node 1 can have the only copy of the group. No node could replace that disk.
     anything_committed: bool,
+    pub copies: Option<Copies>,
 }
 
 impl Cluster {
@@ -473,6 +639,49 @@ impl Cluster {
         Self::start_nodes(sim, FIVE.map(node))
     }
 
+    /// `chunks` are all that the clients will upload.
+    pub fn start_sweeping(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        silence: SilenceLimits,
+        sweeping: Sweeping,
+        chunks: BTreeSet<ChunkId>,
+    ) -> Self {
+        let proposals = Proposals::default();
+        let node = |id| Node {
+            gateway: Some(Gateway::new(Arc::clone(&proposals), PART)),
+            silence,
+            sweeping,
+            mistake: sweeping.mistake_with_list,
+            ..Node::new(id, seed)
+        };
+        Self {
+            copies: Some(Copies::of(chunks)),
+            ..Self::start_nodes(sim, FIVE.map(node))
+        }
+    }
+
+    /// Only the first three are there from the start. Each of the others joins once it is started.
+    pub fn start_growing(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        part_size: u32,
+        proposals: &Proposals,
+        silence: SilenceLimits,
+    ) -> Self {
+        let node = |id| Node {
+            gateway: Some(Gateway::new(Arc::clone(proposals), part_size)),
+            silence,
+            down: Cell::new(if NODES.contains(&id) {
+                Duration::ZERO
+            } else {
+                FOREVER
+            }),
+            ..Node::new(id, seed)
+        };
+        Self::start_nodes(sim, SEVEN.map(node))
+    }
+
     fn start_nodes<const SIZE: usize>(sim: &mut Sim<'_>, nodes: [Node; SIZE]) -> Self {
         let nodes = nodes.map(Rc::new);
         for node in &nodes {
@@ -485,6 +694,7 @@ impl Cluster {
             wrong_clocks: Vec::new(),
             cut_links: BTreeSet::new(),
             anything_committed: false,
+            copies: None,
         }
     }
 
@@ -507,6 +717,13 @@ impl Cluster {
         twin
     }
 
+    /// Call this before the first step.
+    pub fn check_disks_within(&self, period: Duration) {
+        for node in &self.nodes {
+            node.check_period.set(period);
+        }
+    }
+
     pub fn node(&self, id: NodeId) -> Rc<Node> {
         Rc::clone(self.nodes.iter().find(|node| node.id == id).unwrap())
     }
@@ -520,6 +737,9 @@ impl Cluster {
                 self.crash(sim, &node, *crash);
                 if self.anything_committed {
                     node.data_disk.set(*disk);
+                    if let Some(copies) = &mut self.copies {
+                        copies.lose(node.id);
+                    }
                 }
             }
             Event::CrashInDiskJob { node, calls, crash } => {
@@ -527,6 +747,7 @@ impl Cluster {
                 node.after_disk_job.set(Some(*crash));
                 node.disk.break_after(*calls, DiskFault::Stop);
             }
+            Event::Damage { node, chosen } => self.node(*node).damage.borrow_mut().push(*chosen),
             Event::Split { links, .. } => {
                 let links = links.clone();
                 self.cuts.push(Cut { links, until });
@@ -544,12 +765,20 @@ impl Cluster {
                 self.wrong_clocks.push(WrongClock { node, hours, until });
                 self.set_clocks();
             }
+            Event::PassTime(time) => {
+                for node in &self.nodes {
+                    node.pass_time(*time);
+                }
+            }
         }
         self.set_links(sim);
     }
 
     /// Call this after every step.
     pub fn watch(&mut self, sim: &mut Sim<'_>) {
+        if let Some(copies) = &mut self.copies {
+            copies.step(&self.nodes);
+        }
         for node in self.nodes.clone() {
             if let Some(failure) = node.failure.take() {
                 panic!("{failure}");
@@ -593,8 +822,12 @@ impl Cluster {
     }
 
     pub fn crash(&mut self, sim: &mut Sim<'_>, node: &Node, crash: Crash) {
+        if let Some(copies) = &mut self.copies {
+            copies.count(&self.nodes);
+        }
         node.down.set(crash.down);
         node.questions.take();
+        node.store.take();
         node.after_disk_job.take();
         if let Some(gateway) = &node.gateway {
             gateway.die();
@@ -624,6 +857,14 @@ impl Cluster {
     pub fn freeze(&mut self, sim: &Sim<'_>, node: NodeId) {
         for (from, to) in self.links_of(node) {
             sim.hold(host(from), host(to));
+        }
+        self.set_links(sim);
+    }
+
+    /// Everything that was sent to the frozen node or by it now arrives.
+    pub fn thaw(&mut self, sim: &Sim<'_>, node: NodeId) {
+        for (from, to) in self.links_of(node) {
+            sim.release(host(from), host(to));
         }
         self.set_links(sim);
     }

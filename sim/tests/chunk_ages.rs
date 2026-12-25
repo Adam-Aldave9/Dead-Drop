@@ -23,7 +23,7 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_sim::runs::on_every_core;
-use reel_storage::{ChunkStore, DataDir, OpenError};
+use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
 use reel_types::{ChunkId, Chunks, NodeChunks, StoreError, Timestamp};
 
 const ROOT: &str = "/data";
@@ -93,7 +93,7 @@ where
 
 async fn open(env: &Env) -> Result<ChunkStore, OpenError> {
     let data_dir = DataDir::open(env.clone(), ROOT.into()).await?;
-    ChunkStore::open(data_dir, u64::MAX).await
+    ChunkStore::open(data_dir, u64::MAX, Deletion::Delete).await
 }
 
 fn chunk(number: u8) -> (ChunkId, Bytes) {
@@ -105,10 +105,21 @@ fn id(number: u8) -> ChunkId {
     chunk(number).0
 }
 
+fn hours(time: Duration) -> u64 {
+    (time.as_secs_f64() / HOUR.as_secs_f64()).round() as u64
+}
+
 /// The hours for which no upload has used the chunk.
 fn age(store: &ChunkStore, number: u8) -> Option<u64> {
-    let unused_for = store.unused_for(id(number))?;
-    Some((unused_for.as_secs_f64() / HOUR.as_secs_f64()).round() as u64)
+    store.unused_for(id(number)).map(hours)
+}
+
+fn damage(env: &Env, id: ChunkId) {
+    let name = id.to_string();
+    let path = Path::new(ROOT).join("chunks").join(&name[..2]).join(name);
+    let file = env.disk.open_or_create(&path).unwrap();
+    file.write_at(0, b"damaged").unwrap();
+    file.sync().unwrap();
 }
 
 const CHUNKS: u8 = 4;
@@ -121,7 +132,11 @@ enum Step {
     Confirm(Vec<u8>),
     Have(Vec<u8>),
     Get(u8),
+    /// The disk damages the copy, and nobody knows it yet.
+    Damage(u8),
     Delete(u8),
+    /// Deletes the chunk only if no upload has used it for so long that repair could have made it.
+    DeleteUnused(u8),
     Wait(u64),
     /// The node stops cleanly and is off for some hours.
     Stop {
@@ -141,8 +156,10 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         3 => chunk().prop_map(Step::Fetch),
         3 => chunks().prop_map(Step::Confirm),
         3 => chunks().prop_map(Step::Have),
-        2 => chunk().prop_map(Step::Get),
+        4 => chunk().prop_map(Step::Get),
+        3 => chunk().prop_map(Step::Damage),
         2 => chunk().prop_map(Step::Delete),
+        4 => chunk().prop_map(Step::DeleteUnused),
         6 => (1..30_u64).prop_map(Step::Wait),
         2 => (0..30_u64, any::<bool>()).prop_map(|(off, power_cut)| Step::Stop { off, power_cut }),
         1 => any::<bool>().prop_map(|power_cut| Step::Crash { power_cut }),
@@ -161,11 +178,28 @@ struct Expected {
     ages: BTreeMap<u8, u64>,
     /// Deleted since the last start, so a power cut can bring them back.
     deleted: BTreeSet<u8>,
+    /// The files that are damaged, whether they are still there or can only come back.
+    damaged: BTreeSet<u8>,
+    /// The files in `bad/`, which stay for good.
+    moved: BTreeSet<u8>,
+    /// The ages of chunks that are gone because they were damaged.
+    remembered: BTreeMap<u8, u64>,
 }
 
 impl Expected {
     fn use_chunk(&mut self, number: u8) -> bool {
         self.ages.get_mut(&number).map(|age| *age = 0).is_some()
+    }
+
+    /// A good copy takes the place of whatever was there.
+    fn store(&mut self, number: u8, age: u64) {
+        if self.ages.contains_key(&number) && self.damaged.contains(&number) {
+            self.moved.insert(number);
+        }
+        self.ages.insert(number, age);
+        self.damaged.remove(&number);
+        self.deleted.remove(&number);
+        self.remembered.remove(&number);
     }
 
     async fn start(&mut self, store: &ChunkStore) {
@@ -174,6 +208,8 @@ impl Expected {
                 self.ages.insert(number, 0);
             }
         }
+        let gone = self.moved.iter().filter(|id| !self.ages.contains_key(id));
+        self.remembered = gone.map(|number| (*number, 0)).collect();
     }
 
     fn check(&self, store: &ChunkStore) {
@@ -194,14 +230,17 @@ async fn take_steps(env: &Env, steps: &mut VecDeque<Step>, expected: &mut Expect
             Step::Put(number) => {
                 let (id, data) = chunk(number);
                 store.put(id, data).await.unwrap();
-                expected.ages.insert(number, 0);
-                expected.deleted.remove(&number);
+                expected.store(number, 0);
             }
             Step::Fetch(number) => {
                 let (id, data) = chunk(number);
-                store.put_fetched(id, data).await.unwrap();
-                expected.ages.entry(number).or_insert(UNUSED);
-                expected.deleted.remove(&number);
+                store
+                    .put_fetched(id, data, HOUR * UNUSED as u32)
+                    .await
+                    .unwrap();
+                let stored = expected.ages.get(&number);
+                let age = stored.or_else(|| expected.remembered.get(&number));
+                expected.store(number, age.copied().unwrap_or(UNUSED));
             }
             Step::Confirm(numbers) => {
                 let ids = numbers.iter().copied().map(id).collect();
@@ -221,19 +260,50 @@ async fn take_steps(env: &Env, steps: &mut VecDeque<Step>, expected: &mut Expect
                 Ok(data) => {
                     assert_eq!(data, chunk(number).1);
                     assert!(expected.ages.contains_key(&number));
+                    assert!(!expected.damaged.contains(&number));
                 }
-                Err(StoreError::NotFound(_)) => assert!(!expected.ages.contains_key(&number)),
+                Err(StoreError::NotFound(_)) => {
+                    if let Some(age) = expected.ages.remove(&number) {
+                        assert!(expected.damaged.remove(&number));
+                        expected.moved.insert(number);
+                        expected.remembered.insert(number, age);
+                    }
+                }
                 Err(error) => panic!("{error:?}"),
             },
+            Step::Damage(number) => {
+                if expected.ages.contains_key(&number) {
+                    damage(env, id(number));
+                    expected.damaged.insert(number);
+                }
+            }
             Step::Delete(number) => {
-                store.delete(id(number)).await.unwrap();
+                let deleted = store.delete_if(id(number), |_| Decision::Delete).await;
+                assert!(deleted.unwrap());
                 if expected.ages.remove(&number).is_some() {
+                    expected.deleted.insert(number);
+                }
+                expected.remembered.remove(&number);
+            }
+            Step::DeleteUnused(number) => {
+                let deleted = store.delete_if(id(number), |unused_for| {
+                    if unused_for.map(hours) >= Some(UNUSED) {
+                        Decision::Delete
+                    } else {
+                        Decision::Keep
+                    }
+                });
+                let is_unused = expected.ages.get(&number) >= Some(&UNUSED);
+                assert_eq!(deleted.await.unwrap(), is_unused);
+                if is_unused {
+                    expected.ages.remove(&number);
                     expected.deleted.insert(number);
                 }
             }
             Step::Wait(hours) => {
                 env.clock.sleep(HOUR * hours as u32).await;
-                for age in expected.ages.values_mut() {
+                let ages = expected.ages.values_mut();
+                for age in ages.chain(expected.remembered.values_mut()) {
                     *age += hours;
                 }
             }
@@ -255,7 +325,7 @@ async fn take_steps(env: &Env, steps: &mut VecDeque<Step>, expected: &mut Expect
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(100))]
+    #![proptest_config(ProptestConfig::with_cases(200))]
 
     #[test]
     fn ages_follow_every_sequence_of_calls(steps in steps(), seed in any::<u64>()) {
@@ -284,13 +354,11 @@ fn a_damaged_copy_that_repair_replaces_keeps_its_age() {
         let (id, data) = chunk(1);
         store.put(id, data.clone()).await.unwrap();
         env.clock.sleep(HOUR * 3).await;
-        let name = id.to_string();
-        let path = Path::new(ROOT).join("chunks").join(&name[..2]).join(name);
-        let file = env.disk.open_or_create(&path).unwrap();
-        file.write_at(0, b"damaged").unwrap();
-        file.sync().unwrap();
-
-        store.put_fetched(id, data.clone()).await.unwrap();
+        damage(&env, id);
+        store
+            .put_fetched(id, data.clone(), HOUR * UNUSED as u32)
+            .await
+            .unwrap();
         assert_eq!(age(&store, 1), Some(3));
         assert_eq!(store.get(id).await.unwrap(), data);
         true

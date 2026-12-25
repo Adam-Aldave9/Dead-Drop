@@ -12,7 +12,8 @@ use axum::Router;
 use reel_env::Env;
 pub use reel_meta::{InvalidLimits, SilenceLimits};
 use reel_rpc::{ClusterChunks, KnownMap};
-use reel_types::NodeId;
+pub use reel_storage::Deletion;
+use reel_types::{GarbageLimits, NodeId};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -50,6 +51,10 @@ pub struct StorageConfig {
     /// How many changes to the metadata go by between two snapshots.
     pub snapshot_every: u64,
     pub silence: SilenceLimits,
+    /// What happens to chunks that the node no longer needs.
+    pub deletion: Deletion,
+    /// The same on every node.
+    pub garbage: GarbageLimits,
 }
 
 /// Runs a node until `shutdown` completes, or until it can no longer save metadata.

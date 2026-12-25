@@ -3,25 +3,10 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use reel_types::{Epoch, NodeId};
+use reel_types::{Epoch, GarbageLimits, NodeId};
 
 /// A copy may move away only if at least this many homes have the chunk.
 const COPIES: usize = 3;
-
-/// An upload must commit within less than `unused` minus `list`. Otherwise a node could delete the
-/// copies that the upload relies on, with a list from before the commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    /// How old a list may get before nothing is deleted with it any more.
-    pub list: Duration,
-    /// How long no upload may have used a copy before it can be deleted.
-    pub unused: Duration,
-}
-
-pub(crate) const LIMITS: Limits = Limits {
-    list: Duration::from_secs(60 * 60),
-    unused: Duration::from_secs(24 * 60 * 60),
-};
 
 /// What a node knows about one chunk.
 #[derive(Debug, Clone, Copy)]
@@ -70,7 +55,7 @@ pub enum Decision {
     Delete,
 }
 
-pub fn decide(chunk: &Knowledge<'_>, limits: &Limits) -> Decision {
+pub fn decide(chunk: &Knowledge<'_>, limits: &GarbageLimits) -> Decision {
     let Some(list) = chunk.list else {
         return Decision::Keep;
     };
@@ -80,21 +65,21 @@ pub fn decide(chunk: &Knowledge<'_>, limits: &Limits) -> Decision {
         None => Decision::Keep,
         Some(_) if list.live && is_home => Decision::Keep,
         Some(unused_for) if list.live => move_away(chunk, unused_for, limits),
-        Some(unused_for) if list.age < limits.list && unused_for >= limits.unused => {
+        Some(unused_for) if list.age < limits.list() && unused_for >= limits.unused() => {
             Decision::Delete
         }
         Some(_) => Decision::Keep,
     }
 }
 
-fn move_away(chunk: &Knowledge<'_>, unused_for: Duration, limits: &Limits) -> Decision {
-    if chunk.homes.len() < COPIES || unused_for < limits.unused {
+fn move_away(chunk: &Knowledge<'_>, unused_for: Duration, limits: &GarbageLimits) -> Decision {
+    if chunk.homes.len() < COPIES || unused_for < limits.unused() {
         return Decision::Keep;
     }
     // A home that said yes before that may have swept its copy since, with a list from before the
     // commit. An upload that used the copy after the question makes the answers worthless too.
     let was_unused_when_asked =
-        |answers: &Answers<'_>| unused_for.saturating_sub(answers.asked_ago) >= limits.unused;
+        |answers: &Answers<'_>| unused_for.saturating_sub(answers.asked_ago) >= limits.unused();
     match chunk.answers {
         Some(answers) if answers.epoch == chunk.epoch && was_unused_when_asked(&answers) => {
             if chunk.homes.iter().all(|home| answers.yes.contains(home)) {

@@ -75,6 +75,15 @@ aside p {
   color: var(--quiet);
 }
 
+aside .alert {
+  color: inherit;
+  font-weight: bold;
+}
+
+.alert span {
+  color: var(--critical);
+}
+
 .nodes {
   overflow-x: auto;
 }

@@ -18,7 +18,7 @@ use std::{
 
 use reel_env::{Connection, EntryKind, Env, Listener};
 use reel_rpc::ClusterChunks;
-use reel_storage::{ChunkStore, DataDir};
+use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
 };
@@ -71,9 +71,13 @@ impl Gateway {
         }
     }
 
-    pub async fn open_store(env: &Env, data_dir: &Path) -> Result<ChunkStore, Box<dyn Error>> {
-        let data_dir = DataDir::open(env.clone(), data_dir.to_owned()).await?;
-        Ok(ChunkStore::open(data_dir, u64::MAX).await?)
+    pub async fn open_store(
+        env: Env,
+        data_dir: &Path,
+        deletion: Deletion,
+    ) -> Result<ChunkStore, Box<dyn Error>> {
+        let data_dir = DataDir::open(env, data_dir.to_owned()).await?;
+        Ok(ChunkStore::open(data_dir, u64::MAX, deletion).await?)
     }
 
     pub async fn start(
@@ -107,15 +111,22 @@ impl Gateway {
     }
 }
 
-fn intact_chunks(env: &Env, data_dir: &Path) -> io::Result<BTreeSet<ChunkId>> {
+pub fn chunk_path(data_dir: &Path, id: ChunkId) -> PathBuf {
+    let name = id.to_string();
+    data_dir.join("chunks").join(&name[..2]).join(name)
+}
+
+pub fn chunk_files(env: &Env, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     // The data directory is missing before the first start.
     find_files(env, Path::new("/"), &mut files)?;
+    files.retain(|path| path.starts_with(data_dir.join("chunks")));
+    Ok(files)
+}
+
+pub fn intact_chunks(env: &Env, data_dir: &Path) -> io::Result<BTreeSet<ChunkId>> {
     let mut intact = BTreeSet::new();
-    for path in files {
-        if !path.starts_with(data_dir.join("chunks")) {
-            continue;
-        }
+    for path in chunk_files(env, data_dir)? {
         let name = path.file_name().and_then(OsStr::to_str);
         let id = name.unwrap().parse().unwrap();
         let file = env.disk.open(&path)?;

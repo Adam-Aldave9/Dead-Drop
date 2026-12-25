@@ -25,6 +25,8 @@ x-environment: &environment
   REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB for each node
   # Outside of a demo, a lost node gets 10 minutes to return.
   REEL_DOWN_AFTER: ${REEL_DOWN_AFTER:-20}
+  # `report` logs the chunks that a node no longer needs, and `delete` removes them.
+  REEL_DELETION: ${REEL_DELETION:-off}
 
 services:
   reeld-1:

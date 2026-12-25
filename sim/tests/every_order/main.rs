@@ -32,7 +32,7 @@ fn no_order_of_events_loses_a_live_chunk() {
 
 #[test]
 fn every_mistake_loses_a_live_chunk() {
-    for mistake in Mistake::ALL {
+    for mistake in Mistake::DECISIONS {
         let model = Model::new(&THREE_HOMES, 1, Some(mistake));
         match search(&model, |_| ()) {
             Ok(states) => panic!("{mistake:?} does no harm in {states} states"),

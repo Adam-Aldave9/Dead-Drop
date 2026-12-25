@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Counters, Epoch, FailureDomain,
-    InstanceId, LogPosition, News, Node, NodeId, NodeState, Object, Outcome, RequestId, Timestamp,
-    Upload, UploadId, Video, VideoId,
+    InstanceId, LogPosition, Missing, News, Node, NodeId, NodeState, Object, Outcome, RequestId,
+    Timestamp, Upload, UploadId, Video, VideoId,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
 };
 
@@ -126,6 +126,7 @@ impl From<CheckIn> for proto::CheckInRequest {
             chunks,
             bytes,
             reads,
+            missing,
         } = check_in.counters;
         Self {
             node: Some(node_to_proto(check_in.node_id, check_in.node)),
@@ -135,6 +136,7 @@ impl From<CheckIn> for proto::CheckInRequest {
                 chunks,
                 bytes,
                 reads,
+                missing: missing.map(Into::into),
             }),
         }
     }
@@ -155,8 +157,23 @@ impl TryFrom<proto::CheckInRequest> for CheckIn {
                 chunks: counters.chunks,
                 bytes: counters.bytes,
                 reads: counters.reads,
+                missing: counters.missing.map(Into::into),
             },
         })
+    }
+}
+
+impl From<Missing> for proto::Missing {
+    fn from(missing: Missing) -> Self {
+        let Missing { copies, lost } = missing;
+        Self { copies, lost }
+    }
+}
+
+impl From<proto::Missing> for Missing {
+    fn from(missing: proto::Missing) -> Self {
+        let proto::Missing { copies, lost } = missing;
+        Self { copies, lost }
     }
 }
 
@@ -219,11 +236,11 @@ impl TryFrom<proto::ClusterStatus> for ClusterStatus {
 
     fn try_from(status: proto::ClusterStatus) -> Result<Self, Malformed> {
         let nodes = status.nodes.into_iter().map(NodeStatus::try_from);
-        Ok(Self {
-            epoch: Epoch::new(status.epoch),
-            leader: status.leader.map(NodeId::new),
-            nodes: nodes.collect::<Result<_, _>>()?,
-        })
+        Ok(Self::new(
+            Epoch::new(status.epoch),
+            status.leader.map(NodeId::new),
+            nodes.collect::<Result<_, _>>()?,
+        ))
     }
 }
 
@@ -245,6 +262,7 @@ impl From<NodeStatus> for proto::NodeStatus {
                 bytes: last.bytes,
                 recent_reads: last.recent_reads,
                 clock_ahead_millis: last.clock_ahead_millis,
+                missing: last.missing.map(Into::into),
             }),
         }
     }
@@ -271,6 +289,7 @@ impl TryFrom<proto::NodeStatus> for NodeStatus {
                 bytes: last.bytes,
                 recent_reads: last.recent_reads,
                 clock_ahead_millis: last.clock_ahead_millis,
+                missing: last.missing.map(Into::into),
             }),
         })
     }
@@ -482,10 +501,18 @@ mod tests {
                 chunks: 6,
                 bytes: 7,
                 reads: 8,
+                missing: Some(Missing {
+                    copies: 9,
+                    lost: 10,
+                }),
             },
         };
-        let sent = proto::CheckInRequest::from(check_in.clone());
-        assert_eq!(CheckIn::try_from(sent).unwrap(), check_in);
+        let mut knows_less = check_in.clone();
+        knows_less.counters.missing = None;
+        for check_in in [check_in, knows_less] {
+            let sent = proto::CheckInRequest::from(check_in.clone());
+            assert_eq!(CheckIn::try_from(sent).unwrap(), check_in);
+        }
         for answer in [
             CheckInAnswer::Accepted(News::default()),
             CheckInAnswer::Accepted(news),
@@ -510,17 +537,22 @@ mod tests {
             bytes: 3,
             recent_reads: 4,
             clock_ahead_millis: -5,
+            missing: Some(Missing { copies: 6, lost: 7 }),
         };
-        let status = ClusterStatus {
-            epoch: Epoch::new(6),
-            leader: Some(NodeId::new(1)),
-            nodes: vec![
+        let knows_less = CheckInStatus {
+            missing: None,
+            ..last
+        };
+        let status = ClusterStatus::new(
+            Epoch::new(6),
+            Some(NodeId::new(1)),
+            vec![
                 node(1, Health::Responding, Some(last)),
-                node(2, Health::NotResponding, None),
+                node(2, Health::NotResponding, Some(knows_less)),
                 node(3, Health::Unknown, None),
                 node(4, Health::Down, None),
             ],
-        };
+        );
         for status in [status, ClusterStatus::default()] {
             let sent = proto::ClusterStatus::from(status.clone());
             assert_eq!(ClusterStatus::try_from(sent).unwrap(), status);

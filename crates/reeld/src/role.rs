@@ -4,8 +4,10 @@ use anyhow::{Context, bail};
 use reel_env::Env;
 use reel_meta::{GroupMetadata, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup};
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
-use reel_storage::{ChunkStore, DataDir, Repair};
-use reel_types::{Cluster, FailureDomain, LiveLists, Metadata, Node, NodeId, NodeState};
+use reel_storage::{ChunkStore, DataDir, DiskCheck, Repair};
+use reel_types::{
+    Cluster, FailureDomain, GarbageLimits, LiveLists, Metadata, Node, NodeId, NodeState,
+};
 use tracing::warn;
 
 use crate::StorageConfig;
@@ -19,6 +21,7 @@ pub(crate) enum Role {
         store: ChunkStore,
         node_id: NodeId,
         node: Node,
+        garbage: GarbageLimits,
         group: Arc<RemoteGroup>,
     },
     /// It stores chunks and keeps the metadata, together with the others on the list.
@@ -26,6 +29,7 @@ pub(crate) enum Role {
         store: ChunkStore,
         node_id: NodeId,
         profile: Profile,
+        garbage: GarbageLimits,
         metadata: Arc<RaftMetadata>,
         group: Arc<GroupMetadata>,
     },
@@ -54,7 +58,7 @@ impl Role {
             .await
             .with_context(|| format!("cannot use {}", config.data_dir.display()))?;
         // The chunk store keeps the folder locked, for the metadata as well.
-        let store = ChunkStore::open(data_dir, config.capacity)
+        let store = ChunkStore::open(data_dir, config.capacity, config.deletion)
             .await
             .context("cannot open the chunk store")?;
         if !metadata_nodes.contains_key(&node_id) {
@@ -72,6 +76,7 @@ impl Role {
                 store,
                 node_id,
                 node,
+                garbage: config.garbage,
                 group: remote_group(&metadata_nodes)?,
             });
         }
@@ -80,6 +85,7 @@ impl Role {
             nodes: metadata_nodes,
             snapshot_every: config.snapshot_every,
             silence: config.silence,
+            garbage: config.garbage,
         };
         let metadata = RaftMetadata::open(env.clone(), config.data_dir, settings)
             .await
@@ -93,6 +99,7 @@ impl Role {
                 capacity: config.capacity,
                 failure_domain,
             },
+            garbage: config.garbage,
             group: Arc::new(GroupMetadata::new(Arc::clone(&metadata))?),
             metadata,
         })
@@ -133,13 +140,19 @@ impl Role {
         map: &Arc<KnownMap>,
         chunks: &Arc<ClusterChunks>,
     ) -> anyhow::Error {
-        let repair = |node_id, store: &ChunkStore, live_lists: Arc<dyn LiveLists>| Repair {
+        let repair = |node_id, store: &ChunkStore, live_lists: Arc<dyn LiveLists>, limits| Repair {
             env: env.clone(),
             node_id,
             store: store.clone(),
             live_lists,
             chunks: Arc::clone(chunks),
             map: Arc::clone(map),
+            limits,
+        };
+        let disk_check = |store: &ChunkStore| DiskCheck {
+            env: env.clone(),
+            store: store.clone(),
+            period: DiskCheck::WEEK,
         };
         match self {
             Self::Gateway { group } => group.keep_asking_for_news().await,
@@ -147,12 +160,15 @@ impl Role {
                 store,
                 node_id,
                 node,
+                garbage,
                 group,
             } => {
                 let counters = || store.counters();
-                let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>);
+                let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>, *garbage);
+                let disk_check = disk_check(store);
                 tokio::select! {
                     never = repair.keep_repairing() => never,
+                    never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(*node_id, node.clone(), counters) => never,
                 }
             }
@@ -160,6 +176,7 @@ impl Role {
                 store,
                 node_id,
                 profile,
+                garbage,
                 metadata,
                 group,
             } => {
@@ -170,7 +187,8 @@ impl Role {
                     }
                 };
                 let counters = || store.counters();
-                let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>);
+                let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>, *garbage);
+                let disk_check = disk_check(store);
                 tokio::select! {
                     error = create_group => {
                         anyhow::Error::new(error).context("cannot create the metadata group")
@@ -181,6 +199,7 @@ impl Role {
                     never = metadata.watch_nodes() => never,
                     never = metadata.replace_lost_disks() => never,
                     never = repair.keep_repairing() => never,
+                    never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,
                 }
             }

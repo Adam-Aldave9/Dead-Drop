@@ -25,8 +25,8 @@ use reel_env::{Connection, Env, Listener};
 use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
-    InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeChunks, NodeId, Object, Outcome, Reply,
-    RequestId, StoreError, Timestamp, Upload, UploadId, VideoId,
+    GarbageLimits, InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeChunks, NodeId, Object,
+    Outcome, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, VideoId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -118,6 +118,7 @@ impl Node {
             nodes,
             snapshot_every: every,
             silence: SilenceLimits::default(),
+            garbage: GarbageLimits::default(),
         };
         let listen: SocketAddr = listen.parse().unwrap();
         let folder = folder.path().to_owned();
@@ -577,6 +578,7 @@ fn the_metadata_nodes_must_include_the_one_that_creates_the_group() {
             .into(),
         snapshot_every: RARELY,
         silence: SilenceLimits::default(),
+        garbage: GarbageLimits::default(),
     };
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let opening = RaftMetadata::open(Env::real(), folder.path().to_owned(), settings);

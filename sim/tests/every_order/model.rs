@@ -11,8 +11,8 @@ use std::{
     time::Duration,
 };
 
-use reel_storage::{Answers, Decision, Knowledge, Limits, List, Mistake, decide};
-use reel_types::{Epoch, NodeId};
+use reel_storage::{Answers, Decision, Knowledge, List, Mistake, decide};
+use reel_types::{Epoch, GarbageLimits, NodeId};
 
 pub const NODES: usize = 5;
 const MAPS: usize = 3;
@@ -37,6 +37,7 @@ pub struct Model {
     sets: Vec<BTreeSet<NodeId>>,
     /// How many uploads can overlap.
     uploads: usize,
+    limits: GarbageLimits,
     mistake: Option<Mistake>,
     /// The questions whose answers can still change what a node does.
     useful: HashSet<(usize, u8, Question)>,
@@ -143,6 +144,7 @@ impl Model {
                 .map(|set| BTreeSet::from_iter(ids(&|node| contains(set, node))))
                 .collect(),
             uploads,
+            limits: limits(),
             mistake,
             useful: HashSet::new(),
         };
@@ -281,13 +283,9 @@ impl Model {
             }),
             answers,
         };
-        let limits = Limits {
-            list: ticks(LIST),
-            unused: ticks(UNUSED),
-        };
         match self.mistake {
-            None => decide(&chunk, &limits),
-            Some(mistake) => mistake.decide(&chunk, &limits),
+            None => decide(&chunk, &self.limits),
+            Some(mistake) => mistake.decide(&chunk, &self.limits),
         }
     }
 
@@ -558,6 +556,12 @@ fn epoch(map: u8) -> Epoch {
 
 fn ticks(count: u8) -> Duration {
     Duration::from_secs(count.into())
+}
+
+/// All ages are whole ticks, so a list that may be half a tick old is as good as one that may be
+/// almost a tick old. An upload can still commit after its last tick.
+fn limits() -> GarbageLimits {
+    GarbageLimits::new(ticks(LIST) / 2, ticks(UPLOAD), ticks(UNUSED)).unwrap()
 }
 
 pub fn name(node: usize) -> char {

@@ -18,7 +18,7 @@ use reel_env::{
     Env,
     sim::{Fault, SimDisk},
 };
-use reel_storage::{ChunkStore, DataDir, OpenError};
+use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
 use reel_types::{ChunkId, Chunks, StoreError};
 
 const ROOT: &str = "/data";
@@ -72,7 +72,7 @@ fn chunk_path(id: ChunkId) -> PathBuf {
 
 async fn open(env: &Env, capacity: u64) -> Result<ChunkStore, OpenError> {
     let data_dir = DataDir::open(env.clone(), ROOT.into()).await?;
-    ChunkStore::open(data_dir, capacity).await
+    ChunkStore::open(data_dir, capacity, Deletion::Delete).await
 }
 
 fn flip_a_bit(env: &Env, id: ChunkId) {
@@ -102,7 +102,7 @@ async fn prepare(env: &Env, disk: &SimDisk, before: Before) {
         }
         Before::Deleted => {
             store.put(id, data).await.unwrap();
-            store.delete(id).await.unwrap();
+            store.delete_if(id, |_| Decision::Delete).await.unwrap();
         }
         Before::Renamed => {
             let create_write_sync_rename = 4;
@@ -323,7 +323,7 @@ fn a_write_to_a_full_disk_fails_and_leaves_nothing_behind() {
         assert_eq!(env.disk.read_dir(&tmp)?, unfinished);
 
         assert_eq!(store.get(first).await?, first_data);
-        store.delete(first).await?;
+        store.delete_if(first, |_| Decision::Delete).await?;
         store.put(second, second_data).await?;
         output.borrow_mut().push(second);
         Ok(())

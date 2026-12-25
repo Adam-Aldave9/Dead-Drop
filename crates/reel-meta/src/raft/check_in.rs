@@ -72,10 +72,11 @@ impl RaftMetadata {
         Err(RaftMetadataError::MapKeepsChanging)
     }
 
-    /// Another node may lead by now and know of newer changes, so this needs a majority. `epoch` is
+    /// Another node may lead by now and know of newer changes, so this needs a majority. It does not
+    /// rely on a lease, because a node that has just started deletes chunks by this map. `epoch` is
     /// that of the newest map that the asking node has.
     async fn news(&self, epoch: Epoch) -> Result<News, RaftMetadataError> {
-        self.raft.ensure_linearizable(ReadPolicy::LeaseRead).await?;
+        self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
         let term = self.leading_term()?;
         let (map, last_video_change) = self
             .state

@@ -169,9 +169,7 @@ fn a_damaged_copy_is_never_passed_on() {
             setup.put(node, [(id, data.clone())]);
         }
         setup.play(async move |script| {
-            script.node(2).damage.set(Some(id));
-            script.wait(POLL * 2).await;
-            assert_eq!(script.node(2).damage.get(), None);
+            script.damage(id, &[2]).await;
             script.leader.says(1, [id]);
             let limit = EVERY + SOON;
             script

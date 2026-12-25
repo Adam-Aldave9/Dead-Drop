@@ -17,7 +17,8 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_rpc::ClusterChunks;
+use reel_gateway::WebPage;
+use reel_rpc::{ClusterChunks, KnownMap};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
@@ -86,6 +87,7 @@ impl Gateway {
         env: &Env,
         metadata: Arc<dyn Group>,
         chunks: Arc<ClusterChunks>,
+        map: Arc<KnownMap>,
     ) -> io::Result<()> {
         let address = (Ipv4Addr::UNSPECIFIED, HTTP_PORT).into();
         let clients = Arc::<Clients>::default();
@@ -105,6 +107,8 @@ impl Gateway {
             chunks,
             Arc::new(metadata),
             cluster,
+            map,
+            WebPage::default(),
             self.part_size,
         );
         tokio::spawn(axum::serve(listener, router).into_future());

@@ -98,15 +98,30 @@ impl Cluster {
     }
 
     fn start_with(&self, node: usize, settings: &[&str]) -> Node {
-        let addresses = (1..).zip(&self.grpc_addresses);
-        let listed: Vec<_> = addresses.map(|(id, to)| format!("{id}={to}")).collect();
-        let mut command = reeld(&(node + 1).to_string(), &listed.join(","));
+        let mut command = reeld(&(node + 1).to_string(), &self.metadata_nodes());
         command
             .args(["--grpc-listen", &self.grpc_addresses[node].to_string()])
             .arg("--data-dir")
             .arg(self.data_dir(node))
             .args(settings);
         Node::start(command)
+    }
+
+    fn metadata_nodes(&self) -> String {
+        let addresses = (1..).zip(&self.grpc_addresses);
+        let listed: Vec<_> = addresses.map(|(id, to)| format!("{id}={to}")).collect();
+        listed.join(",")
+    }
+
+    /// A node without metadata, and its address.
+    async fn fourth(&self, data_dir: &Path) -> (Command, String) {
+        let any = (Ipv4Addr::LOCALHOST, 0).into();
+        let free = Env::real().network.listen(any).await.unwrap();
+        let address = free.local_addr().unwrap().to_string();
+        let mut fourth = reeld("4", &self.metadata_nodes());
+        fourth.args(["--grpc-listen", &address, "--address", &address]);
+        fourth.arg("--data-dir").arg(data_dir);
+        (fourth, address)
     }
 
     async fn start_all(&self) -> Vec<Node> {
@@ -143,14 +158,14 @@ impl Node {
         Self { process, port, log }
     }
 
-    /// Waits until this node finds a leader and all three nodes are on the map.
+    /// Waits until this node finds a leader and at least three nodes are on the map.
     async fn wait_for_cluster(&self) -> ClusterStatus {
         let env = Env::real();
         let waiting = async {
             loop {
                 let (_, body) = self.send(Method::GET, "/v1/cluster", "").await;
                 let status: ClusterStatus = serde_json::from_slice(&body).unwrap();
-                if status.leader.is_some() && status.nodes.len() == NODES {
+                if status.leader.is_some() && status.nodes.len() >= NODES {
                     return status;
                 }
                 env.clock.sleep(POLL).await;
@@ -498,6 +513,15 @@ fn settings_that_do_not_fit_together_are_refused() {
             with(&["--deletion", "on"]),
             "possible values: off, report, delete",
         ),
+        (with(&["--failure-domain", ""]), "a value is required"),
+        (
+            with(&["--divide-garbage-limits", "0"]),
+            "--divide-garbage-limits <NUMBER>",
+        ),
+        (
+            with(&["--web-dir", "/missing"]),
+            "cannot use the web page in /missing",
+        ),
         (vec!["--node-id", "1"], "--data-dir <DATA_DIR>"),
         (vec!["--capacity", "1000"], "--node-id <NUMBER>"),
         (vec!["--address", "a:1"], "--node-id <NUMBER>"),
@@ -516,20 +540,11 @@ fn settings_that_do_not_fit_together_are_refused() {
 async fn a_node_without_metadata_and_a_gateway_join_a_cluster() {
     let cluster = Cluster::new().await;
     let nodes = cluster.start_all().await;
-    let addresses = (1..).zip(&cluster.grpc_addresses);
-    let listed: Vec<_> = addresses.map(|(id, to)| format!("{id}={to}")).collect();
-    let listed = listed.join(",");
-    let any = (Ipv4Addr::LOCALHOST, 0).into();
-    let free = Env::real().network.listen(any).await.unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
-
     let folder = tempfile::tempdir().unwrap();
-    let mut fourth = reeld("4", &listed);
-    fourth.args(["--grpc-listen", &address, "--address", &address]);
-    fourth.arg("--data-dir").arg(folder.path());
+    let (fourth, address) = cluster.fourth(folder.path()).await;
     let mut gateway = Command::new(env!("CARGO_BIN_EXE_reeld"));
-    gateway.args(["--listen", "127.0.0.1:0", "--metadata-nodes", &listed]);
+    gateway.args(["--listen", "127.0.0.1:0"]);
+    gateway.args(["--metadata-nodes", &cluster.metadata_nodes()]);
     // The container image sets this for every node.
     gateway.env("REEL_DATA_DIR", "/missing");
     gateway.env_remove("RUST_LOG");
@@ -555,6 +570,116 @@ async fn a_node_without_metadata_and_a_gateway_join_a_cluster() {
         assert!(status.success(), "{log}");
     }
     assert_eq!(saved_ages(folder.path()), Some(BTreeMap::new()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_two_copies_share_a_failure_domain() {
+    let folder = tempfile::tempdir().unwrap();
+    let (path, _) = create_file(folder.path(), 40);
+    let cluster = Cluster::new().await;
+    let domains = ["a", "a", "b"].into_iter().enumerate();
+    let nodes: Vec<_> = domains
+        .map(|(node, domain)| cluster.start_with(node, &["--failure-domain", domain]))
+        .collect();
+    let data_dir = tempfile::tempdir().unwrap();
+    let (mut fourth, _) = cluster.fourth(data_dir.path()).await;
+    fourth.args(["--failure-domain", "c"]);
+    let fourth = Node::start(fourth);
+    let env = Env::real();
+    let joined = async {
+        while fourth.wait_for_cluster().await.nodes.len() <= NODES {
+            env.clock.sleep(POLL).await;
+        }
+    };
+    env.timeout(LIMIT, joined).await.unwrap();
+
+    let gateway = format!("http://127.0.0.1:{}", fourth.port);
+    let uploaded = reel_cli::put(env, gateway.parse().unwrap(), &path, |_| {}).await;
+    uploaded.unwrap();
+    for alone in [2, 3] {
+        nodes[0].wait_for_chunks(alone, 10).await;
+    }
+    let status = nodes[0].wait_for_cluster().await;
+    let chunks = |node: usize| status.nodes[node].last_check_in.unwrap().chunks;
+    assert!(chunks(0) + chunks(1) <= 10, "{status:?}");
+}
+
+#[tokio::test]
+async fn a_node_is_ready_once_it_has_the_current_map() {
+    let cluster = Cluster::new().await;
+    let status = async |node: &Node| {
+        let (response, _) = node.exchange(Method::GET, "/readyz", "").await;
+        response.status()
+    };
+    let first = cluster.start(0);
+    assert_eq!(status(&first).await, StatusCode::SERVICE_UNAVAILABLE);
+
+    let others = [cluster.start(1), cluster.start(2)];
+    first.wait_for_cluster().await;
+    let (ready, _) = first.send(Method::GET, "/readyz", "").await;
+    assert_eq!(ready, StatusCode::OK);
+
+    // Videos still play without a leader.
+    drop(others);
+    let env = Env::real();
+    let alone = async {
+        loop {
+            let (_, body) = first.send(Method::GET, "/v1/cluster", "").await;
+            let cluster: ClusterStatus = serde_json::from_slice(&body).unwrap();
+            if cluster.leader.is_none() {
+                return;
+            }
+            env.clock.sleep(POLL).await;
+        }
+    };
+    env.timeout(LIMIT, alone).await.unwrap();
+    assert_eq!(status(&first).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_node_serves_the_web_page_beside_its_api() {
+    let page = tempfile::tempdir().unwrap();
+    let disk = Env::real().disk;
+    let assets = page.path().join("assets");
+    disk.create_dir(&assets).unwrap();
+    for (path, text) in [
+        (page.path().join("index.html"), "<h1>Reel</h1>"),
+        (assets.join("index-1a2b.js"), "start()"),
+    ] {
+        let file = disk.create_new(&path).unwrap();
+        file.write_at(0, text.as_bytes()).unwrap();
+    }
+    let cluster = Cluster::new().await;
+    let node = cluster.start_with(0, &["--web-dir", page.path().to_str().unwrap()]);
+
+    let html = "text/html; charset=utf-8";
+    let script = "text/javascript; charset=utf-8";
+    let forever = "public, max-age=31536000, immutable";
+    for (path, media_type, lifetime, text) in [
+        ("/", html, "no-cache", "<h1>Reel</h1>"),
+        ("/index.html", html, "no-cache", "<h1>Reel</h1>"),
+        ("/assets/index-1a2b.js", script, forever, "start()"),
+    ] {
+        let (response, _) = node.exchange(Method::GET, path, "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], media_type);
+        assert_eq!(response.headers()["cache-control"], lifetime);
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            text
+        );
+    }
+    for (method, path, expected) in [
+        (Method::HEAD, "/", StatusCode::OK),
+        (Method::POST, "/", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::GET, "/assets/", StatusCode::NOT_FOUND),
+        (Method::GET, "/../index.html", StatusCode::NOT_FOUND),
+        (Method::GET, "/v1/nothing", StatusCode::NOT_FOUND),
+        (Method::POST, "/readyz", StatusCode::METHOD_NOT_ALLOWED),
+    ] {
+        let (status, _) = node.send(method, path, "").await;
+        assert_eq!(status, expected, "{path}");
+    }
 }
 
 /// Leads to the nodes that run now, because each start gets a new port.

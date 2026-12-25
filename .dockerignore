@@ -3,3 +3,6 @@
 !Cargo.toml
 !crates
 !sim
+!web
+web/dist
+web/node_modules

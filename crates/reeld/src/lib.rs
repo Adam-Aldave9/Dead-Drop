@@ -10,10 +10,11 @@ use std::{
 use anyhow::{Context, anyhow};
 use axum::Router;
 use reel_env::Env;
+use reel_gateway::WebPage;
 pub use reel_meta::{InvalidLimits, SilenceLimits};
 use reel_rpc::{ClusterChunks, KnownMap};
 pub use reel_storage::Deletion;
-use reel_types::{GarbageLimits, NodeId};
+use reel_types::{FailureDomain, GarbageLimits, NodeId};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -33,6 +34,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// `None` for a node that is only a gateway.
     pub storage: Option<StorageConfig>,
+    /// The folder with the built web page. Without it, the node serves only the API.
+    pub web_dir: Option<PathBuf>,
     /// The size of every part of an upload but the last.
     pub part_size: u32,
 }
@@ -42,6 +45,9 @@ pub struct StorageConfig {
     pub node_id: NodeId,
     /// Where the other nodes reach this one. The list has the address of a metadata node.
     pub address: Option<String>,
+    /// What can fail together with this node, such as its machine. By default the node stands
+    /// alone.
+    pub failure_domain: Option<FailureDomain>,
     /// Where to serve the other nodes.
     pub grpc_listen: SocketAddr,
     /// Must exist already.
@@ -63,6 +69,14 @@ pub async fn run(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
+    let web_page = match config.web_dir {
+        Some(folder) => {
+            let shown = folder.display().to_string();
+            let loading = WebPage::load(&env, folder).await;
+            loading.with_context(|| format!("cannot use the web page in {shown}"))?
+        }
+        None => WebPage::default(),
+    };
     let grpc_listen = config.storage.as_ref().map(|storage| storage.grpc_listen);
     let map = Arc::new(KnownMap::new(env.clone()));
     let chunks = Arc::new(ClusterChunks::new(env.clone(), Arc::clone(&map)));
@@ -101,6 +115,8 @@ pub async fn run(
         Arc::clone(&chunks) as Arc<_>,
         metadata,
         cluster,
+        Arc::clone(&map),
+        web_page,
         config.part_size,
     );
 

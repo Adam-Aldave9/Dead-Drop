@@ -1,0 +1,175 @@
+# Five nodes and two gateways. Reel has no user accounts, so keep port 8080 on a private network.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: reel
+---
+# Gives each node a name that stays the same: reeld-1.reeld, reeld-2.reeld and so on.
+apiVersion: v1
+kind: Service
+metadata:
+  name: reeld
+  namespace: reel
+spec:
+  clusterIP: None
+  # The nodes have to find each other before any of them is ready.
+  publishNotReadyAddresses: true
+  selector: { app: reel, role: storage }
+  ports:
+    - name: grpc
+      port: 9000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: reeld
+  namespace: reel
+spec:
+  serviceName: reeld
+  replicas: 5
+  # Pod reeld-3 is node 3.
+  ordinals:
+    start: 1
+  # Node 1 is ready only once the group has a leader, so it cannot start alone.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: { app: reel, role: storage }
+  template:
+    metadata:
+      labels: { app: reel, role: storage }
+    spec:
+      affinity:
+        podAntiAffinity:
+          # Preferred, because a local cluster has only one machine.
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: reel, role: storage }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        # Otherwise every start would go through all chunk files of a large volume.
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: reeld
+          image: reel:dev
+          env:
+            - name: REEL_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: REEL_ADDRESS
+              value: reeld-$(REEL_NODE_ID).reeld:9000
+            - name: REEL_METADATA_NODES
+              value: 1=reeld-1.reeld:9000,2=reeld-2.reeld:9000,3=reeld-3.reeld:9000
+            - name: REEL_FAILURE_DOMAIN
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            # 16 GiB. The rest of the volume is for the metadata.
+            - name: REEL_CAPACITY
+              value: "17179869184"
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 9000
+          # There is no liveness probe, because it could restart a node that is only slow to sync.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/reel
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: reeld
+  namespace: reel
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: reel, role: storage }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: reel
+spec:
+  type: LoadBalancer
+  selector: { app: reel, role: gateway }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: reel
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: reel, role: gateway }
+  template:
+    metadata:
+      labels: { app: reel, role: gateway }
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: reel, role: gateway }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: reeld
+          image: reel:dev
+          env:
+            - name: REEL_METADATA_NODES
+              value: 1=reeld-1.reeld:9000,2=reeld-2.reeld:9000,3=reeld-3.reeld:9000
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          lifecycle:
+            preStop:
+              # New requests stop only once every machine knows that this pod is going.
+              sleep:
+                seconds: 3
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+  namespace: reel
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: reel, role: gateway }

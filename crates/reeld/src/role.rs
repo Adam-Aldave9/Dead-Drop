@@ -52,7 +52,8 @@ impl Role {
         };
         let node_id = config.node_id;
         let address = address(&config, &metadata_nodes)?;
-        let failure_domain = FailureDomain::new(format!("node-{node_id}"));
+        let alone = || FailureDomain::new(format!("node-{node_id}"));
+        let failure_domain = config.failure_domain.clone().unwrap_or_else(alone);
 
         let data_dir = DataDir::open(env.clone(), config.data_dir.clone())
             .await

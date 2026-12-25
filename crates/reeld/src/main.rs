@@ -3,16 +3,18 @@ use std::{
     env,
     io::{self, IsTerminal},
     net::SocketAddr,
+    num::NonZeroU32,
     path::PathBuf,
     time::Duration,
 };
 
 use anyhow::{Context, bail};
-use clap::{Parser, ValueEnum};
+use clap::{Parser, ValueEnum, builder::NonEmptyStringValueParser};
 use reel_env::Env;
-use reel_types::{GarbageLimits, MAX_CHUNK_SIZE, NodeId};
+use reel_types::{FailureDomain, GarbageLimits, MAX_CHUNK_SIZE, NodeId};
 use reeld::{Config, Deletion, SilenceLimits, StorageConfig};
 use tokio::signal::unix::{SignalKind, signal};
+use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 /// openraft describes every election in about 20 long lines.
@@ -56,6 +58,21 @@ struct Args {
         requires = "node_id"
     )]
     address: Option<String>,
+
+    /// What can fail together with this node, such as the name of its machine. Copies of a chunk go
+    /// to different ones if there are enough. By default the node counts as a machine of its own.
+    #[arg(
+        long,
+        env = "REEL_FAILURE_DOMAIN",
+        value_name = "NAME",
+        requires = "node_id",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    failure_domain: Option<String>,
+
+    /// Folder with the built web page, which the node then serves beside its API.
+    #[arg(long, env = "REEL_WEB_DIR")]
+    web_dir: Option<PathBuf>,
 
     /// Address to serve HTTP on. Reel has no user accounts, so keep it private.
     #[arg(long, env = "REEL_LISTEN", default_value = "127.0.0.1:8080")]
@@ -102,6 +119,17 @@ struct Args {
     /// What to do with the chunks that this node no longer needs.
     #[arg(long, env = "REEL_DELETION", value_enum, default_value_t)]
     deletion: DeletionMode,
+
+    /// Divides the 1, 12 and 24 hours that protect the chunks of an upload from deletion, so that a
+    /// test need not wait for a day. It must be the same on every node. Use it only if all of them
+    /// have the same clock, or the chunks of a new video could be deleted.
+    #[arg(
+        long,
+        env = "REEL_DIVIDE_GARBAGE_LIMITS",
+        value_name = "NUMBER",
+        default_value_t = NonZeroU32::MIN
+    )]
+    divide_garbage_limits: NonZeroU32,
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]
@@ -155,23 +183,33 @@ async fn main() -> anyhow::Result<()> {
     let [suspect_after, down_after] =
         [args.suspect_after, args.down_after].map(Duration::from_secs);
     let silence = SilenceLimits::new(suspect_after, down_after)?;
+    let garbage = GarbageLimits::default().divided_by(args.divide_garbage_limits)?;
+    if garbage != GarbageLimits::default() {
+        let kept = garbage.unused();
+        warn!(
+            ?kept,
+            "unused chunks go sooner than usual, so all clocks must agree"
+        );
+    }
     // clap has made sure that a node with a number has the other two as well.
     let storage = args.node_id.zip(args.data_dir).zip(args.capacity);
     let storage = storage.map(|((node_id, data_dir), capacity)| StorageConfig {
         node_id: NodeId::new(node_id),
         address: args.address,
+        failure_domain: args.failure_domain.map(FailureDomain::new),
         grpc_listen: args.grpc_listen,
         data_dir,
         capacity,
         snapshot_every: SNAPSHOT_EVERY,
         silence,
         deletion: args.deletion.into(),
-        garbage: GarbageLimits::default(),
+        garbage,
     });
     let config = Config {
         metadata_nodes: all_different(args.metadata_nodes)?,
         listen: args.listen,
         storage,
+        web_dir: args.web_dir,
         part_size: MAX_CHUNK_SIZE,
     };
     reeld::run(Env::real(), config, shutdown).await

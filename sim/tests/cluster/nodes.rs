@@ -545,7 +545,8 @@ impl Node {
     async fn answer(&self, running: &Rc<Running>) -> Result<Infallible, Box<dyn Error>> {
         if let Some(gateway) = &self.gateway {
             let (group, chunks) = (Arc::clone(&running.group), Arc::clone(&running.chunks));
-            gateway.start(&self.env, group, chunks).await?;
+            let map = Arc::clone(&running.map);
+            gateway.start(&self.env, group, chunks, map).await?;
         }
         let (sender, mut questions) = mpsc::channel::<Question>(QUESTIONS_AT_ONCE);
         self.questions.replace(Some(sender));

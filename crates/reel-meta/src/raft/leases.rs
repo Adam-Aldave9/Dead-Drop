@@ -7,10 +7,11 @@ use std::{
 use reel_env::Clock;
 use reel_types::{
     Job, JobId, LeaseToken, LogPosition, ObjectId, Quality, Task, Timestamp, ToolVersion, WorkerId,
+    api::{Health, WorkerStatus},
 };
 use tokio::time::Instant;
 
-use super::lost_nodes::LONGEST_PAUSE;
+use super::{SilenceLimits, lost_nodes::LONGEST_PAUSE, worker_jobs::jobs_by_worker};
 use crate::{
     State,
     state::{JobState, QueuedJob},
@@ -21,9 +22,9 @@ const SMALL: Quality = Quality::new(360);
 /// A part that takes so many times as long as the slowest finished one is given to a second worker.
 const SLOW: u32 = 2;
 
-/// What this node knows about the leases besides the log, for as long as it leads.
+/// What this node knows about the leases and the workers besides the log, for as long as it leads.
 pub(super) struct Leases {
-    longest_silence: Duration,
+    limits: SilenceLimits,
     records: Mutex<Records>,
 }
 
@@ -40,6 +41,13 @@ struct Leading {
     running: BTreeMap<LeaseToken, Running>,
     /// The longest that a part of each size has taken.
     slowest: BTreeMap<(ObjectId, Quality), Duration>,
+    workers: BTreeMap<WorkerId, Heard>,
+}
+
+/// The last word of a worker.
+struct Heard {
+    at: Instant,
+    tool: ToolVersion,
 }
 
 struct Running {
@@ -69,6 +77,7 @@ impl Records {
                 last_round: now,
                 running: BTreeMap::new(),
                 slowest: BTreeMap::new(),
+                workers: BTreeMap::new(),
             });
         }
         self.leading.as_mut().filter(|leading| leading.term == term)
@@ -95,9 +104,9 @@ pub(super) struct Asking<'a> {
 }
 
 impl Leases {
-    pub(super) fn new(longest_silence: Duration) -> Self {
+    pub(super) fn new(limits: SilenceLimits) -> Self {
         Self {
-            longest_silence,
+            limits,
             records: Mutex::default(),
         }
     }
@@ -145,10 +154,18 @@ impl Leases {
         }
     }
 
-    /// `tokens` are live, and their worker has just named them.
-    pub(super) fn named(&self, term: u64, tokens: &BTreeSet<LeaseToken>, clock: &dyn Clock) {
+    /// `tokens` are live, and `worker` has just named them.
+    pub(super) fn heard(
+        &self,
+        term: u64,
+        worker: WorkerId,
+        tool: ToolVersion,
+        tokens: &BTreeSet<LeaseToken>,
+        clock: &dyn Clock,
+    ) {
         let now = clock.instant();
         if let Some(leading) = self.records().leading(term, now) {
+            leading.workers.insert(worker, Heard { at: now, tool });
             for token in tokens {
                 let running = leading.running.entry(*token);
                 running.or_insert(Running::new(now, false)).last_named = now;
@@ -172,6 +189,32 @@ impl Leases {
         }
     }
 
+    /// The workers that have not been silent for too long, and what they do.
+    pub(super) fn workers(&self, term: u64, state: &State, clock: &dyn Clock) -> Vec<WorkerStatus> {
+        let now = clock.instant();
+        let mut records = self.records();
+        let Some(leading) = records.leading(term, now) else {
+            return Vec::new();
+        };
+        leading.forget_silent(self.limits.lease_over_after(), now);
+        let mut jobs = jobs_by_worker(state);
+        let workers = leading.workers.iter().map(|(&id, heard)| {
+            let silence = heard.silence(now);
+            WorkerStatus {
+                id,
+                health: if silence < self.limits.suspect_after() {
+                    Health::Responding
+                } else {
+                    Health::NotResponding
+                },
+                millis_ago: u64::try_from(silence.as_millis()).unwrap_or(u64::MAX),
+                tool: heard.tool.clone(),
+                jobs: jobs.remove(&id).unwrap_or_default().into_values().collect(),
+            }
+        });
+        workers.collect()
+    }
+
     /// The leases whose workers have been silent for too long. Call this once a second.
     ///
     /// If a call comes much later than that, this node may have stood still and heard nobody, so
@@ -189,6 +232,8 @@ impl Leases {
         };
         let has_paused = now.saturating_duration_since(leading.last_round) > LONGEST_PAUSE;
         leading.last_round = now;
+        let limit = self.limits.lease_over_after();
+        leading.forget_silent(limit, now);
         let mut before = std::mem::take(&mut leading.running);
         let mut originals = BTreeSet::new();
         for queued in state.jobs() {
@@ -207,7 +252,7 @@ impl Leases {
             .retain(|(original, _), _| originals.contains(original));
         let silence = |running: &Running| now.saturating_duration_since(running.last_named);
         let running = leading.running.iter();
-        let silent = running.filter(|(_, running)| silence(running) >= self.longest_silence);
+        let silent = running.filter(|(_, running)| silence(running) >= limit);
         silent.map(|(token, _)| *token).collect()
     }
 
@@ -216,7 +261,18 @@ impl Leases {
     }
 }
 
+impl Heard {
+    fn silence(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.at)
+    }
+}
+
 impl Leading {
+    /// Every worker that starts has a new ID, so the old ones would pile up.
+    fn forget_silent(&mut self, limit: Duration, now: Instant) {
+        self.workers.retain(|_, heard| heard.silence(now) < limit);
+    }
+
     /// Whether another worker than the one that has the job should try it as well.
     fn needs_help(&self, queued: &QueuedJob, asking: WorkerId, now: Instant) -> bool {
         let JobState::Running {
@@ -270,13 +326,13 @@ mod tests {
 
     use reel_types::{
         ChunkId, Command, Encoded, Entry, FrameRate, JobOutput, Object, Outcome, Plan, Rendition,
-        RequestId, Segment, Timing, UploadId, VideoId,
+        RequestId, Segment, Timing, UploadId, VideoId, api::WorkerTask,
     };
 
     use super::*;
     use crate::apply;
 
-    const SILENCE: Duration = Duration::from_secs(30);
+    const NOTHING: BTreeSet<LeaseToken> = BTreeSet::new();
     const ONE: WorkerId = WorkerId::from_bytes([1; 16]);
     const TWO: WorkerId = WorkerId::from_bytes([2; 16]);
 
@@ -328,7 +384,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 state: State::default(),
-                leases: Leases::new(SILENCE),
+                leases: Leases::new(SilenceLimits::default()),
                 entries: 0,
                 start: reel_env::Env::real().clock.instant(),
                 millis: 0,
@@ -350,12 +406,16 @@ mod tests {
         }
 
         fn upload(&mut self, name: &str) -> ObjectId {
+            self.upload_as(name, name)
+        }
+
+        fn upload_as(&mut self, title: &str, data: &str) -> ObjectId {
             let id = self.entries as u8;
             let (upload_id, video_id) = (
                 UploadId::from_bytes([id; 16]),
                 VideoId::from_bytes([id; 16]),
             );
-            let object = Object::new(1, 1, vec![ChunkId::of(name.as_bytes())]).unwrap();
+            let object = Object::new(1, 1, vec![ChunkId::of(data.as_bytes())]).unwrap();
             let original = object.id();
             self.write(Command::OpenUpload {
                 upload_id,
@@ -364,7 +424,7 @@ mod tests {
             self.write(Command::CommitVideo {
                 upload_id,
                 video_id,
-                title: name.into(),
+                title: title.into(),
                 media_type: "video/mp4".into(),
                 first_job: Some(Job::first(original)),
                 object,
@@ -425,6 +485,15 @@ mod tests {
             });
             assert_eq!(done, Outcome::JobCompleted);
             self.leases.finished(1, token, job, &self.clock());
+        }
+
+        fn hear(&self, worker: WorkerId, tokens: &BTreeSet<LeaseToken>) {
+            let tool = ToolVersion::current();
+            self.leases.heard(1, worker, tool, tokens, &self.clock());
+        }
+
+        fn workers(&self, term: u64) -> Vec<WorkerStatus> {
+            self.leases.workers(term, &self.state, &self.clock())
         }
 
         fn silent(&self, term: u64) -> BTreeSet<LeaseToken> {
@@ -564,11 +633,11 @@ mod tests {
         let (_, lost) = leader.lease(TWO).unwrap();
         for _ in 0..29 {
             assert!(leader.silent_after(1).is_empty());
-            leader.leases.named(1, &[kept].into(), &leader.clock());
+            leader.hear(ONE, &[kept].into());
         }
         assert_eq!(leader.silent_after(1), [lost].into());
         let both = [kept, lost].into();
-        leader.leases.named(1, &both, &leader.clock());
+        leader.hear(ONE, &both);
         assert!(leader.silent_after(29).is_empty());
         assert_eq!(leader.silent_after(1), both);
     }
@@ -597,5 +666,109 @@ mod tests {
         assert!(leader.silent(1).is_empty());
         assert!(leader.silent_after(29).is_empty());
         assert_eq!(leader.silent_after(1), [token].into());
+    }
+
+    #[test]
+    fn a_worker_is_listed_until_it_was_silent_for_as_long_as_a_lease_lasts() {
+        let mut leader = Leader::new();
+        leader.hear(ONE, &NOTHING);
+        let expected = [
+            (0, Some(Health::Responding)),
+            (4_999, Some(Health::Responding)),
+            (5_000, Some(Health::NotResponding)),
+            (29_999, Some(Health::NotResponding)),
+            (30_000, None),
+        ];
+        for (millis, health) in expected {
+            leader.millis = millis;
+            let worker = health.map(|health| WorkerStatus {
+                id: ONE,
+                health,
+                millis_ago: millis,
+                tool: ToolVersion::current(),
+                jobs: Vec::new(),
+            });
+            assert_eq!(leader.workers(1), Vec::from_iter(worker), "{millis}");
+        }
+    }
+
+    #[test]
+    fn a_new_leader_lists_only_the_workers_that_it_has_heard() {
+        let leader = Leader::new();
+        leader.hear(ONE, &NOTHING);
+        assert_eq!(leader.workers(1).len(), 1);
+        assert_eq!(leader.workers(2), []);
+        assert_eq!(leader.workers(1), [], "that term is over");
+        leader.hear(ONE, &NOTHING);
+        assert_eq!(leader.workers(2), [], "a word from that term came late");
+    }
+
+    #[test]
+    fn workers_that_start_again_and_again_do_not_pile_up() {
+        let mut leader = Leader::new();
+        for number in 0..100 {
+            leader.hear(WorkerId::from_bytes([number; 16]), &NOTHING);
+            leader.silent_after(1);
+        }
+        let records = leader.leases.records();
+        assert_eq!(records.leading.as_ref().unwrap().workers.len(), 29);
+    }
+
+    #[test]
+    fn each_worker_shows_its_jobs_in_the_words_of_the_web_page() {
+        let mut leader = Leader::new();
+        leader.upload_as("oldest", "same");
+        leader.millis = 1;
+        leader.upload_as("newer", "same");
+        leader.upload("other");
+        leader.hear(ONE, &NOTHING);
+        leader.hear(TWO, &NOTHING);
+        let shown = |leader: &Leader| {
+            let workers = leader.workers(1).into_iter();
+            let jobs = workers.map(|worker| {
+                let jobs = worker.jobs.into_iter();
+                jobs.map(|job| (job.title, job.task)).collect::<Vec<_>>()
+            });
+            jobs.collect::<Vec<_>>()
+        };
+        let part = |quality, number| WorkerTask::Part {
+            quality: Quality::new(quality),
+            number,
+            count: 2,
+        };
+        assert_eq!(shown(&leader), [[], []]);
+
+        let (first, token) = leader.lease(ONE).unwrap();
+        leader.lease(TWO).unwrap();
+        let probe = |title: &str| vec![(title.to_owned(), WorkerTask::Probe)];
+        assert_eq!(shown(&leader), [probe("oldest"), probe("other")]);
+
+        leader.finish(&first, token);
+        for _ in 0..3 {
+            leader.lease(ONE).unwrap();
+        }
+        let tasks = [WorkerTask::Sound, part(360, 0), part(360, 1)];
+        let own = tasks.map(|task| ("oldest".to_owned(), task));
+        assert_eq!(shown(&leader), [own.to_vec(), probe("other")]);
+    }
+
+    #[test]
+    fn a_slow_job_shows_at_both_of_its_workers() {
+        let mut leader = Leader::new();
+        leader.upload("talk");
+        while let Some((job, token)) = leader.lease(ONE) {
+            if describe(&job) == "720p 1" {
+                break;
+            }
+            leader.millis += 1_000;
+            leader.finish(&job, token);
+        }
+        leader.millis += 2_001;
+        leader.lease(TWO).unwrap();
+        leader.hear(ONE, &NOTHING);
+        leader.hear(TWO, &NOTHING);
+        let [one, two] = leader.workers(1).try_into().unwrap();
+        assert_eq!(one.jobs.len(), 1);
+        assert_eq!(one.jobs, two.jobs);
     }
 }

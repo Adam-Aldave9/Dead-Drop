@@ -303,6 +303,8 @@ message KeepLeasesRequest {
   bytes worker = 1;
   // The tokens of the jobs that it is busy with.
   repeated uint64 tokens = 2;
+  // The only version whose jobs the worker can do.
+  string tool = 3;
 }
 
 message KeepLeasesReply {
@@ -422,6 +424,35 @@ message ClusterStatus {
   uint64 epoch = 1;
   optional uint64 leader = 2;
   repeated NodeStatus nodes = 3;
+  repeated WorkerStatus workers = 4;
+}
+
+message WorkerStatus {
+  bytes id = 1;
+  Health health = 2;
+  uint64 millis_ago = 3;
+  string tool = 4;
+  repeated WorkerJob jobs = 5;
+}
+
+message WorkerJob {
+  // Of the oldest video that needs the job.
+  string title = 1;
+  oneof task {
+    Probe probe = 2;
+    Sound sound = 3;
+    PartOfQuality part = 4;
+  }
+}
+
+message Sound {}
+
+message PartOfQuality {
+  uint32 quality = 1;
+  // Counted from 0.
+  uint32 number = 2;
+  // How many parts each quality has.
+  uint32 count = 3;
 }
 
 message NodeStatus {

@@ -20,7 +20,7 @@ fn object_id(id: &Bytes) -> Result<ObjectId, Malformed> {
     array(id).map(ObjectId::from_bytes)
 }
 
-fn quality(short_side: u32) -> Result<Quality, Malformed> {
+pub(super) fn quality(short_side: u32) -> Result<Quality, Malformed> {
     let short_side = u16::try_from(short_side).map_err(|_| Malformed::OutOfRange("quality"))?;
     Ok(Quality::new(short_side))
 }

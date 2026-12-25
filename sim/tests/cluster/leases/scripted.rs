@@ -13,7 +13,8 @@ use reel_sim::runs::on_every_core;
 use reel_storage::Deletion;
 use reel_types::{
     ChunkId, JobId, JobOutput, JobReport, JobResult, Jobs, LeaseToken, NodeId, Quality,
-    ReportAnswer, RequestId, Task,
+    ReportAnswer, RequestId, Task, WorkerId,
+    api::{ClusterStatus, Health, WorkerStatus},
 };
 
 use super::{
@@ -147,6 +148,37 @@ impl Stage {
         }
     }
 
+    /// Asks a node that keeps no metadata, as the web page may do. Returns how long it took.
+    async fn until_shown(
+        &self,
+        goal: &str,
+        limit: Duration,
+        done: impl Fn(&ClusterStatus) -> bool,
+    ) -> Duration {
+        let clock = &self.script.env.clock;
+        let start = clock.instant();
+        loop {
+            let status = self.script.status(FIVE[4]).await;
+            let waited = clock.instant() - start;
+            if done(&status) {
+                return waited;
+            }
+            assert!(waited < limit, "not {goal} after {waited:?}: {status:?}");
+            clock.sleep(STEP).await;
+        }
+    }
+
+    /// Whether the page shows these workers and no others, each with the jobs that it has.
+    fn shows(&self, status: &ClusterStatus, workers: &[Number]) -> bool {
+        let shown = status.workers.iter();
+        let shown: BTreeSet<_> = shown.map(|worker| (worker.id, worker.jobs.len())).collect();
+        let expected = workers.iter().map(|&number| {
+            let id = self.workers[number].id.get().unwrap();
+            (id, self.leases_of(number).len())
+        });
+        shown == expected.collect()
+    }
+
     async fn until_planned(&self) {
         let is_planned = |state: &State| state.jobs().count() > 1;
         self.until("planned", RUNS_AGAIN, is_planned).await;
@@ -269,6 +301,83 @@ fn a_worker_that_was_away_for_longer_than_its_lease_goes_on_with_other_jobs() {
             stage.until_all_done(RUNS_AGAIN).await;
             assert_eq!(stage.ledger.borrow().counts().lost, lost);
             stage.watch_all().await;
+        });
+    });
+}
+
+fn find(status: &ClusterStatus, id: WorkerId) -> Option<&WorkerStatus> {
+    status.workers.iter().find(|worker| worker.id == id)
+}
+
+/// To the leader, a worker that starts again is a new one.
+#[test]
+fn the_page_shows_a_worker_until_it_was_silent_for_30_seconds() {
+    on_every_core(&[1, 2, 3, 4, 5, 6], |&seed| {
+        play(seed, 2, (8_000, 12_000), async move |mut stage| {
+            stage.library.upload(FIVE[0]).await;
+            stage.until_planned().await;
+            let are_busy = |status: &ClusterStatus| {
+                let mut workers = status.workers.iter();
+                workers.all(|worker| worker.jobs.len() == 2) && stage.shows(status, &[0, 1])
+            };
+            stage.until_shown("busy", SOON, are_busy).await;
+
+            let old = stage.workers[0].id.get().unwrap();
+            let down = Duration::from_secs(10);
+            let clock = &stage.script.env.clock;
+            let killed = clock.instant();
+            stage.script.act(Act::Worker(0, Trouble::Kill(down)));
+            let is_suspected = |status: &ClusterStatus| {
+                let old = find(status, old).unwrap();
+                old.health == Health::NotResponding && old.jobs.len() == 2
+            };
+            stage.until_shown("suspected", down, is_suspected).await;
+            let suspected = clock.instant() - killed;
+            let word = Duration::from_secs(1)..Duration::from_secs(2);
+            assert!(suspected > SUSPECT - word.end && suspected < SUSPECT + word.start);
+
+            let is_back = |status: &ClusterStatus| {
+                let new = stage.workers[0].id.get().filter(|new| *new != old);
+                new.is_some_and(|new| find(status, new).is_some())
+            };
+            let both = |status: &ClusterStatus| is_back(status) && find(status, old).is_some();
+            stage
+                .until_shown("back beside the old one", down, both)
+                .await;
+            let is_gone = |status: &ClusterStatus| find(status, old).is_none();
+            stage.until_shown("gone", RUNS_AGAIN, is_gone).await;
+            let gone = clock.instant() - killed;
+            let limit = Duration::from_secs(30);
+            assert!(
+                gone > limit - word.end && gone < limit + word.start,
+                "{gone:?}"
+            );
+            let has_no_lease = |state: &State| {
+                let mut leases = state.jobs().flat_map(|queued| queued.state.leases());
+                leases.all(|lease| lease.worker != old)
+            };
+            stage.until("without a lease", word.end, has_no_lease).await;
+
+            stage.library.upload(FIVE[3]).await;
+            let leader = stage.script.leader().await;
+            stage.script.act(Act::Kill(leader));
+            let has_changed =
+                |status: &ClusterStatus| status.leader.is_some_and(|new| new != leader);
+            stage
+                .until_shown("led by another", RUNS_AGAIN, has_changed)
+                .await;
+            let shows_both = |status: &ClusterStatus| {
+                assert!(find(status, old).is_none());
+                stage.shows(status, &[0, 1])
+            };
+            let took = stage.until_shown("complete again", SOON, shows_both).await;
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            stage.until_all_done(RUNS_AGAIN * 4).await;
+            let are_idle = |status: &ClusterStatus| {
+                let mut workers = status.workers.iter();
+                workers.all(|worker| worker.jobs.is_empty()) && stage.shows(status, &[0, 1])
+            };
+            stage.until_shown("idle", SOON, are_idle).await;
         });
     });
 }

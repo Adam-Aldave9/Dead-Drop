@@ -1,17 +1,10 @@
 import { type ClusterStatus, type NodeStatus, showCluster } from "./api";
-import { formatNumber, formatSize, formatTime } from "./format";
+import { formatAge, formatNumber, formatSize, formatTime } from "./format";
+import { HealthCell } from "./HealthCell";
 import { usePolling } from "./usePolling";
+import { Workers } from "./Workers";
 
 const PERIOD = 1_000;
-/** Nodes check in once a second, so a younger check-in says nothing. */
-const JUST_NOW = 2_000;
-
-const HEALTH = {
-  responding: { mark: "●", text: "Responding" },
-  not_responding: { mark: "✕", text: "Not responding" },
-  down: { mark: "✕", text: "Down" },
-  unknown: { mark: "○", text: "Unknown" },
-} as const;
 
 type Props = {
   /** For how many seconds the player can go on without the cluster. */
@@ -33,7 +26,7 @@ export function Cluster({ buffer }: Props) {
         </p>
       )}
       {status && status.nodes.length > 0 && (
-        <div className={problem ? "nodes outdated" : "nodes"}>
+        <div className={problem ? "table outdated" : "table"}>
           <table>
             <thead>
               <tr>
@@ -55,6 +48,9 @@ export function Cluster({ buffer }: Props) {
             </tbody>
           </table>
         </div>
+      )}
+      {status?.workers && status.leader !== null && (
+        <Workers workers={status.workers} areOutdated={problem !== undefined} />
       )}
     </aside>
   );
@@ -79,18 +75,15 @@ function summary(status: ClusterStatus | undefined, problem: string | undefined)
 function NodeRow({ node, status }: { node: NodeStatus; status: ClusterStatus }) {
   const last = node.last_check_in;
   const leads = node.id === status.leader;
-  const { mark, text } = HEALTH[node.health];
   return (
     <tr>
       <th scope="row">
         {node.id}
         {leads && <small> leader</small>}
       </th>
-      <td className={node.health}>
-        <span aria-hidden="true">{mark}</span> {text}
-      </td>
+      <HealthCell health={node.health} />
       <td>{node.address}</td>
-      <td className="number">{last ? age(last.millis_ago) : "–"}</td>
+      <td className="number">{last ? formatAge(last.millis_ago) : "–"}</td>
       <td className="number">{last ? formatNumber(last.chunks) : "–"}</td>
       <td className="number">{last ? formatSize(last.bytes) : "–"}</td>
       <td className="number">{last?.missing ? formatNumber(last.missing.copies) : "–"}</td>
@@ -120,8 +113,4 @@ function totalReads(status: ClusterStatus) {
     (total, node) => total + (node.last_check_in?.recent_reads ?? 0),
     0,
   );
-}
-
-function age(millis: number) {
-  return millis < JUST_NOW ? "just now" : `${formatTime(millis)} ago`;
 }

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality, Timestamp, UploadId,
-    VersionNumber, Video, VideoId,
+    ChunkId, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality, Timestamp,
+    ToolVersion, UploadId, VersionNumber, Video, VideoId, WorkerId,
 };
 
 /// Answers `POST /v1/uploads`.
@@ -109,6 +109,10 @@ pub struct ClusterStatus {
     /// leaves it out.
     #[serde(default)]
     pub missing: Missing,
+    /// The workers that the leader has heard from lately. A new leader takes a second or two to hear
+    /// from all of them. A node that runs an older version leaves this out.
+    #[serde(default)]
+    pub workers: Vec<WorkerStatus>,
 }
 
 impl ClusterStatus {
@@ -121,6 +125,7 @@ impl ClusterStatus {
             leader,
             missing: reports.sum(),
             nodes,
+            workers: Vec::new(),
         }
     }
 }
@@ -157,6 +162,38 @@ pub struct CheckInStatus {
     pub clock_ahead_millis: i64,
     /// Empty until the node has found out what it lacks.
     pub missing: Option<Missing>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerStatus {
+    pub id: WorkerId,
+    /// Goes by the same limit as that of a node.
+    pub health: Health,
+    pub millis_ago: u64,
+    pub tool: ToolVersion,
+    pub jobs: Vec<WorkerJob>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerJob {
+    /// If several videos have the same original, this is the title of the oldest.
+    pub title: String,
+    pub task: WorkerTask,
+}
+
+/// What a viewer needs to know of a [`Task`](crate::Task).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkerTask {
+    Probe,
+    Sound,
+    Part {
+        quality: Quality,
+        /// Counted from 0.
+        number: u32,
+        /// How many parts each quality has.
+        count: u32,
+    },
 }
 
 /// Answers every other request that fails.
@@ -323,16 +360,35 @@ mod tests {
             clock_ahead_millis: -5,
             missing: Some(Missing { copies: 6, lost: 7 }),
         };
-        let status = ClusterStatus::new(
-            Epoch::new(3),
-            Some(NodeId::new(1)),
-            vec![
-                node(1, Health::Responding, Some(last_check_in)),
-                node(2, Health::NotResponding, None),
-                node(3, Health::Unknown, None),
-                node(4, Health::Down, None),
-            ],
-        );
+        let job = |task| WorkerJob {
+            title: "Talk".into(),
+            task,
+        };
+        let part = WorkerTask::Part {
+            quality: Quality::new(360),
+            number: 8,
+            count: 9,
+        };
+        let worker = WorkerStatus {
+            id: WorkerId::from_bytes([10; 16]),
+            health: Health::Responding,
+            millis_ago: 11,
+            tool: ToolVersion::new("ffmpeg"),
+            jobs: vec![job(WorkerTask::Probe), job(WorkerTask::Sound), job(part)],
+        };
+        let status = ClusterStatus {
+            workers: vec![worker],
+            ..ClusterStatus::new(
+                Epoch::new(3),
+                Some(NodeId::new(1)),
+                vec![
+                    node(1, Health::Responding, Some(last_check_in)),
+                    node(2, Health::NotResponding, None),
+                    node(3, Health::Unknown, None),
+                    node(4, Health::Down, None),
+                ],
+            )
+        };
         let last_check_in = json!({
             "millis_ago": 1,
             "chunks": 2,
@@ -359,8 +415,33 @@ mod tests {
                 node(4, "down", json!(null)),
             ],
             "missing": {"copies": 6, "lost": 7},
+            "workers": [{
+                "id": "0a".repeat(16),
+                "health": "responding",
+                "millis_ago": 11,
+                "tool": "ffmpeg",
+                "jobs": [
+                    {"title": "Talk", "task": {"kind": "probe"}},
+                    {"title": "Talk", "task": {"kind": "sound"}},
+                    {
+                        "title": "Talk",
+                        "task": {"kind": "part", "quality": 360, "number": 8, "count": 9},
+                    },
+                ],
+            }],
         });
-        assert_eq!(serde_json::to_value(status).unwrap(), expected);
+        assert_eq!(serde_json::to_value(&status).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<ClusterStatus>(expected).unwrap(),
+            status
+        );
+    }
+
+    #[test]
+    fn an_older_node_says_nothing_about_workers() {
+        let answer = json!({"epoch": 3, "leader": 1, "nodes": []});
+        let status: ClusterStatus = serde_json::from_value(answer).unwrap();
+        assert_eq!(status.workers, []);
     }
 
     #[test]

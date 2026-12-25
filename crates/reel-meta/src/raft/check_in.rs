@@ -104,9 +104,15 @@ impl RaftMetadata {
     async fn status(&self) -> Result<ClusterStatus, RaftMetadataError> {
         self.raft.ensure_linearizable(ReadPolicy::LeaseRead).await?;
         let term = self.leading_term()?;
-        let map = self.state.read(|state| state.cluster_map().clone());
         let clock = &*self.env.clock;
-        Ok(self.attendance.status(term, self.node_id, &map, clock))
+        let (map, workers) = self.state.read(|state| {
+            let workers = self.leases.workers(term, state, clock);
+            (state.cluster_map().clone(), workers)
+        });
+        Ok(ClusterStatus {
+            workers,
+            ..self.attendance.status(term, self.node_id, &map, clock)
+        })
     }
 
     /// Asks another node to lead if this one's clock is wrong, as far as the others can tell.

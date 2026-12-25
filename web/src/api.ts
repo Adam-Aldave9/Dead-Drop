@@ -31,15 +31,36 @@ export type ClusterStatus = {
   leader: number | null;
   nodes: NodeStatus[];
   missing: Missing;
+  /** A gateway that runs an older version leaves it out. */
+  workers?: WorkerStatus[];
 };
 
 /** `lost` is the part of the copies that no other node can supply. */
 export type Missing = { copies: number; lost: number };
 
+export type Health = "responding" | "not_responding" | "down" | "unknown";
+
+export type WorkerStatus = {
+  id: string;
+  health: Health;
+  millis_ago: number;
+  tool: string;
+  jobs: WorkerJob[];
+};
+
+/** `title` is that of the video. */
+export type WorkerJob = { title: string; task: WorkerTask };
+
+/** Parts count from 0. */
+export type WorkerTask =
+  | { kind: "probe" }
+  | { kind: "sound" }
+  | { kind: "part"; quality: number; number: number; count: number };
+
 export type NodeStatus = {
   id: number;
   address: string;
-  health: "responding" | "not_responding" | "down" | "unknown";
+  health: Health;
   last_check_in: {
     millis_ago: number;
     chunks: number;

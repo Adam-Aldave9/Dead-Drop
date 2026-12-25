@@ -243,7 +243,7 @@ impl RaftMetadata {
             clocks: Clocks::default(),
             attendance: Attendance::new(silence),
             sightings: Sightings::default(),
-            leases: Leases::new(silence.lease_over_after()),
+            leases: Leases::new(silence),
             last_list: Mutex::default(),
             upload_lifetime: garbage.upload(),
         })

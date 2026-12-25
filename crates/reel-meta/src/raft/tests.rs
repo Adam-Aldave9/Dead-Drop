@@ -750,8 +750,9 @@ fn a_node_that_does_not_lead_refuses_what_other_nodes_ask() {
             let follower = RemoteMetadata::new(cluster.env.clone(), address).unwrap();
             let change = Metadata::propose(&follower, request_id(1), Change::OpenUpload);
             let worker = WorkerId::from_bytes([1; 16]);
-            let job = Jobs::ask(&follower, request_id(2), worker, ToolVersion::current());
-            let leases = Jobs::keep_leases(&follower, worker, BTreeSet::new());
+            let tool = ToolVersion::current();
+            let job = Jobs::ask(&follower, request_id(2), worker, tool.clone());
+            let leases = Jobs::keep_leases(&follower, worker, tool, BTreeSet::new());
             (change.await.err(), job.await.err(), leases.await.err())
         });
         let refused = <[_; 3]>::from(refused);

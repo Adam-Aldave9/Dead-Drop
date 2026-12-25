@@ -132,9 +132,10 @@ impl Jobs for Watched {
     fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Reply<'_, BTreeSet<LeaseToken>> {
-        self.group.keep_leases(worker, tokens)
+        self.group.keep_leases(worker, tool, tokens)
     }
 
     fn ask(

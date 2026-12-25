@@ -6,6 +6,9 @@ const TIME_UNITS = [
   { unit: "second", millis: 1_000 },
 ] as const;
 
+/** Nodes and workers call the leader once a second, so a shorter time says nothing. */
+const JUST_NOW = 2_000;
+
 const numbers = new Intl.NumberFormat();
 
 const dates = new Intl.DateTimeFormat(undefined, {
@@ -33,6 +36,10 @@ export function formatTime(millis: number, signDisplay: "auto" | "exceptZero" = 
     signDisplay,
     maximumFractionDigits: 1,
   }).format(millis / length);
+}
+
+export function formatAge(millis: number) {
+  return millis < JUST_NOW ? "just now" : `${formatTime(millis)} ago`;
 }
 
 export function formatSize(bytes: number) {

@@ -28,6 +28,7 @@ mod store;
 mod suite;
 #[cfg(test)]
 mod tests;
+mod worker_jobs;
 
 use std::{io, path::PathBuf, sync::Arc};
 

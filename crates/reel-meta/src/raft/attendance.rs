@@ -56,6 +56,10 @@ impl SilenceLimits {
         }
     }
 
+    pub(super) fn suspect_after(&self) -> Duration {
+        self.suspect_after
+    }
+
     /// After this, a worker loses its jobs.
     pub(super) fn lease_over_after(&self) -> Duration {
         self.lease_over_after

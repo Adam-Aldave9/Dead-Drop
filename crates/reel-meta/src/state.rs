@@ -186,6 +186,13 @@ impl State {
         originals.find(|original| original.id() == id)
     }
 
+    /// Of all the videos that share it.
+    pub fn oldest_video_of(&self, original: ObjectId) -> Option<&Arc<Video>> {
+        let videos = self.videos.values();
+        let sharing = videos.filter(|video| video.original.id() == original);
+        sharing.min_by_key(|video| (video.created_at, video.id))
+    }
+
     pub fn last_video_change(&self) -> LogPosition {
         self.last_video_change
     }

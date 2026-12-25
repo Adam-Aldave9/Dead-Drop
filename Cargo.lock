@@ -1467,6 +1467,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reel-worker"
+version = "0.1.0"
+dependencies = [
+ "reel-env",
+ "reel-types",
+ "thiserror",
+]
+
+[[package]]
 name = "reeld"
 version = "0.1.0"
 dependencies = [

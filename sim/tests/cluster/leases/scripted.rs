@@ -394,6 +394,8 @@ fn a_result_that_comes_a_day_late_does_not_count() {
             stage.until_planned().await;
             worker.reports.hold(true);
             let (report, chunks) = stage.until_held(0).await;
+            let script = &stage.script;
+            script.until_no_question_is_on_its_way(&chunks).await;
             stage.script.pass_time(HOUR * 25);
             stage.script.until_copies(&chunks, 0, EVERY + SOON).await;
             assert_eq!(stage.report(report).await, ReportAnswer::LeaseOver);

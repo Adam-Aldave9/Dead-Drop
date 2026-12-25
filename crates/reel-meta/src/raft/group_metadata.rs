@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use reel_rpc::{InvalidAddress, RemoteMetadata};
 use reel_types::{
-    Change, Metadata, NodeId, Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video,
-    VideoId,
+    Change, Metadata, NodeId, Outcome, Processing, Reply, RequestId, StoreError, Upload, UploadId,
+    Video, VideoId,
 };
 
 use super::{RaftMetadata, RaftMetadataError};
@@ -71,6 +71,14 @@ impl Metadata for GroupMetadata {
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
         Metadata::videos(&*self.local)
+    }
+
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        Box::pin(async move {
+            let answer = self.local.processing(id).await;
+            self.or_ask_leader(answer, |leader| Metadata::processing(leader, id))
+                .await
+        })
     }
 
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {

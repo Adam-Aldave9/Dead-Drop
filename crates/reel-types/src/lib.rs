@@ -15,16 +15,17 @@ pub use cluster::{
     CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Missing, News, Node, NodeState,
 };
 pub use id::{
-    ChunkId, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition, NodeId, ObjectId,
-    RequestId, UploadId, VersionNumber, VideoId,
+    ChunkId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition, NodeId,
+    ObjectId, RequestId, UploadId, VersionNumber, VideoId, WorkerId,
 };
 pub use limits::{GarbageLimits, InvalidGarbageLimits};
 pub use live_list::LiveList;
-pub use log::{Command, Entry, MapChange};
+pub use log::{Command, Entry, MapChange, RequeueReason};
 pub use object::{ChunkSlice, InvalidObject, MAX_CHUNK_SIZE, MAX_CHUNKS, Object, OutOfBounds};
 pub use processing::{
-    Encoded, FFMPEG_VERSION, FailedJob, FrameRate, InvalidQuality, Job, JobOutput, Part, Plan,
-    Planned, Processing, Progress, Quality, Rendition, Segment, Task, Timing, ToolVersion, Version,
+    Encoded, FFMPEG_VERSION, FailedJob, FrameRate, InvalidQuality, Job, JobOutput, LONGEST_VIDEO,
+    MOST_JOBS, Part, Plan, Planned, Processing, Progress, Quality, Rendition, Segment, Task,
+    Timing, ToolVersion, Version,
 };
 pub use store::{
     Change, Chunks, Cluster, LiveLists, Metadata, NodeChunks, Outcome, Reply, StoreError, Upload,

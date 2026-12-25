@@ -93,7 +93,15 @@ pub(crate) async fn delete(
         | Outcome::VideoCommitted(_)
         | Outcome::NoSuchUpload
         | Outcome::ClusterMapUpdated(_)
-        | Outcome::WrongEpoch(_) => return Err(ApiError::ReusedKey),
+        | Outcome::WrongEpoch(_)
+        | Outcome::ProcessingStarted
+        | Outcome::LeaseGranted(_)
+        | Outcome::LeaseRefused
+        | Outcome::JobCompleted
+        | Outcome::JobRequeued
+        | Outcome::JobFailed
+        | Outcome::LeaseOver
+        | Outcome::OutputRefused => return Err(ApiError::ReusedKey),
     }
     info!(video = %video_id, "video deleted");
     Ok(StatusCode::NO_CONTENT)

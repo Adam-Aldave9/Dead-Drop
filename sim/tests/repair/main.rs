@@ -42,9 +42,9 @@ use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, DiskCheck, Mistake, Repair};
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, GarbageLimits, InstanceId, LiveList,
-    LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks, NodeId, NodeState, Reply,
-    StoreError, Timestamp,
+    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, GarbageLimits, InstanceId,
+    LiveList, LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks, NodeId,
+    NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::time::Instant;
 use turmoil::Sim;
@@ -87,6 +87,7 @@ fn map(epoch: u64, up: &[u64], down: &[u64]) -> ClusterMap {
             capacity: 1,
             failure_domain: FailureDomain::new(host(*number)),
             state,
+            commands: CommandSet::NEWEST,
         };
         (NodeId::new(*number), node)
     };

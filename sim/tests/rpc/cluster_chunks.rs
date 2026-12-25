@@ -18,8 +18,8 @@ use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
 use reel_storage::ChunkStore;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, InstanceId, News, Node as MapNode,
-    NodeChunks, NodeId, NodeState, Reply, StoreError,
+    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, InstanceId, News,
+    Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError,
 };
 use turmoil::Sim;
 
@@ -155,6 +155,7 @@ fn map_of(epoch: u64, nodes: RangeInclusive<u64>) -> ClusterMap {
             capacity: 1,
             failure_domain: FailureDomain::new(host(id)),
             state: NodeState::Up,
+            commands: CommandSet::NEWEST,
         };
         (id, node)
     };

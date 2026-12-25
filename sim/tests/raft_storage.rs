@@ -137,6 +137,7 @@ fn commit_video(index: u64) -> Entry {
         title: format!("Talk {index}"),
         media_type: "video/mp4".into(),
         object: Object::new(CHUNKS as u64, 1, vec![ChunkId::of(b"chunk"); CHUNKS]).unwrap(),
+        first_job: None,
     };
     request(index, command)
 }

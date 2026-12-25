@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use reel_types::{ClusterMap, Epoch, FailureDomain, InstanceId, Node, NodeId, NodeState};
+use reel_types::{
+    ClusterMap, CommandSet, Epoch, FailureDomain, InstanceId, Node, NodeId, NodeState,
+};
 use serde_json::json;
 
 #[test]
@@ -11,6 +13,7 @@ fn a_cluster_map_survives_json() {
         capacity: u64::MAX,
         failure_domain: FailureDomain::new("rack-1"),
         state: NodeState::Down,
+        commands: CommandSet::JOBS,
     };
     let map = ClusterMap {
         epoch: Epoch::new(7),
@@ -25,6 +28,7 @@ fn a_cluster_map_survives_json() {
                 "capacity": u64::MAX,
                 "failure_domain": "rack-1",
                 "state": "down",
+                "commands": 1,
             },
         },
     });
@@ -35,7 +39,11 @@ fn a_cluster_map_survives_json() {
     );
 
     // As milestone 2 saved it.
-    json["nodes"]["2"].as_object_mut().unwrap().remove("state");
+    let node = json["nodes"]["2"].as_object_mut().unwrap();
+    node.remove("state");
+    node.remove("commands");
     let old = serde_json::from_value::<ClusterMap>(json).unwrap();
-    assert_eq!(old.nodes[&NodeId::new(2)].state, NodeState::Up);
+    let old = &old.nodes[&NodeId::new(2)];
+    assert_eq!(old.state, NodeState::Up);
+    assert!(old.commands < CommandSet::JOBS);
 }

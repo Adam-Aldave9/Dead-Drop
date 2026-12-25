@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use reel_placement::rank;
-use reel_types::{ChunkId, FailureDomain, InstanceId, Node, NodeId, NodeState};
+use reel_types::{ChunkId, CommandSet, FailureDomain, InstanceId, Node, NodeId, NodeState};
 
 type Nodes = BTreeMap<NodeId, Node>;
 
@@ -13,6 +13,7 @@ fn node(capacity: u64, failure_domain: impl Into<String>) -> Node {
         capacity,
         failure_domain: FailureDomain::new(failure_domain),
         state: NodeState::Up,
+        commands: CommandSet::NEWEST,
     }
 }
 

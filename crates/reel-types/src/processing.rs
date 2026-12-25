@@ -2,9 +2,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt, iter,
     num::NonZeroU32,
     str::FromStr,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,13 @@ pub const FFMPEG_VERSION: &str = "7.1.6";
 
 /// Raise it with every change to the rules of a plan or to a command for FFmpeg.
 const RECIPE: u32 = 1;
+
+/// Longer videos are not processed. A small file can claim to be years long, and its jobs would
+/// fill the memory of every metadata node.
+pub const LONGEST_VIDEO: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// What the longest video needs: parts of 30 seconds in two renditions, and the sound.
+pub const MOST_JOBS: u64 = LONGEST_VIDEO.as_secs() / 30 * 2 + 1;
 
 /// What runs a job. Another version may make other bytes from the same settings.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -164,6 +172,12 @@ impl Plan {
         self.frames.get().div_ceil(self.frames_per_part())
     }
 
+    pub fn job_count(&self) -> u64 {
+        let renditions = u64::try_from(self.renditions.len()).unwrap_or(u64::MAX);
+        let parts = renditions.saturating_mul(self.part_count().into());
+        parts.saturating_add(self.sound_bitrate.is_some().into())
+    }
+
     /// The same parts for every rendition.
     pub fn parts(&self) -> impl Iterator<Item = Part> + use<> {
         let (frames, length, count) =
@@ -233,6 +247,11 @@ pub enum Task {
 }
 
 impl Job {
+    /// The one that plans the others, for the tools of this build of Reel.
+    pub fn first(original: ObjectId) -> Self {
+        Self::new(original, ToolVersion::current(), Task::Probe)
+    }
+
     pub fn new(original: ObjectId, tool: ToolVersion, task: Task) -> Self {
         // Only the tool is free text. It comes last, so two different jobs never read the same.
         let text = format!("{original} {} {}", task.settings(), tool.as_str());
@@ -345,6 +364,27 @@ pub struct Planned {
     /// The finished parts by their number.
     pub parts: BTreeMap<Quality, BTreeMap<u32, Encoded>>,
     pub versions: BTreeMap<VersionNumber, Version>,
+}
+
+impl Processing {
+    /// Every chunk that the finished jobs have made, published or not.
+    pub fn chunks(&self) -> impl Iterator<Item = ChunkId> {
+        let planned = match &self.progress {
+            Progress::Unplanned | Progress::Refused(_) => None,
+            Progress::Planned(planned) => Some(planned),
+        };
+        planned.into_iter().flat_map(|planned| {
+            let parts = planned.parts.values().flat_map(BTreeMap::values);
+            planned.sound.iter().chain(parts).flat_map(Encoded::chunks)
+        })
+    }
+}
+
+impl Encoded {
+    fn chunks(&self) -> impl Iterator<Item = ChunkId> {
+        let segments = self.segments.iter().map(|segment| segment.chunk);
+        iter::once(self.init).chain(segments)
+    }
 }
 
 /// What viewers can play. It never changes once it is published, and neither do the finished parts

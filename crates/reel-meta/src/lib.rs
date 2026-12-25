@@ -1,7 +1,6 @@
 //! Video manifests and the rules for changing them.
 
 mod backend;
-mod propose;
 mod raft;
 mod state;
 
@@ -12,4 +11,4 @@ pub use raft::{
 };
 #[cfg(feature = "sim")]
 pub use raft::{Members, Mistake};
-pub use state::{State, apply};
+pub use state::{JobState, Lease, QueuedJob, State, apply};

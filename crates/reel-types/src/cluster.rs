@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Epoch, InstanceId, LogPosition, NodeId, Timestamp};
+use crate::{CommandSet, Epoch, InstanceId, LogPosition, NodeId, Timestamp};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterMap {
@@ -24,6 +24,9 @@ pub struct Node {
     /// Logs and snapshots from before milestone 3 do not have it.
     #[serde(default)]
     pub state: NodeState,
+    /// Logs and snapshots from before milestone 4 do not have it.
+    #[serde(default)]
+    pub commands: CommandSet,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

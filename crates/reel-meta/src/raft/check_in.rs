@@ -5,8 +5,9 @@ use openraft::ReadPolicy;
 use reel_env::Env;
 use reel_rpc::{CheckIns, KnownMap};
 use reel_types::{
-    CheckIn, CheckInAnswer, Cluster, Command, Counters, Epoch, FailureDomain, MapChange, News,
-    Node, NodeId, NodeState, Outcome, Reply, RequestId, StoreError, api::ClusterStatus,
+    CheckIn, CheckInAnswer, Cluster, Command, CommandSet, Counters, Epoch, FailureDomain,
+    MapChange, News, Node, NodeId, NodeState, Outcome, Reply, RequestId, StoreError,
+    api::ClusterStatus,
 };
 use tracing::{debug, info, warn};
 
@@ -172,6 +173,7 @@ impl GroupMetadata {
             capacity: profile.capacity,
             failure_domain: profile.failure_domain,
             state: NodeState::Up,
+            commands: CommandSet::NEWEST,
         };
         let env = &self.local.env;
         let mut last_trouble = Trouble::default();

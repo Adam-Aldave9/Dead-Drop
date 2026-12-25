@@ -11,7 +11,7 @@ use std::{
 
 use reel_env::Env;
 use reel_placement::rank;
-use reel_types::{ChunkId, FailureDomain, InstanceId, Node, NodeId, NodeState};
+use reel_types::{ChunkId, CommandSet, FailureDomain, InstanceId, Node, NodeId, NodeState};
 
 use crate::{
     DATA_DIR, Machine, NO_LIMIT, NODES, PART, builder, chunk_path,
@@ -39,6 +39,7 @@ fn video() -> Vec<u8> {
         capacity: NO_LIMIT,
         failure_domain: FailureDomain::new(format!("node-{id}")),
         state: NodeState::Up,
+        commands: CommandSet::NEWEST,
     };
     let nodes: BTreeMap<_, _> = (1..=4).map(|id| (NodeId::new(id), node(id))).collect();
     let mut videos = (0..=255).map(|byte| vec![byte; PART as usize]);

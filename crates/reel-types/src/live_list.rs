@@ -2,7 +2,7 @@ use bytes::Bytes;
 
 use crate::{ChunkId, LogPosition};
 
-/// Every chunk that a video used at one point of the metadata log.
+/// Every chunk that a video or a rendition used at one point of the metadata log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveList {
     version: LogPosition,
@@ -13,7 +13,7 @@ pub struct LiveList {
 const ID_SIZE: usize = 32;
 
 impl LiveList {
-    /// `version` is the position of the last commit or delete that the list includes.
+    /// `version` is the position of the last change that the list includes.
     pub fn new(version: LogPosition, mut chunks: Vec<ChunkId>) -> Self {
         chunks.sort_unstable();
         chunks.dedup();

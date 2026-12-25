@@ -1,8 +1,10 @@
+mod processing;
+
 use bytes::Bytes;
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Counters, Epoch, FailureDomain,
-    InstanceId, LogPosition, Missing, News, Node, NodeId, NodeState, Object, Outcome, RequestId,
-    Timestamp, Upload, UploadId, Video, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
+    FailureDomain, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId, NodeState,
+    Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
 };
 
@@ -78,6 +80,7 @@ fn node_to_proto(id: NodeId, node: Node) -> proto::Node {
         capacity: node.capacity,
         failure_domain: node.failure_domain.as_str().into(),
         state: state.into(),
+        commands: node.commands.get(),
     }
 }
 
@@ -94,6 +97,7 @@ fn node_from_proto(node: proto::Node) -> Result<(NodeId, Node), Malformed> {
         capacity: node.capacity,
         failure_domain: FailureDomain::new(node.failure_domain),
         state,
+        commands: CommandSet::new(node.commands),
     };
     Ok((id, node))
 }
@@ -387,6 +391,9 @@ impl From<Change> for propose_request::Change {
             Change::DeleteVideo { video_id } => Self::DeleteVideo(proto::DeleteVideo {
                 id: bytes(video_id.as_bytes()),
             }),
+            Change::StartProcessing { video_id } => Self::StartProcessing(proto::StartProcessing {
+                video_id: bytes(video_id.as_bytes()),
+            }),
         }
     }
 }
@@ -409,6 +416,9 @@ impl TryFrom<propose_request::Change> for Change {
             propose_request::Change::DeleteVideo(delete) => Self::DeleteVideo {
                 video_id: video_id(&delete.id)?,
             },
+            propose_request::Change::StartProcessing(start) => Self::StartProcessing {
+                video_id: video_id(&start.video_id)?,
+            },
         })
     }
 }
@@ -423,6 +433,14 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::NoSuchVideo => Self::NoSuchVideo(proto::NoSuchVideo {}),
             Outcome::ClusterMapUpdated(epoch) => Self::ClusterMapUpdated(epoch.get()),
             Outcome::WrongEpoch(epoch) => Self::WrongEpoch(epoch.get()),
+            Outcome::ProcessingStarted => Self::ProcessingStarted(proto::ProcessingStarted {}),
+            Outcome::LeaseGranted(token) => Self::LeaseGranted(token.get()),
+            Outcome::LeaseRefused => Self::LeaseRefused(proto::LeaseRefused {}),
+            Outcome::JobCompleted => Self::JobCompleted(proto::JobCompleted {}),
+            Outcome::JobRequeued => Self::JobRequeued(proto::JobRequeued {}),
+            Outcome::JobFailed => Self::JobFailed(proto::JobFailed {}),
+            Outcome::LeaseOver => Self::LeaseOver(proto::LeaseOver {}),
+            Outcome::OutputRefused => Self::OutputRefused(proto::OutputRefused {}),
         }
     }
 }
@@ -441,6 +459,18 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
                 Self::ClusterMapUpdated(Epoch::new(epoch))
             }
             propose_reply::Outcome::WrongEpoch(epoch) => Self::WrongEpoch(Epoch::new(epoch)),
+            propose_reply::Outcome::ProcessingStarted(proto::ProcessingStarted {}) => {
+                Self::ProcessingStarted
+            }
+            propose_reply::Outcome::LeaseGranted(token) => {
+                Self::LeaseGranted(LeaseToken::new(token))
+            }
+            propose_reply::Outcome::LeaseRefused(proto::LeaseRefused {}) => Self::LeaseRefused,
+            propose_reply::Outcome::JobCompleted(proto::JobCompleted {}) => Self::JobCompleted,
+            propose_reply::Outcome::JobRequeued(proto::JobRequeued {}) => Self::JobRequeued,
+            propose_reply::Outcome::JobFailed(proto::JobFailed {}) => Self::JobFailed,
+            propose_reply::Outcome::LeaseOver(proto::LeaseOver {}) => Self::LeaseOver,
+            propose_reply::Outcome::OutputRefused(proto::OutputRefused {}) => Self::OutputRefused,
         })
     }
 }
@@ -464,6 +494,14 @@ mod tests {
             Outcome::NoSuchVideo,
             Outcome::ClusterMapUpdated(Epoch::new(4)),
             Outcome::WrongEpoch(Epoch::new(5)),
+            Outcome::ProcessingStarted,
+            Outcome::LeaseGranted(LeaseToken::new(6)),
+            Outcome::LeaseRefused,
+            Outcome::JobCompleted,
+            Outcome::JobRequeued,
+            Outcome::JobFailed,
+            Outcome::LeaseOver,
+            Outcome::OutputRefused,
         ] {
             let sent = propose_reply::Outcome::from(outcome.clone());
             assert_eq!(Outcome::try_from(sent).unwrap(), outcome);
@@ -478,6 +516,7 @@ mod tests {
             capacity: u64::MAX,
             failure_domain: FailureDomain::new("rack-1"),
             state: NodeState::Up,
+            commands: CommandSet::new(11),
         };
         let lost = Node {
             state: NodeState::Down,

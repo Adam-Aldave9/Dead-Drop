@@ -8,7 +8,7 @@ use futures_util::{
 use reel_env::Env;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, Epoch, LiveList, LiveLists, LogPosition, Metadata, News,
-    Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId, api::ClusterStatus,
+    Outcome, Processing, Reply, RequestId, Upload, UploadId, Video, VideoId, api::ClusterStatus,
 };
 use tonic::{Request, Response, Status};
 
@@ -18,11 +18,13 @@ use crate::{
     link::Link,
     pieces,
     proto::{
-        self, CheckInReply, CheckInRequest, ClusterStatusRequest, GetUploadReply, GetUploadRequest,
-        GetVideoReply, GetVideoRequest, ListVideosPart, ListVideosRequest, LiveListHeader,
-        LiveListPart, LiveListRequest, NewsRequest, ProposeReply, ProposeRequest, Unchanged,
-        list_videos_part, live_list_part, metadata_client::MetadataClient, metadata_server,
+        self, CheckInReply, CheckInRequest, ClusterStatusRequest, GetProcessingReply,
+        GetProcessingRequest, GetUploadReply, GetUploadRequest, GetVideoReply, GetVideoRequest,
+        ListVideosPart, ListVideosRequest, LiveListHeader, LiveListPart, LiveListRequest,
+        NewsRequest, ProposeReply, ProposeRequest, Unchanged, list_videos_part, live_list_part,
+        metadata_client::MetadataClient, metadata_server,
     },
+    raft::MAX_MESSAGE_SIZE,
     server::failure,
 };
 
@@ -117,6 +119,33 @@ impl RemoteMetadata {
             .await
     }
 
+    pub async fn processing_as_of(
+        &self,
+        id: VideoId,
+    ) -> Result<AsOf<Option<Arc<Processing>>>, RpcError> {
+        let video_id = bytes(id.as_bytes());
+        self.link
+            .call(
+                GetProcessingRequest { video_id },
+                |channel, request| async move {
+                    // Each failed job of a long video adds its reason.
+                    let mut client =
+                        MetadataClient::new(channel).max_decoding_message_size(MAX_MESSAGE_SIZE);
+                    let reply = client.get_processing(request).await?;
+                    let GetProcessingReply {
+                        processing,
+                        position,
+                    } = reply.into_inner();
+                    let processing = processing.map(Processing::try_from).transpose()?;
+                    Ok(AsOf {
+                        position: LogPosition::new(position),
+                        value: processing.map(Arc::new),
+                    })
+                },
+            )
+            .await
+    }
+
     async fn upload(&self, id: UploadId) -> Result<Option<Upload>, RpcError> {
         let id = bytes(id.as_bytes());
         self.link
@@ -202,6 +231,10 @@ impl Metadata for RemoteMetadata {
         Box::pin(async move { Ok(self.videos_as_of().await?.value) })
     }
 
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        Box::pin(async move { Ok(self.processing_as_of(id).await?.value) })
+    }
+
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {
         Box::pin(async move { Ok(self.upload(id).await?) })
     }
@@ -274,6 +307,28 @@ impl metadata_server::Metadata for MetadataService {
         };
         Ok(Response::new(GetVideoReply {
             video: video.map(|video| (&*video).into()),
+            position: position.get(),
+        }))
+    }
+
+    async fn get_processing(
+        &self,
+        request: Request<GetProcessingRequest>,
+    ) -> Result<Response<GetProcessingReply>, Status> {
+        let id = video_id(&request.into_inner().video_id)?;
+        // The positions are taken as in `get_video`, for the same reasons.
+        let before = self.raft.position();
+        let processing = self
+            .metadata
+            .processing(id)
+            .await
+            .map_err(|error| failure(&error))?;
+        let position = match &processing {
+            Some(_) => before,
+            None => self.raft.position(),
+        };
+        Ok(Response::new(GetProcessingReply {
+            processing: processing.map(|processing| (&*processing).into()),
             position: position.get(),
         }))
     }

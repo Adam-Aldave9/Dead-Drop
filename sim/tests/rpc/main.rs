@@ -13,6 +13,7 @@ mod json_metadata;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     future::pending,
     io::ErrorKind,
     net::Ipv4Addr,
@@ -38,9 +39,10 @@ use reel_rpc::{
 use reel_sim::trace;
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, LiveList,
-    LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, News, NodeChunks, NodeId, Object,
-    Outcome, Processing, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, JobReport,
+    Jobs, LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS,
+    Metadata, News, NodeChunks, NodeId, Object, Outcome, Processing, Reply, ReportAnswer,
+    RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
     api::ClusterStatus,
 };
 use tokio::sync::Notify;
@@ -90,6 +92,7 @@ fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64) {
                     metadata,
                     check_ins: Arc::new(Silent),
                     live_lists: Arc::new(Silent),
+                    jobs: Arc::new(Silent),
                     raft: Arc::new(Echo),
                 }),
                 map: heard(ClusterMap::default()),
@@ -195,6 +198,20 @@ impl NodeChunks for Silent {
 
 impl LiveLists for Silent {
     fn live_list(&self, _: Option<LogPosition>) -> Reply<'_, Option<LiveList>> {
+        Box::pin(pending())
+    }
+}
+
+impl Jobs for Silent {
+    fn keep_leases(&self, _: WorkerId, _: BTreeSet<LeaseToken>) -> Reply<'_, BTreeSet<LeaseToken>> {
+        Box::pin(pending())
+    }
+
+    fn ask(&self, _: RequestId, _: WorkerId, _: ToolVersion) -> Reply<'_, Option<LeasedJob>> {
+        Box::pin(pending())
+    }
+
+    fn report(&self, _: RequestId, _: JobReport) -> Reply<'_, ReportAnswer> {
         Box::pin(pending())
     }
 }
@@ -398,6 +415,7 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
                 metadata: Arc::new(Silent),
                 check_ins: Arc::new(Silent),
                 live_lists: Arc::new(Silent),
+                jobs: Arc::new(Silent),
                 raft: Arc::new(Silent),
             }),
             map: heard(ClusterMap::default()),
@@ -460,6 +478,7 @@ fn a_node_whose_disk_hangs_keeps_only_so_many_chunks_in_memory() {
                     metadata: Arc::new(Silent),
                     check_ins: Arc::new(Silent),
                     live_lists: Arc::new(Silent),
+                    jobs: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
                 map: heard(ClusterMap::default()),
@@ -517,6 +536,7 @@ fn call_with_maps(node: Arc<KnownMap>, test: impl AsyncFnOnce(Env) + 'static) {
                     metadata,
                     check_ins: Arc::new(Silent),
                     live_lists: Arc::new(Silent),
+                    jobs: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
                 map,
@@ -743,6 +763,7 @@ fn a_list_of_live_chunks_of_any_size_arrives_as_it_was_sent() {
                         metadata: Arc::new(Silent),
                         check_ins: Arc::new(Silent),
                         live_lists: Arc::new(FixedList(list)),
+                        jobs: Arc::new(Silent),
                         raft: Arc::new(Silent),
                     }),
                     map: heard(ClusterMap::default()),
@@ -864,6 +885,7 @@ fn a_raft_message_for_another_instance_is_refused() {
                 metadata: Arc::new(Silent),
                 check_ins: Arc::new(Silent),
                 live_lists: Arc::new(Silent),
+                jobs: Arc::new(Silent),
                 raft: Arc::new(Unreached),
             }),
             map: heard(ClusterMap::default()),
@@ -921,6 +943,7 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
                     metadata,
                     check_ins: Arc::new(Silent),
                     live_lists: Arc::new(Silent),
+                    jobs: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
                 map: heard(ClusterMap::default()),
@@ -1007,6 +1030,7 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
                 metadata: Arc::new(Silent),
                 check_ins: Arc::new(Silent),
                 live_lists: Arc::new(Silent),
+                jobs: Arc::new(Silent),
                 raft: Arc::new(Silent),
             }),
             map: heard(ClusterMap::default()),
@@ -1156,6 +1180,7 @@ fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
                     metadata: Arc::new(LosesAnAnswer { metadata, commits }),
                     check_ins: Arc::new(Silent),
                     live_lists: Arc::new(Silent),
+                    jobs: Arc::new(Silent),
                     raft: Arc::new(Silent),
                 }),
                 map: heard(ClusterMap::default()),

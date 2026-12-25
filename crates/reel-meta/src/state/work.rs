@@ -3,8 +3,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use reel_types::{
-    Encoded, FailedJob, Job, JobId, JobOutput, LeaseToken, MOST_JOBS, ObjectId, Outcome, Plan,
-    Planned, Processing, Progress, Quality, RequeueReason, Task, Timestamp, Version, WorkerId,
+    Encoded, FailedJob, Job, JobId, JobOutput, LeaseToken, LogPosition, MOST_JOBS, ObjectId,
+    Outcome, Plan, Planned, Processing, Progress, Quality, RequeueReason, Task, Timestamp, Version,
+    WorkerId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +25,9 @@ pub(super) struct Work {
 pub struct QueuedJob {
     pub job: Job,
     pub state: JobState,
-    failures: u32,
+    /// The entry that has put it into the queue. Older jobs come first.
+    pub since: LogPosition,
+    pub failures: u32,
     losses: u32,
     last_error: String,
 }
@@ -88,12 +91,13 @@ impl JobState {
 }
 
 impl QueuedJob {
-    fn new(job: Job) -> Self {
+    fn new(job: Job, since: LogPosition) -> Self {
         Self {
             job,
             state: JobState::Waiting {
                 not_before: Timestamp::default(),
             },
+            since,
             failures: 0,
             losses: 0,
             last_error: String::new(),
@@ -127,15 +131,24 @@ impl Work {
         self.queue.values()
     }
 
+    pub(super) fn queued(&self, id: JobId) -> Option<&QueuedJob> {
+        self.queue.get(&id)
+    }
+
     /// Returns whether this has changed the record.
-    pub(super) fn start(&mut self, original: ObjectId, first_job: Job) -> bool {
+    pub(super) fn start(
+        &mut self,
+        position: LogPosition,
+        original: ObjectId,
+        first_job: Job,
+    ) -> bool {
         let Some(record) = self.records.get_mut(&original) else {
             let record = Processing {
                 progress: Progress::Unplanned,
                 failed: BTreeMap::new(),
             };
             self.records.insert(original, Arc::new(record));
-            self.enqueue(first_job);
+            self.enqueue(position, first_job);
             return true;
         };
         if record.failed.is_empty() {
@@ -143,7 +156,7 @@ impl Work {
         }
         let failed = std::mem::take(&mut Arc::make_mut(record).failed);
         for failed in failed.into_values() {
-            self.enqueue(failed.job);
+            self.enqueue(position, failed.job);
         }
         true
     }
@@ -181,7 +194,7 @@ impl Work {
 
     pub(super) fn complete(
         &mut self,
-        now: Timestamp,
+        (position, now): (LogPosition, Timestamp),
         job_id: JobId,
         token: LeaseToken,
         output: JobOutput,
@@ -203,7 +216,7 @@ impl Work {
         store(Arc::make_mut(record), &queued.job.task, output);
         self.queue.remove(&job_id);
         for job in next_jobs {
-            self.enqueue(job);
+            self.enqueue(position, job);
         }
         Outcome::JobCompleted
     }
@@ -243,8 +256,18 @@ impl Work {
         Outcome::JobFailed
     }
 
-    fn enqueue(&mut self, job: Job) {
-        self.queue.insert(job.id, QueuedJob::new(job));
+    /// The next token becomes the number of the attempt.
+    #[cfg(feature = "sim")]
+    pub(super) fn count_tokens_of(&mut self, job_id: JobId) {
+        if let Some(queued) = self.queue.get(&job_id) {
+            let running = queued.state.leases().count() as u64;
+            let before = u64::from(queued.failures) + u64::from(queued.losses) + running;
+            self.last_token = LeaseToken::new(before);
+        }
+    }
+
+    fn enqueue(&mut self, position: LogPosition, job: Job) {
+        self.queue.insert(job.id, QueuedJob::new(job, position));
     }
 }
 

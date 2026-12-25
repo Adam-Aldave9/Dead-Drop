@@ -201,6 +201,7 @@ impl Role {
                     never = metadata.watch_nodes() => never,
                     never = metadata.replace_lost_disks() => never,
                     never = metadata.process_older_videos() => never,
+                    never = metadata.end_lost_leases() => never,
                     never = repair.keep_repairing() => never,
                     never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,

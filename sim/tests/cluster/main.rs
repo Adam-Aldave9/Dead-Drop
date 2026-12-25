@@ -12,6 +12,7 @@ mod faults;
 mod gateway;
 mod growth;
 mod history;
+mod leases;
 mod live_lists;
 mod lost_nodes;
 mod membership;
@@ -164,7 +165,8 @@ fn symptom(mistake: Mistake) -> &'static str {
         Mistake::ForgetVote => "must be greater than the leader id of last_log_id",
         Mistake::AcknowledgeUnsynced => "follower log reversion is not allowed",
         Mistake::TrustOwnAbsence | Mistake::ApplyRepeats | Mistake::TrustOwnClock => "rule 5",
-        Mistake::ListTooEarly => "rule 4",
+        Mistake::ListTooEarly | Mistake::ListOnlyPublished => "rule 4",
+        Mistake::AcceptAnyToken | Mistake::CountTokensPerJob | Mistake::LeaseForever => "rule 3",
     }
 }
 
@@ -176,6 +178,10 @@ fn test_that_notices(mistake: Mistake) -> &'static str {
         | Mistake::ApplyRepeats
         | Mistake::TrustOwnClock => MAIN_TEST,
         Mistake::ListTooEarly => sweep::MAIN_TEST,
+        Mistake::ListOnlyPublished
+        | Mistake::AcceptAnyToken
+        | Mistake::CountTokensPerJob
+        | Mistake::LeaseForever => leases::MAIN_TEST,
     }
 }
 

@@ -13,7 +13,7 @@ use openraft::{
 use reel_types::{LogPosition, Outcome};
 
 #[cfg(feature = "sim")]
-use super::Mistake;
+use super::mistake::Applied as History;
 use super::{
     LogEntry, LogId, Snapshot, SnapshotMeta, StoreHandle, TypeConfig,
     store::{decode, encode},
@@ -25,6 +25,8 @@ use crate::{State, apply};
 pub struct StateMachine {
     pub(super) disk: StoreHandle,
     applied: Arc<RwLock<Applied>>,
+    #[cfg(feature = "sim")]
+    pub(super) history: Option<History>,
 }
 
 #[derive(Clone, Default)]
@@ -60,6 +62,8 @@ impl StateMachine {
         Self {
             disk,
             applied: Arc::default(),
+            #[cfg(feature = "sim")]
+            history: None,
         }
     }
 
@@ -71,6 +75,30 @@ impl StateMachine {
     /// Everything up to here is in the state.
     pub(super) fn position(&self) -> LogPosition {
         self.applied().position()
+    }
+
+    /// Returns the entry as it is in the log, too.
+    #[cfg(feature = "sim")]
+    fn plant_mistake(&self, mut entry: LogEntry) -> (LogEntry, LogEntry) {
+        let written = entry.clone();
+        if let Some(mistake) = self.disk.mistake
+            && let EntryPayload::Normal(entry) = &mut entry.payload
+        {
+            mistake.plant(&mut self.applied_mut().state, entry);
+        }
+        (entry, written)
+    }
+
+    #[cfg(feature = "sim")]
+    fn note(&self, written: LogEntry, outcome: Option<&Outcome>) {
+        if let Some(history) = &self.history
+            && let EntryPayload::Normal(entry) = written.payload
+            && let Some(outcome) = outcome
+        {
+            let position = LogPosition::new(written.log_id.index());
+            let mut history = history.lock().unwrap_or_else(PoisonError::into_inner);
+            history.push((position, entry, outcome.clone()));
+        }
     }
 
     fn applied(&self) -> RwLockReadGuard<'_, Applied> {
@@ -99,12 +127,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     {
         while let Some((entry, responder)) = entries.try_next().await? {
             #[cfg(feature = "sim")]
-            if self.disk.mistake == Some(Mistake::ApplyRepeats)
-                && let EntryPayload::Normal(entry) = &entry.payload
-            {
-                self.applied_mut().state.forget_answer(entry.request_id);
-            }
+            let (entry, written) = self.plant_mistake(entry);
             let outcome = self.applied_mut().apply(entry);
+            #[cfg(feature = "sim")]
+            self.note(written, outcome.as_ref());
             if let Some(responder) = responder {
                 responder.send(outcome);
             }

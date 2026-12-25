@@ -16,6 +16,7 @@ reel-placement = { path = "crates/reel-placement" }
 reel-rpc = { path = "crates/reel-rpc" }
 reel-storage = { path = "crates/reel-storage" }
 reel-types = { path = "crates/reel-types" }
+reel-worker = { path = "crates/reel-worker" }
 reeld = { path = "crates/reeld" }
 
 anyhow = "1"

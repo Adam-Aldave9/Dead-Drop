@@ -6,6 +6,7 @@ mod cluster_chunks;
 mod confirm;
 mod convert;
 mod error;
+mod jobs;
 mod known_map;
 mod link;
 mod metadata;

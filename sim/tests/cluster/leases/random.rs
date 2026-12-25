@@ -1,0 +1,457 @@
+//! Clients upload the same few files, watch them and delete them again, while nodes and workers fail
+//! at random moments and hours go by.
+
+use std::{
+    cell::Cell,
+    collections::BTreeSet,
+    rc::Rc,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+
+use http_body_util::BodyExt;
+use hyper::{Method, StatusCode, body::Bytes};
+use reel_env::{Env, sim::SimDisk};
+use reel_meta::State;
+use reel_sim::{
+    dice::Dice,
+    millis,
+    runs::{self, Run},
+    trace,
+};
+use reel_storage::Deletion;
+use reel_types::{
+    Change, ChunkId, Object, ObjectId, Planned, Progress, Quality, RequestId, VideoId,
+    api::{VideoDetails, VideoInfo},
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    fake_tools::{Expected, Fate, Fates, Made, bytes_at, chunks_made_from, encoded},
+    ledger::Counts,
+    workers::{Number, Tools, Trouble, Workers},
+};
+use crate::{
+    faults::{self, Event, Fault, LAST},
+    gateway::{HTTP_PORT, PART},
+    nodes::{Cluster, FIVE, Node, Running, Sweeping, host},
+    repair::{SOON, chunks_of},
+    sweep::{
+        HOUR,
+        random::{BLOCK, CLIENTS, Client, PATIENCE, Planted, Uploaded, check_the_end, data_of},
+    },
+    uploads::{FOREVER, Putter},
+};
+
+pub const MAIN_TEST: &str = "leases::random::every_video_is_made_whoever_fails";
+
+/// Few, so that the same one often comes back after its video was deleted.
+const FILES: u64 = 5;
+const WORKERS: Number = 3;
+/// Short enough for a worker to be away for longer.
+pub const LEASE_OVER: Duration = Duration::from_secs(6);
+/// Longer than any job waits after a failure.
+const LONGEST_WAIT: Duration = Duration::from_mins(5);
+/// How long the jobs that are left may take once nothing fails any more.
+const TIME_FOR_JOBS: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Happening {
+    Worker {
+        #[serde(with = "millis")]
+        at: Duration,
+        worker: Number,
+        trouble: Trouble,
+    },
+    Node(Fault),
+}
+
+impl Happening {
+    fn at(&self) -> Duration {
+        match self {
+            Self::Worker { at, .. } => *at,
+            Self::Node(fault) => fault.at,
+        }
+    }
+
+    fn end(&self) -> Duration {
+        match self {
+            Self::Worker { at, trouble, .. } => *at + trouble.lasts(),
+            Self::Node(fault) => fault.end(),
+        }
+    }
+}
+
+/// What can happen to five nodes, and to the workers on top of it. In half of the runs hours go by,
+/// which ends every lease.
+fn draw(seed: u64) -> Vec<Happening> {
+    let dice = Dice::new(seed.rotate_left(12));
+    let mut faults = if dice.percent(66) {
+        faults::draw_for_five_with_lost_disks(seed)
+    } else {
+        faults::draw_for_five(seed)
+    };
+    if dice.percent(50) {
+        let mut at = dice.millis(3_000..12_000);
+        while at < LAST {
+            let event = Event::PassTime(faults::draw_hours(&dice));
+            faults.push(Fault { at, event });
+            at += dice.millis(3_000..12_000);
+        }
+    }
+    let mut all: Vec<_> = faults.into_iter().map(Happening::Node).collect();
+    let mut at = dice.millis(1_000..4_000);
+    while at < LAST {
+        all.push(Happening::Worker {
+            at,
+            worker: dice.number(0..WORKERS as u64) as Number,
+            trouble: draw_trouble(&dice),
+        });
+        at += dice.millis(200..5_000);
+    }
+    all.sort_by_key(Happening::at);
+    all
+}
+
+fn draw_trouble(dice: &Dice) -> Trouble {
+    // Both sides of the limit after which a lease is over.
+    let lasts = dice.millis(100..12_000);
+    match dice.number(0..100) {
+        0..30 => Trouble::Kill(dice.millis(0..4_000)),
+        30..40 => Trouble::Stop(dice.millis(0..4_000)),
+        40..65 => Trouble::Freeze(lasts),
+        65..80 => Trouble::CutOff(lasts),
+        _ => Trouble::HideFromLeader(lasts),
+    }
+}
+
+/// As a gateway names it.
+pub fn object_of(data: &[u8]) -> Object {
+    Object::new(data.len() as u64, PART, chunks_of(data).collect()).unwrap()
+}
+
+/// Of these files and of everything that can be made of them.
+pub fn all_chunks(files: impl IntoIterator<Item = Vec<u8>>) -> BTreeSet<ChunkId> {
+    let chunks = files.into_iter().flat_map(|data| {
+        let object = object_of(&data);
+        let made = chunks_made_from(object.id());
+        made.into_iter().chain(object.chunks().to_vec())
+    });
+    chunks.collect()
+}
+
+struct Viewer {
+    client: Client,
+    watched: Rc<Cell<u32>>,
+}
+
+impl Viewer {
+    async fn work(&mut self, until: Duration) {
+        while turmoil::sim_elapsed().unwrap() < until {
+            match self.client.dice.number(0..100) {
+                0..45 => {
+                    let mut gateways = FIVE;
+                    let first = self.client.dice.number(0..FIVE.len() as u64);
+                    gateways.rotate_left(first as usize);
+                    self.client.upload(&gateways).await;
+                }
+                45..70 => self.client.delete().await,
+                _ => self.watch_any().await,
+            }
+            let pause = self.client.dice.millis(0..1_000);
+            self.client.putter.env.clock.sleep(pause).await;
+        }
+    }
+
+    /// Any node may fail to answer, but none may send anything else than what was made.
+    async fn watch_any(&mut self) {
+        let count = self.client.uploaded.borrow().len() as u64;
+        if count == 0 {
+            return;
+        }
+        let chosen = self.client.dice.number(0..count) as usize;
+        let (video, file) = self.client.uploaded.borrow()[chosen].clone();
+        self.client.putter.gateway = *self.client.dice.pick(&FIVE);
+        let (putter, dice) = (&self.client.putter, &self.client.dice);
+        let watching = async {
+            let details = details(putter, video.id).await?;
+            let version = details.processing?.newest_version?;
+            let qualities: Vec<_> = version.qualities.into_iter().collect();
+            let original = object_of(&data_of(file)).id();
+            watch(&putter.env, video.id, original, *dice.pick(&qualities)).await
+        };
+        if let Ok(Some(())) = putter.env.timeout(SOON * 3, watching).await {
+            self.watched.set(self.watched.get() + 1);
+        }
+    }
+}
+
+/// `None` if the node does not answer.
+async fn details(putter: &Putter, id: VideoId) -> Option<VideoDetails> {
+    let path = format!("/v1/videos/{id}");
+    let answer = putter.try_send(Method::GET, &path, Bytes::new()).await?;
+    if answer.status() != StatusCode::OK {
+        return None;
+    }
+    let body = answer.into_body().collect().await.ok()?;
+    Some(serde_json::from_slice(&body.to_bytes()).unwrap())
+}
+
+/// Returns `None` if the nodes cannot show all of it.
+pub async fn watch(env: &Env, video: VideoId, original: ObjectId, quality: Quality) -> Option<()> {
+    let gateways = FIVE.map(|node| format!("http://{}:{HTTP_PORT}", host(node)));
+    let gateways = gateways.join(",").parse().unwrap();
+    let wrong = Mutex::new(Vec::new());
+    let received = |path: &str, data: &Bytes| {
+        if *data != bytes_at(original, path) {
+            let mut wrong = wrong.lock().unwrap_or_else(PoisonError::into_inner);
+            wrong.push(path.to_owned());
+        }
+    };
+    let watched = reel_cli::watch(env.clone(), gateways, video, Some(quality), received).await;
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "these have other bytes: {wrong:?}");
+    watched.ok().map(drop)
+}
+
+fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
+    let mut builder = reel_sim::builder(run.seed);
+    builder.simulation_duration(FOREVER);
+    builder.fs().block_size(BLOCK);
+    let mut sim = builder.build();
+    let dice = Dice::new(!run.seed.rotate_left(40));
+    let sweeping = Sweeping {
+        deletion: Deletion::Delete,
+        mistake: planted.in_sweep,
+        mistake_with_list: planted.in_list,
+        longest_wait: Duration::from_millis(*dice.pick(&[0, 4, 40])),
+        ..Sweeping::default()
+    };
+    let all = all_chunks((0..FILES).map(data_of));
+    let silence = crate::short_silence().with_leases_over_after(LEASE_OVER);
+    let mut cluster =
+        Cluster::start_sweeping(&mut sim, run.seed, FIVE, silence, sweeping, all.clone());
+    let fates = Fates::Drawn {
+        seed: run.seed.rotate_left(20),
+    };
+    let tools = Tools {
+        fates,
+        fastest: 10,
+        slowest: *dice.pick(&[200, 1_000, 3_000]),
+        failures: *dice.pick(&[0, 10, 30]),
+    };
+    cluster.workers = Some(Workers::start(&mut sim, run.seed, WORKERS, tools));
+    let fewest = cluster.copies.as_ref().unwrap().fewest();
+
+    let loses_a_disk = run.faults.iter().any(|happening| match happening {
+        Happening::Node(fault) => matches!(fault.event, Event::ChangeDisk { .. }),
+        Happening::Worker { .. } => false,
+    });
+    let safe = if loses_a_disk { 1 } else { 2 };
+    let end = run.faults.iter().map(Happening::end).max();
+    let end = end.unwrap_or_default();
+    let (uploaded, finished) = (Uploaded::default(), Rc::new(Cell::new(0)));
+    let watched = Rc::new(Cell::new(0));
+    for number in 1..=CLIENTS {
+        let mut viewer = Viewer {
+            client: Client {
+                dice: Dice::new(!run.seed.rotate_left(8) ^ number),
+                putter: Putter {
+                    env: Env::simulated(!run.seed.rotate_left(16) ^ (number + 10), SimDisk::new()),
+                    gateway: FIVE[0],
+                },
+                nodes: cluster.nodes.clone(),
+                files: FILES,
+                uploaded: Rc::clone(&uploaded),
+            },
+            watched: Rc::clone(&watched),
+        };
+        let finished = Rc::clone(&finished);
+        sim.client(format!("cli-{number}"), async move {
+            viewer.work(end).await;
+            finished.set(finished.get() + 1);
+            Ok(())
+        });
+    }
+    let nodes = cluster.nodes.clone();
+    let env = Env::simulated(run.seed, SimDisk::new());
+    sim.client("observer", async move {
+        while finished.get() < CLIENTS || turmoil::sim_elapsed().unwrap() < end {
+            env.clock.sleep(SOON / 10).await;
+        }
+        let uploaded = uploaded.take();
+        check_the_videos(&env, &nodes, fates, &uploaded).await;
+        check_the_end(env, nodes, all, uploaded).await;
+        Ok(())
+    });
+
+    let mut faults = run.faults.iter().peekable();
+    let mut counts = None;
+    while !sim.step().unwrap() {
+        cluster.watch(&mut sim);
+        while let Some(happening) = faults.next_if(|happening| happening.at() <= sim.elapsed()) {
+            match happening {
+                Happening::Worker {
+                    worker, trouble, ..
+                } => {
+                    let workers = cluster.workers.as_mut().unwrap();
+                    workers.inject(&mut sim, &cluster.nodes, *worker, *trouble);
+                }
+                Happening::Node(fault) => drop(cluster.inject(&mut sim, fault)),
+            }
+        }
+        if counts.is_none() && sim.elapsed() >= end {
+            counts = Some(cluster.workers.as_ref().unwrap().ledger.borrow().counts());
+            cluster.end_faults();
+        }
+        let fewest = fewest.get();
+        assert!(
+            fewest >= safe,
+            "rule 4: only {fewest} nodes have a live chunk"
+        );
+        assert!(sim.elapsed() < end + PATIENCE * 3, "the run does not end");
+    }
+    (counts.unwrap_or_default(), watched.get())
+}
+
+/// Every video ends as its tools decide, and shows the right bytes. A job that was given up because
+/// of the faults gets another chance.
+async fn check_the_videos(
+    env: &Env,
+    nodes: &[Rc<Node>],
+    fates: Fates,
+    uploaded: &[(VideoInfo, u64)],
+) {
+    let start = env.clock.instant();
+    let state = loop {
+        if let Some(state) = nodes
+            .iter()
+            .filter(|node| node.leads())
+            .find_map(|node| node.state())
+        {
+            if let Some(video) = unfairly_failed(&state, fates) {
+                let request_id = RequestId::from_bytes(env.random_bytes());
+                let change = Change::StartProcessing { video_id: video };
+                let ask = async move |node: &Running| node.group.propose(request_id, change).await;
+                let _ = env.timeout(SOON, nodes[0].ask(ask)).await;
+                continue;
+            }
+            if state.jobs().next().is_none() && state.unprocessed().is_none() {
+                break state;
+            }
+            if state
+                .jobs()
+                .all(|queued| queued.state.leases().next().is_none())
+            {
+                nodes.iter().for_each(|node| node.pass_time(LONGEST_WAIT));
+            }
+        }
+        let waited = env.clock.instant() - start;
+        assert!(
+            waited < TIME_FOR_JOBS,
+            "some jobs are left after {waited:?}"
+        );
+        env.clock.sleep(SOON / 5).await;
+    };
+    for video in state.videos() {
+        let original = video.original.id();
+        let record = state.processing(video.id).unwrap();
+        let made = match (fates.expected(original), &record.progress) {
+            (Expected::NoPlan, Progress::Unplanned) | (Expected::Refused, Progress::Refused(_)) => {
+                continue;
+            }
+            (Expected::Made(made), Progress::Planned(planned)) => {
+                check_what_was_made(&made, planned);
+                made
+            }
+            (Expected::NoPlan | Expected::Refused | Expected::Made(_), progress) => {
+                panic!("{:?} has become {progress:?}", video.id)
+            }
+        };
+        if uploaded.iter().any(|(uploaded, _)| uploaded.id == video.id)
+            && let Some(quality) = made.qualities.keys().next_back()
+        {
+            let watched = watch(env, video.id, original, *quality).await;
+            assert!(watched.is_some(), "{:?} cannot be watched", video.id);
+        }
+    }
+}
+
+fn unfairly_failed(state: &State, fates: Fates) -> Option<VideoId> {
+    let videos = state.videos();
+    let video = videos.iter().find(|video| {
+        let record = state.processing(video.id);
+        record.is_some_and(|record| {
+            let mut failed = record.failed.values();
+            failed.any(|failed| fates.of(&failed.job) == Fate::Works)
+        })
+    });
+    video.map(|video| video.id)
+}
+
+fn check_what_was_made(made: &Made, planned: &Planned) {
+    let newest = planned.versions.values().next_back();
+    let shown = newest.map(|version| version.qualities.clone());
+    let expected: BTreeSet<_> = made.qualities.keys().copied().collect();
+    assert_eq!(shown.unwrap_or_default(), expected);
+    if let Some(newest) = newest {
+        assert_eq!(newest.has_sound, made.sound.is_some());
+    }
+    assert_eq!(planned.sound, made.sound.as_ref().map(encoded));
+    for (quality, jobs) in &made.qualities {
+        let parts = planned.parts[quality].values().cloned();
+        assert!(parts.eq(jobs.iter().map(encoded)), "{quality}");
+    }
+}
+
+/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+#[test]
+fn every_video_is_made_whoever_fails() {
+    let planted = Planted::from_env();
+    let all = Mutex::new((Counts::default(), 0));
+    let runs = runs::check("leases", 0..40, draw, |drawn| {
+        let (counts, watched) = run(drawn, planted);
+        let mut all = all.lock().unwrap();
+        all.0 = all.0 + counts;
+        all.1 += watched;
+    });
+    let (counts, watched) = all.into_inner().unwrap();
+    println!("{runs} runs, between the faults: {counts:?}, and {watched} videos were watched");
+    assert!(
+        runs < 40 || counts.are_all_above(runs as u32 / 8),
+        "{counts:?}"
+    );
+    assert!(runs < 40 || watched > runs as u32 / 4, "{watched}");
+}
+
+#[test]
+fn a_seed_always_gives_the_same_leases() {
+    let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(0..5).collect();
+    runs::on_every_core(&seeds, |&seed| {
+        let drawn = Run {
+            seed,
+            faults: draw(seed),
+        };
+        let json = serde_json::to_string(&drawn).unwrap();
+        let read: Run<Happening> = serde_json::from_str(&json).unwrap();
+        assert_eq!(drawn, read);
+        let [first, second] =
+            [drawn, read].map(|drawn| trace::of(|| run(&drawn, Planted::default())));
+        let pairs = first.iter().zip(&second);
+        let differs = pairs.clone().find(|(first, second)| first != second);
+        assert_eq!(differs, None, "seed {seed}");
+        assert_eq!(first.len(), second.len(), "seed {seed}");
+    });
+}
+
+#[test]
+fn hours_and_failures_are_drawn_often_enough() {
+    let drawn: Vec<_> = (0..200).flat_map(draw).collect();
+    let is_long = |happening: &&Happening| match happening {
+        Happening::Worker { trouble, .. } => trouble.lasts() > LEASE_OVER,
+        Happening::Node(fault) => matches!(fault.event, Event::PassTime(time) if time > HOUR * 24),
+    };
+    let long = drawn.iter().filter(is_long).count();
+    assert!(long > 200, "{long}");
+}

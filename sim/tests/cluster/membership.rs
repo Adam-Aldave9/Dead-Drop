@@ -20,6 +20,7 @@ use turmoil::Sim;
 use crate::{
     clients::{object, title},
     faults::{Crash, Event, Fault},
+    leases::{Number, Trouble},
     nodes::{CHUNK, Cluster, NODES, Node, Running, address},
 };
 
@@ -42,6 +43,7 @@ pub enum Act {
     Thaw(NodeId),
     /// For this long, the two cannot reach each other.
     CutLink(NodeId, NodeId, Duration),
+    Worker(Number, Trouble),
 }
 
 /// Lets a test act on what it sees, unlike the faults of a run, which have fixed times.
@@ -124,6 +126,11 @@ impl Script {
             }
             Act::Thaw(node) => {
                 cluster.thaw(sim, node);
+                return;
+            }
+            Act::Worker(number, trouble) => {
+                let workers = cluster.workers.as_mut().unwrap();
+                workers.inject(sim, &cluster.nodes, number, trouble);
                 return;
             }
             Act::StartTwin(node) => {

@@ -65,7 +65,7 @@ fn play(seed: u64, sweeping: Sweeping, test: impl AsyncFnOnce(Library) + 'static
 }
 
 impl Script {
-    fn pass_time(&self, time: Duration) {
+    pub fn pass_time(&self, time: Duration) {
         for node in &self.nodes {
             node.pass_time(time);
         }
@@ -81,7 +81,7 @@ impl Script {
         copies.sum()
     }
 
-    async fn until_copies(&self, chunks: &BTreeSet<ChunkId>, expected: usize, limit: Duration) {
+    pub async fn until_copies(&self, chunks: &BTreeSet<ChunkId>, expected: usize, limit: Duration) {
         let start = self.env.clock.instant();
         while self.copies(chunks) != expected {
             let (waited, copies) = (self.env.clock.instant() - start, self.copies(chunks));

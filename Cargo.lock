@@ -1427,6 +1427,7 @@ dependencies = [
  "reel-rpc",
  "reel-storage",
  "reel-types",
+ "reel-worker",
  "reeld",
  "serde",
  "serde_json",

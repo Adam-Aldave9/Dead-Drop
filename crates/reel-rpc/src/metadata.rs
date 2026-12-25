@@ -48,7 +48,7 @@ pub struct AsOf<T> {
 
 /// The metadata of one other node.
 pub struct RemoteMetadata {
-    link: Link,
+    pub(crate) link: Link,
 }
 
 impl RemoteMetadata {

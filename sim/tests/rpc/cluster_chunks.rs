@@ -199,6 +199,7 @@ pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
                         metadata,
                         check_ins: Arc::new(Silent),
                         live_lists: Arc::new(Silent),
+                        jobs: Arc::new(Silent),
                         raft: Arc::new(Silent),
                     }),
                     map,

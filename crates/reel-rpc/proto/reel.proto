@@ -36,6 +36,14 @@ service Metadata {
   rpc GetLiveList(LiveListRequest) returns (stream LiveListPart);
 }
 
+// Only the leader answers workers. Any other node refuses.
+service Jobs {
+  // Every worker sends this once a second. If it stops, it loses its leases.
+  rpc KeepLeases(KeepLeasesRequest) returns (KeepLeasesReply);
+  rpc Ask(AskRequest) returns (AskReply);
+  rpc Report(ReportRequest) returns (ReportReply);
+}
+
 // Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
 // and returns that map. A node with an older map fetches the newer one first, and so does one that
 // has not heard from the leader since it started. Get needs no such check, because the hash proves
@@ -289,6 +297,72 @@ message PartTask {
   uint32 first_frame = 4;
   uint32 frames = 5;
   bool is_last = 6;
+}
+
+message KeepLeasesRequest {
+  bytes worker = 1;
+  // The tokens of the jobs that it is busy with.
+  repeated uint64 tokens = 2;
+}
+
+message KeepLeasesReply {
+  // Those of the tokens whose leases are over.
+  repeated uint64 over = 1;
+}
+
+message AskRequest {
+  // Stays the same when the request is repeated.
+  bytes request_id = 1;
+  bytes worker = 2;
+  // The only version whose jobs the worker can do.
+  string tool = 3;
+}
+
+message AskReply {
+  // Empty if there is nothing to do.
+  optional LeasedJob leased = 1;
+}
+
+message LeasedJob {
+  Job job = 1;
+  uint64 token = 2;
+  Object original = 3;
+  // How long the lease lasts at most.
+  uint64 lasts_millis = 4;
+}
+
+message ReportRequest {
+  // Stays the same when the request is repeated.
+  bytes request_id = 1;
+  JobReport report = 2;
+}
+
+message JobReport {
+  bytes job_id = 1;
+  uint64 token = 2;
+  oneof result {
+    Plan planned = 3;
+    // The reason why the file cannot be processed.
+    string refused = 4;
+    Encoded encoded = 5;
+    // The reason. Another try may work.
+    string failed = 6;
+    // The worker is shutting down.
+    Stopped stopped = 7;
+  }
+}
+
+message Stopped {}
+
+message ReportReply {
+  ReportAnswer answer = 1;
+}
+
+enum ReportAnswer {
+  REPORT_ANSWER_UNSPECIFIED = 0;
+  REPORT_ANSWER_ACCEPTED = 1;
+  REPORT_ANSWER_LEASE_OVER = 2;
+  REPORT_ANSWER_OUTPUT_REFUSED = 3;
 }
 
 message GetUploadRequest {

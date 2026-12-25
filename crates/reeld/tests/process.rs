@@ -8,8 +8,10 @@
 
 use std::{
     collections::BTreeMap,
+    fs,
     io::{self, BufRead, BufReader, Read},
     net::{Ipv4Addr, SocketAddr},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
@@ -29,8 +31,11 @@ use hyper_util::rt::TokioIo;
 use reel_cli::Progress;
 use reel_env::{BoxFuture, Connection, Env, File, Listener, Network};
 use reel_types::{
-    ChunkId, MAX_CHUNK_SIZE, NodeId,
-    api::{ClusterStatus, CommitUpload, Health, MissingParts, OpenedUpload, StoredPart, VideoInfo},
+    ChunkId, FFMPEG_VERSION, MAX_CHUNK_SIZE, NodeId,
+    api::{
+        ClusterStatus, CommitUpload, Health, MissingParts, OpenedUpload, ProcessingState,
+        ProcessingStatus, StoredPart, VideoDetails, VideoInfo,
+    },
 };
 use tempfile::TempDir;
 use tokio::{
@@ -60,6 +65,15 @@ struct Node {
     port: u16,
     /// Kept open, because the node goes on logging.
     log: BufReader<ChildStdout>,
+}
+
+struct KilledOnDrop(Child);
+
+impl Drop for KilledOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// The folders and addresses of three nodes, which can start and die one by one.
@@ -525,6 +539,8 @@ fn settings_that_do_not_fit_together_are_refused() {
         (vec!["--node-id", "1"], "--data-dir <DATA_DIR>"),
         (vec!["--capacity", "1000"], "--node-id <NUMBER>"),
         (vec!["--address", "a:1"], "--node-id <NUMBER>"),
+        (with(&["--worker"]), "a worker has no number"),
+        (vec!["--worker"], "a worker needs a data folder"),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reeld"));
         command.args(["--listen", "127.0.0.1:0", "--grpc-listen", "127.0.0.1:0"]);
@@ -680,6 +696,124 @@ async fn a_node_serves_the_web_page_beside_its_api() {
         let (status, _) = node.send(method, path, "").await;
         assert_eq!(status, expected, "{path}");
     }
+}
+
+/// Scripts that take the place of FFmpeg and of `prlimit`, which only Linux has. They get no other
+/// programs than those of the system.
+struct Tools(TempDir);
+
+impl Tools {
+    /// `probe` is what ffprobe does with a file.
+    fn new(version: &str, probe: &str) -> Self {
+        let tools = Self(tempfile::tempdir().unwrap());
+        tools.add(
+            "prlimit",
+            "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
+        );
+        let answer =
+            |tool| format!("[ \"$1\" = -version ] && echo {tool} version {version} && exit");
+        tools.add("ffmpeg", &answer("ffmpeg"));
+        tools.add("ffprobe", &format!("{}\n{probe}", answer("ffprobe")));
+        tools
+    }
+
+    fn add(&self, name: &str, script: &str) {
+        let path = self.0.path().join(name);
+        let file = Env::real().disk.create_new(&path).unwrap();
+        let script = format!("#!/bin/sh\n{script}\n");
+        file.write_at(0, script.as_bytes()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn worker(&self, metadata_nodes: &str, data_dir: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_reeld"));
+        command
+            .args(["--metadata-nodes", metadata_nodes, "--data-dir"])
+            .arg(data_dir)
+            .env("REEL_WORKER", "true")
+            .env("PATH", format!("{}:/bin", self.0.path().display()))
+            .env_remove("RUST_LOG");
+        command
+    }
+}
+
+#[test]
+fn a_worker_does_not_start_without_the_right_ffmpeg() {
+    let folder = tempfile::tempdir().unwrap();
+    let missing = Tools::new(FFMPEG_VERSION, "");
+    let ffmpeg = missing.0.path().join("ffmpeg");
+    Env::real().disk.remove_file(&ffmpeg).unwrap();
+    for (tools, reason) in [
+        (missing, "cannot find out the version of ffmpeg"),
+        (Tools::new("6.0", ""), "ffmpeg has version \"6.0\""),
+    ] {
+        let mut worker = tools.worker("1=a:1", folder.path());
+        let output = worker.env("PATH", tools.0.path()).output().unwrap();
+        assert!(!output.status.success());
+        let message = String::from_utf8(output.stderr).unwrap();
+        let needed = format!("a worker needs FFmpeg {FFMPEG_VERSION}");
+        assert!(message.contains(&needed), "{message}");
+        assert!(message.contains(reason), "{message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_that_is_told_to_stop_gives_its_job_to_the_next_one() {
+    let env = Env::real();
+    let cluster = Cluster::new().await;
+    let folder = tempfile::tempdir().unwrap();
+    // It starts before there is a cluster, and never ends its first job by itself.
+    let slow = Tools::new(FFMPEG_VERSION, "echo > \"${0%/*}/started\"; exec sleep 600");
+    let started = slow.0.path().join("started");
+    let mut slow = slow.worker(&cluster.metadata_nodes(), folder.path());
+    let mut slow = slow.stdout(Stdio::piped()).spawn().unwrap();
+    let log = BufReader::new(slow.stdout.take().unwrap());
+    let slow = Node {
+        process: slow,
+        port: 0,
+        log,
+    };
+    let nodes = cluster.start_all().await;
+    let (path, _) = create_file(folder.path(), 1);
+    let gateway = format!("http://127.0.0.1:{}", nodes[0].port);
+    let uploaded = reel_cli::put(env.clone(), gateway.parse().unwrap(), &path, |_| {}).await;
+    let video = format!("/v1/videos/{}", uploaded.unwrap().video.id);
+    let waiting = async {
+        while !started.exists() {
+            env.clock.sleep(POLL).await;
+        }
+    };
+    env.timeout(LIMIT, waiting).await.unwrap();
+
+    let (status, log) = slow.stop();
+    assert!(status.success(), "{status}");
+    assert!(log.contains("reported a job"), "{log}");
+    assert!(log.trim_end().ends_with("stopped"), "{log}");
+
+    // The leader would take the job from a silent worker only after 30 seconds.
+    let strict = "echo Invalid data found when processing input >&2; exit 1";
+    let strict = Tools::new(FFMPEG_VERSION, strict);
+    let mut strict = strict.worker(&cluster.metadata_nodes(), folder.path());
+    let strict = strict.stdout(Stdio::null()).spawn().unwrap();
+    let _strict = KilledOnDrop(strict);
+    let waiting = async {
+        loop {
+            let (_, body) = nodes[0].send(Method::GET, &video, "").await;
+            let details: VideoDetails = serde_json::from_slice(&body).unwrap();
+            if let Some(ProcessingStatus {
+                state: ProcessingState::Refused,
+                problem,
+                ..
+            }) = details.processing
+            {
+                return problem.unwrap();
+            }
+            env.clock.sleep(POLL).await;
+        }
+    };
+    let problem = env.timeout(LIMIT, waiting).await.unwrap();
+    assert!(problem.contains("Invalid data found"), "{problem}");
+    assert_eq!(nodes[0].wait_for_cluster().await.nodes.len(), NODES);
 }
 
 /// Leads to the nodes that run now, because each start gets a new port.

@@ -1507,6 +1507,7 @@ dependencies = [
  "reel-rpc",
  "reel-storage",
  "reel-types",
+ "reel-worker",
  "serde_json",
  "tempfile",
  "tokio",

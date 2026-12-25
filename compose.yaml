@@ -12,7 +12,7 @@ x-reeld: &reeld
     test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
     start_period: 10s
     start_interval: 500ms
-  develop:
+  develop: &rebuild
     watch:
       - action: rebuild
         path: crates
@@ -21,7 +21,7 @@ x-reeld: &reeld
 
 x-environment: &environment
   # The same on every node.
-  REEL_METADATA_NODES: 1=reeld-1:9000,2=reeld-2:9000,3=reeld-3:9000
+  REEL_METADATA_NODES: &metadata_nodes 1=reeld-1:9000,2=reeld-2:9000,3=reeld-3:9000
   REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB for each node
   # Outside of a demo, a lost node gets 10 minutes to return.
   REEL_DOWN_AFTER: ${REEL_DOWN_AFTER:-20}
@@ -81,6 +81,16 @@ services:
       - "127.0.0.1:8085:8080"
     volumes:
       - data-5:/var/lib/reel
+
+  # Encodes the videos. It serves nobody, so it has no port, no healthcheck and not the name
+  # `reeld`. `--scale worker=4` starts four.
+  worker:
+    build: .
+    cpus: ${REEL_WORKER_CPUS:-2}
+    environment:
+      REEL_WORKER: "true"
+      REEL_METADATA_NODES: *metadata_nodes
+    develop: *rebuild
 
   web:
     build: web

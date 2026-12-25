@@ -2,6 +2,7 @@
 
 mod listener;
 mod role;
+mod worker;
 
 use std::{
     collections::BTreeMap, io, net::SocketAddr, path::PathBuf, pin::pin, sync::Arc, time::Duration,
@@ -20,13 +21,15 @@ use tracing::{info, warn};
 
 use listener::NodeListener;
 use role::Role;
+pub use worker::{WorkerConfig, work};
 
 /// How long open streams may go on after a shutdown begins.
 const TIME_TO_FINISH: Duration = Duration::from_secs(10);
 /// How long the calls of other nodes may go on after that.
 const TIME_FOR_CALLS: Duration = Duration::from_secs(3);
 
-/// A node always serves HTTP. The rest of its roles follow from this.
+/// A node always serves HTTP. The rest of its roles follow from this. Only a worker is different:
+/// see [`WorkerConfig`].
 pub struct Config {
     /// The gRPC address of each node that keeps metadata. Every node needs the same list.
     pub metadata_nodes: BTreeMap<NodeId, String>,

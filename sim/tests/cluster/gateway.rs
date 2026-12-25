@@ -73,7 +73,7 @@ impl Gateway {
 
     pub async fn open_store(env: &Env, data_dir: &Path) -> Result<ChunkStore, Box<dyn Error>> {
         let data_dir = DataDir::open(env.clone(), data_dir.to_owned()).await?;
-        Ok(ChunkStore::open(data_dir, u64::MAX, Deletion::Off).await?)
+        Ok(ChunkStore::open(data_dir, u64::MAX, Deletion::Delete).await?)
     }
 
     pub async fn start(

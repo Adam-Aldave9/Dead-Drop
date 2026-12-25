@@ -73,6 +73,13 @@ const POLL: Duration = Duration::from_millis(20);
 /// The only chunk that the nodes have if they do not store any.
 pub const CHUNK: &[u8] = b"chunk";
 
+/// Copies then move within a test. The metadata keeps the usual limits, because the clocks of some
+/// runs are wrong by hours.
+fn short_limits() -> GarbageLimits {
+    let second = Duration::from_secs(1);
+    GarbageLimits::new(second, second, second * 3).unwrap()
+}
+
 pub fn host(node: NodeId) -> String {
     format!("node-{node}")
 }
@@ -375,7 +382,7 @@ impl Node {
             live_lists: Arc::clone(&running.group) as Arc<_>,
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
-            limits: GarbageLimits::default(),
+            limits: short_limits(),
         };
         tokio::select! {
             never = repair.keep_repairing() => never,

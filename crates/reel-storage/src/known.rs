@@ -9,7 +9,7 @@ use reel_rpc::KnownMap;
 use reel_types::{ChunkId, GarbageLimits, LiveList, NodeId};
 use tokio::time::Instant;
 
-use crate::decide::{Answers, Decision, Knowledge, List, decide};
+use crate::decide::{Answers, Decide, Decision, Knowledge, List};
 
 const HOMES: usize = 3;
 
@@ -20,6 +20,7 @@ pub(crate) struct Known {
     pub(crate) node: NodeId,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) limits: GarbageLimits,
+    pub(crate) decide: Arc<Decide>,
     pub(crate) map: Arc<KnownMap>,
     pub(crate) list: LiveList,
     /// The list has every video that was committed before this.
@@ -27,14 +28,22 @@ pub(crate) struct Known {
 }
 
 impl Known {
-    /// Goes by the age of the list and by the cluster map at this moment.
+    /// Goes by the age of the list and by the cluster map at this moment. Any map will do to fetch a
+    /// chunk. One that is here stays until the leader has confirmed the map, because this node may
+    /// have acted on a newer one before it started.
     pub(crate) fn decide(
         &self,
         chunk: ChunkId,
         unused_for: Option<Duration>,
         answers: Option<Answers<'_>>,
     ) -> Decision {
-        let map = self.map.current();
+        let map = match unused_for {
+            None => self.map.current(),
+            Some(_) => match self.map.confirmed() {
+                Some(map) => map,
+                None => return Decision::Keep,
+            },
+        };
         let mut homes = rank(chunk, &map.nodes);
         homes.truncate(HOMES);
         let knowledge = Knowledge {
@@ -48,6 +57,6 @@ impl Known {
             }),
             answers,
         };
-        decide(&knowledge, &self.limits)
+        (self.decide)(&knowledge, &self.limits)
     }
 }

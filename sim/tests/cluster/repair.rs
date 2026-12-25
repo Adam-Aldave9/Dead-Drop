@@ -71,6 +71,24 @@ pub async fn all_homes_have(
     true
 }
 
+/// How many copies of these chunks are on nodes that are not their homes on this map.
+pub async fn extra_copies(
+    nodes: &[Rc<Node>],
+    map: &ClusterMap,
+    chunks: &BTreeSet<ChunkId>,
+) -> usize {
+    let mut extra = 0;
+    for node in nodes {
+        let stored = stored_on(node, chunks).await.unwrap_or_default();
+        let is_extra = |id: &&ChunkId| {
+            let mut homes = rank(**id, &map.nodes).into_iter().take(HOMES);
+            homes.all(|home| home != node.id)
+        };
+        extra += stored.iter().filter(is_extra).count();
+    }
+    extra
+}
+
 pub fn chunks_of(data: &[u8]) -> impl Iterator<Item = ChunkId> {
     data.chunks(PART as usize).map(ChunkId::of)
 }
@@ -172,6 +190,27 @@ impl Library {
         clock.instant() - start
     }
 
+    /// Every chunk then has exactly three copies on these nodes. The old ones go in the round after
+    /// the one that gave the homes theirs, or in the next if they were just used.
+    pub async fn until_only_homes_have_copies(&self, on: &[NodeId]) {
+        self.until_all_have_three_copies(on, EVERY + SOON).await;
+        let clock = &self.putter.env.clock;
+        let (chunks, start) = (self.chunks(), clock.instant());
+        let map = self.script.known_map(on[0]).await;
+        let mut nodes = self.script.nodes.clone();
+        nodes.retain(|node| on.contains(&node.id));
+        loop {
+            let extra = extra_copies(&nodes, &map, &chunks).await;
+            if extra == 0 {
+                break;
+            }
+            let waited = clock.instant() - start;
+            assert!(waited < EVERY * 2 + SOON, "{extra} extra copies are left");
+            clock.sleep(POLL).await;
+        }
+        assert!(all_homes_have(&nodes, &map, &chunks).await);
+    }
+
     pub async fn play_all(&mut self, through: &[NodeId]) {
         for gateway in through {
             self.putter.gateway = *gateway;
@@ -237,6 +276,8 @@ fn a_lost_node_is_made_up_for_and_gets_what_it_missed_when_it_returns() {
             script.until_down(&FIVE, &[]).await;
             library.until_all_have_three_copies(&FIVE, SOON).await;
             library.play_all(&FIVE).await;
+            library.until_only_homes_have_copies(&FIVE).await;
+            library.play_all(&FIVE).await;
             library.putter.env.clock.sleep(EVERY * 2).await;
             let fetched = stored_on(script.node(lost), &deleted).await.unwrap();
             assert_eq!(fetched, BTreeSet::new());
@@ -259,6 +300,7 @@ fn a_copy_that_an_upload_left_out_is_made_within_a_round() {
             let epoch = script.known_map(away).await.epoch;
             let limit = SUSPECT + EVERY + SOON;
             library.until_all_have_three_copies(&FIVE, limit).await;
+            library.until_only_homes_have_copies(&FIVE).await;
             assert_eq!(script.known_map(away).await.epoch, epoch);
         });
     });

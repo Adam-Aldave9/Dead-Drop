@@ -55,6 +55,9 @@ pub enum Decision {
     Delete,
 }
 
+/// The type of [`decide`], which a simulation can replace with one that makes a mistake.
+pub(crate) type Decide = dyn Fn(&Knowledge<'_>, &GarbageLimits) -> Decision + Send + Sync;
+
 pub fn decide(chunk: &Knowledge<'_>, limits: &GarbageLimits) -> Decision {
     let Some(list) = chunk.list else {
         return Decision::Keep;

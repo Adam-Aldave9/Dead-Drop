@@ -11,6 +11,8 @@ mod counts;
 mod crashes;
 mod disk_checks;
 mod limits;
+mod moves;
+mod orders;
 mod rounds;
 
 use std::{
@@ -31,18 +33,19 @@ use std::{
 use bytes::Bytes;
 use futures_util::stream;
 use reel_env::{
-    EntryKind, Env,
+    Clock, EntryKind, Env,
     sim::{Fault, SimDisk},
 };
 use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
 use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, DataDir, Deletion, DiskCheck, Repair};
+use reel_storage::{ChunkStore, DataDir, Decision, Deletion, DiskCheck, Mistake, Repair};
 use reel_types::{
     ChunkId, Chunks, ClusterMap, Epoch, FailureDomain, GarbageLimits, InstanceId, LiveList,
-    LiveLists, LogPosition, Missing, Node as MapNode, NodeChunks, NodeId, NodeState, Reply,
-    StoreError,
+    LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks, NodeId, NodeState, Reply,
+    StoreError, Timestamp,
 };
+use tokio::time::Instant;
 use turmoil::Sim;
 
 const NODES: [u64; 5] = [1, 2, 3, 4, 5];
@@ -130,9 +133,14 @@ struct Log {
     questions: AtomicUsize,
     /// The node that was asked, and the chunk, in order of time.
     reads: Mutex<Vec<(u64, ChunkId)>>,
+    /// The nodes that have looked for the chunks of a question, in order of time.
+    looked: Mutex<Vec<u64>>,
+    /// These nodes look, but keep the answer to themselves for now.
+    held: Mutex<BTreeSet<u64>>,
 }
 
 struct Watched {
+    env: Env,
     node: u64,
     store: ChunkStore,
     log: Arc<Log>,
@@ -156,7 +164,36 @@ impl Chunks for Watched {
 impl NodeChunks for Watched {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         self.log.questions.fetch_add(1, Ordering::Relaxed);
-        self.store.have(ids)
+        Box::pin(async move {
+            let answer = self.store.have(ids).await;
+            self.log.looked.lock().unwrap().push(self.node);
+            while self.log.held.lock().unwrap().contains(&self.node) {
+                self.env.clock.sleep(POLL).await;
+            }
+            answer
+        })
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Does something right before a node next looks at its clock. The store does so while it holds the
+/// lock of a chunk, just before it decides whether to delete it.
+struct WatchedClock {
+    right: Arc<dyn Clock>,
+    before_next_look: Mutex<Option<Job>>,
+}
+
+impl Clock for WatchedClock {
+    fn now(&self) -> Timestamp {
+        self.right.now()
+    }
+
+    fn instant(&self) -> Instant {
+        if let Some(job) = self.before_next_look.lock().unwrap().take() {
+            job();
+        }
+        self.right.instant()
     }
 }
 
@@ -168,12 +205,20 @@ struct Running {
 struct Node {
     number: u64,
     env: Env,
+    clock: Arc<WatchedClock>,
     disk: SimDisk,
     capacity: Cell<u64>,
     /// What an upload has put here before the first start.
     first_chunks: RefCell<BTreeMap<ChunkId, Bytes>>,
+    /// How long no upload had used them by then.
+    first_age: Duration,
+    limits: GarbageLimits,
+    deletion: Deletion,
+    mistake: Option<Mistake>,
     /// Learned at every start.
     newest_map: RefCell<ClusterMap>,
+    /// Otherwise it only learns maps from other nodes.
+    hears_the_leader: Cell<bool>,
     leader: Arc<Leader>,
     log: Arc<Log>,
     is_down: Cell<bool>,
@@ -189,6 +234,8 @@ struct Node {
     running: RefCell<Option<Running>>,
     /// The node breaks its copy of this chunk as soon as it sees this.
     damage: Cell<Option<ChunkId>>,
+    /// The node deletes this chunk as soon as it sees this, as a sweep does.
+    sweep: Cell<Option<ChunkId>>,
 }
 
 impl Node {
@@ -203,13 +250,17 @@ impl Node {
         self.env.disk.sync_dir(Path::new("/"))?;
         self.look();
         let data_dir = DataDir::open(self.env.clone(), ROOT.into()).await?;
-        let store = ChunkStore::open(data_dir, self.capacity.get(), Deletion::Off).await?;
+        let store = ChunkStore::open(data_dir, self.capacity.get(), self.deletion).await?;
         for (id, data) in self.first_chunks.take() {
-            store.put(id, data).await?;
+            if self.first_age.is_zero() {
+                store.put(id, data).await?;
+            } else {
+                store.put_fetched(id, data, self.first_age).await?;
+            }
         }
 
         let map = Arc::new(KnownMap::new(self.env.clone()));
-        map.learn(self.newest_map.borrow().clone());
+        self.tell(&map);
         let address = (Ipv4Addr::UNSPECIFIED, 9000).into();
         let listener = self.env.network.listen(address).await?;
         let connections = stream::unfold(listener, |listener| async move {
@@ -218,6 +269,7 @@ impl Node {
         });
         let services = Services {
             chunks: Arc::new(Watched {
+                env: self.env.clone(),
                 node: self.number,
                 store: store.clone(),
                 log: Arc::clone(&self.log),
@@ -232,7 +284,13 @@ impl Node {
             live_lists: Arc::clone(&self.leader) as Arc<_>,
             chunks: Arc::new(ClusterChunks::new(self.env.clone(), Arc::clone(&map))),
             map: Arc::clone(&map),
-            limits: GarbageLimits::default(),
+            limits: self.limits,
+        };
+        let repairing = async {
+            match self.mistake {
+                None => repair.keep_repairing().await,
+                Some(mistake) => repair.keep_repairing_with(mistake).await,
+            }
         };
         let disk_check = DiskCheck {
             env: self.env.clone(),
@@ -242,9 +300,21 @@ impl Node {
         self.running.replace(Some(Running { store, map }));
         tokio::select! {
             served = reel_rpc::serve(connections, services, pending()) => Ok(served?),
-            never = repair.keep_repairing() => never,
+            never = repairing => never,
             never = disk_check.keep_checking() => never,
             never = self.keep_meddling() => never,
+        }
+    }
+
+    fn tell(&self, known: &KnownMap) {
+        let map = self.newest_map.borrow().clone();
+        if self.hears_the_leader.get() {
+            known.hear(News {
+                newer_map: Some(map),
+                ..News::default()
+            });
+        } else {
+            known.learn(map);
         }
     }
 
@@ -252,6 +322,14 @@ impl Node {
     async fn keep_meddling(&self) -> ! {
         loop {
             self.env.clock.sleep(POLL).await;
+            if let Some(id) = self.sweep.take() {
+                let (store, limits) = (self.store(), self.limits);
+                let decide = move |unused_for| {
+                    assert!(unused_for >= Some(limits.unused()), "{unused_for:?}");
+                    Decision::Delete
+                };
+                assert!(store.delete_if(id, decide).await.unwrap());
+            }
             if let Some(id) = self.damage.take() {
                 let name = id.to_string();
                 let path = Path::new(ROOT).join("chunks").join(&name[..2]).join(name);
@@ -301,6 +379,10 @@ impl Node {
         whole.collect()
     }
 
+    fn store(&self) -> ChunkStore {
+        self.running.borrow().as_ref().unwrap().store.clone()
+    }
+
     fn unused_for(&self, id: ChunkId) -> Option<Duration> {
         self.running.borrow().as_ref()?.store.unused_for(id)
     }
@@ -329,6 +411,11 @@ struct Script {
     leader: Arc<Leader>,
     log: Arc<Log>,
     acts: RefCell<Vec<Act>>,
+    /// Whether to count the copies of the chunks after every step.
+    counts: Cell<bool>,
+    /// The fewest copies that a chunk ever had since then, on nodes that ran.
+    fewest: Cell<usize>,
+    chunks: BTreeSet<ChunkId>,
 }
 
 struct Setup {
@@ -337,7 +424,14 @@ struct Setup {
     check_period: Duration,
     /// Which chunks each node has at the start.
     copies: BTreeMap<u64, BTreeMap<ChunkId, Bytes>>,
+    /// How long no upload has used them.
+    age: Duration,
     map: ClusterMap,
+    limits: GarbageLimits,
+    deletion: Deletion,
+    mistake: Option<Mistake>,
+    /// These nodes have no room for any other chunk.
+    full: BTreeSet<u64>,
 }
 
 impl Setup {
@@ -347,7 +441,12 @@ impl Setup {
             longest_delay: LONGEST_DELAY,
             check_period: DiskCheck::WEEK,
             copies: BTreeMap::new(),
+            age: Duration::ZERO,
             map,
+            limits: GarbageLimits::default(),
+            deletion: Deletion::Off,
+            mistake: None,
+            full: BTreeSet::new(),
         }
     }
 
@@ -372,15 +471,32 @@ impl Setup {
             .build();
         let leader = Arc::<Leader>::default();
         let log = Arc::<Log>::default();
+        let copies = self.copies.values().flat_map(BTreeMap::keys);
+        let chunks = copies.copied().collect();
         let nodes = NODES.map(|number| {
             let disk = SimDisk::new();
+            let first_chunks = self.copies.remove(&number).unwrap_or_default();
+            let stored = first_chunks.values().map(|data| data.len() as u64).sum();
+            let is_full = self.full.contains(&number);
+            let mut env = Env::simulated(self.seed.rotate_left(32) ^ number, disk.clone());
+            let clock = Arc::new(WatchedClock {
+                right: Arc::clone(&env.clock),
+                before_next_look: Mutex::default(),
+            });
+            env.clock = Arc::clone(&clock) as Arc<_>;
             Rc::new(Node {
                 number,
-                env: Env::simulated(self.seed.rotate_left(32) ^ number, disk.clone()),
+                env,
+                clock,
                 disk,
-                capacity: Cell::new(NO_LIMIT),
-                first_chunks: RefCell::new(self.copies.remove(&number).unwrap_or_default()),
+                capacity: Cell::new(if is_full { stored } else { NO_LIMIT }),
+                first_chunks: RefCell::new(first_chunks),
+                first_age: self.age,
+                limits: self.limits,
+                deletion: self.deletion,
+                mistake: self.mistake,
                 newest_map: RefCell::new(self.map.clone()),
+                hears_the_leader: Cell::new(true),
                 leader: Arc::clone(&leader),
                 log: Arc::clone(&log),
                 is_down: Cell::default(),
@@ -390,6 +506,7 @@ impl Setup {
                 is_asked: Cell::default(),
                 running: RefCell::default(),
                 damage: Cell::default(),
+                sweep: Cell::default(),
             })
         });
         for node in &nodes {
@@ -409,6 +526,9 @@ impl Setup {
             leader,
             log,
             acts: RefCell::default(),
+            counts: Cell::default(),
+            fewest: Cell::new(usize::MAX),
+            chunks,
         });
         let playing = Rc::clone(&script);
         sim.client("test", async move {
@@ -426,6 +546,7 @@ impl Setup {
             for act in script.acts.take() {
                 script.carry_out(act, &mut sim);
             }
+            script.count();
         }
     }
 }
@@ -473,9 +594,26 @@ impl Script {
             let node = self.node(*number);
             node.newest_map.replace(map.clone());
             if let Some(running) = &*node.running.borrow() {
-                running.map.learn(map.clone());
+                node.tell(&running.map);
             }
         }
+    }
+
+    fn count(&self) {
+        if self.counts.get() {
+            let copies = |id: &ChunkId| self.nodes.iter().filter(|node| node.has(*id)).count();
+            let fewest = self.chunks.iter().map(copies).min().unwrap();
+            self.fewest.set(fewest.min(self.fewest.get()));
+        }
+    }
+
+    /// Whether these nodes have exactly the chunks that they are homes of.
+    fn only_homes_have(&self, on: &[u64], map: &ClusterMap) -> bool {
+        self.chunks.iter().all(|id| {
+            let homes = homes(map, *id);
+            let mut on = on.iter();
+            on.all(|node| self.node(*node).has(*id) == homes.contains(node))
+        })
     }
 
     async fn wait(&self, time: Duration) {
@@ -541,11 +679,15 @@ impl Script {
         self.log.questions.load(Ordering::Relaxed)
     }
 
+    fn remote(&self, node: u64) -> RemoteChunks {
+        let map = Arc::new(KnownMap::new(self.env.clone()));
+        map.learn(self.node(node).newest_map.borrow().clone());
+        let address = format!("{}:9000", host(node));
+        RemoteChunks::new(self.env.clone(), &address, map).unwrap()
+    }
+
     /// Reads the chunk from this node over the network, which checks its hash.
     async fn read(&self, node: u64, id: ChunkId) -> Result<Bytes, StoreError> {
-        let map = Arc::new(KnownMap::new(self.env.clone()));
-        let address = format!("{}:9000", host(node));
-        let remote = RemoteChunks::new(self.env.clone(), &address, map).unwrap();
-        remote.get(id).await
+        self.remote(node).get(id).await
     }
 }

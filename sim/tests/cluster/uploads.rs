@@ -30,7 +30,7 @@ use crate::{
     faults::{self, Crash, Event, Fault},
     gateway::{HTTP_PORT, PART, Proposals},
     nodes::{Cluster, FIVE, NODES, Node, Running, host},
-    repair::{all_homes_have, chunks_of},
+    repair::{all_homes_have, chunks_of, extra_copies},
 };
 
 const VIDEO: &str = "/Talk.mp4";
@@ -284,9 +284,18 @@ fn an_upload_completes_with_any_one_node_down() {
     });
 }
 
+/// The copies that nodes have moved in a run.
+#[derive(Debug, Clone, Copy)]
+struct Moved {
+    /// To `bad/`.
+    damaged: usize,
+    /// To new homes, after the faults.
+    extra: usize,
+}
+
 /// Several clients upload one video after another until the faults end. The cluster has three or
-/// five nodes, and all of them are gateways. Returns how many damaged files they have moved away.
-fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> usize {
+/// five nodes, and all of them are gateways.
+fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> Moved {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
@@ -360,10 +369,8 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> usize {
     let lost_disk = faults::with_a_bad_disk(&run.faults);
     check_proposals(&cluster, &proposals, lost_disk);
 
-    let settled = Rc::new(Cell::new(false));
+    let settled = Rc::new(Cell::new(None));
     let (nodes, all_settled) = (cluster.nodes.clone(), Rc::clone(&settled));
-    let moved = Rc::new(Cell::new(0));
-    let moved_away = Rc::clone(&moved);
     let env = Env::simulated(run.seed, SimDisk::new());
     sim.client("observer", async move {
         let state = crate::clients::Clients::new(nodes.clone()).settle().await;
@@ -375,35 +382,45 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> usize {
         while !all_homes_have(&nodes, state.cluster_map(), &chunks).await {
             env.clock.sleep(POLL).await;
         }
-        for node in &nodes {
-            moved_away.set(moved_away.get() + node.moved_files().await.unwrap());
+        let extra = extra_copies(&nodes, state.cluster_map(), &chunks).await;
+        while extra_copies(&nodes, state.cluster_map(), &chunks).await > 0 {
+            env.clock.sleep(POLL).await;
         }
-        all_settled.set(true);
+        assert!(all_homes_have(&nodes, state.cluster_map(), &chunks).await);
+        let mut damaged = 0;
+        for node in &nodes {
+            damaged += node.moved_files().await.unwrap();
+        }
+        all_settled.set(Some(Moved { damaged, extra }));
         Ok(())
     });
-    while !settled.get() {
+    while settled.get().is_none() {
         sim.step().unwrap();
         cluster.watch(&mut sim);
         assert!(
             sim.elapsed() < end + PATIENCE * 2,
-            "the nodes do not agree again, or some chunks lack good copies"
+            "the nodes do not agree again, or some chunks do not have three good copies"
         );
     }
     checked.set(true);
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
     }
-    moved.get()
+    settled.get().unwrap()
 }
 
 fn run_all(suite: &str, draw: fn(u64) -> Vec<Fault>, gateways: &'static [NodeId]) {
-    let moved = AtomicUsize::new(0);
+    let [damaged, extra] = [(); 2].map(|()| AtomicUsize::new(0));
     let runs = runs::check(suite, 0..30, draw, |drawn| {
-        moved.fetch_add(run(drawn, gateways), Ordering::Relaxed);
+        let moved = run(drawn, gateways);
+        damaged.fetch_add(moved.damaged, Ordering::Relaxed);
+        extra.fetch_add(moved.extra, Ordering::Relaxed);
     });
-    let moved = moved.into_inner();
-    println!("{runs} runs replaced {moved} damaged copies");
-    assert!(runs < 30 || moved > runs / 2, "{moved}");
+    let (damaged, extra) = (damaged.into_inner(), extra.into_inner());
+    println!("{runs} runs replaced {damaged} damaged copies and moved {extra} after the faults");
+    assert!(runs < 30 || damaged > runs / 2, "{damaged}");
+    // Three nodes are the homes of every chunk.
+    assert!(runs < 30 || extra > runs || gateways.len() == 3, "{extra}");
 }
 
 #[test]

@@ -9,6 +9,7 @@ mod index;
 mod known;
 #[cfg(feature = "sim")]
 mod mistake;
+mod moves;
 mod repair;
 
 pub use chunk_store::{ChunkStore, Deletion};

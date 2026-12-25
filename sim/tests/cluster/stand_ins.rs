@@ -99,9 +99,7 @@ fn uploads_complete_while_two_of_five_nodes_are_gone() {
                 });
             }
             script.until_down(&FIVE, &[]).await;
-            library
-                .until_all_have_three_copies(&FIVE, EVERY + SOON)
-                .await;
+            library.until_only_homes_have_copies(&FIVE).await;
             library.play_all(&FIVE).await;
         });
     });
@@ -127,15 +125,12 @@ fn a_stand_in_can_die_before_the_homes_have_the_chunk() {
             let others: Vec<_> = FIVE.into_iter().filter(|node| *node != stand_in).collect();
             library.play_all(&others[..1]).await;
             script.until_down(&others, &[stand_in]).await;
-            library
-                .until_all_have_three_copies(&others, EVERY + SOON)
-                .await;
+            library.until_only_homes_have_copies(&others).await;
             library.play_all(&others).await;
             script.act(Act::Start(stand_in));
             script.until_down(&FIVE, &[]).await;
-            library
-                .until_all_have_three_copies(&FIVE, EVERY + SOON)
-                .await;
+            library.until_only_homes_have_copies(&FIVE).await;
+            library.play_all(&FIVE).await;
         });
     });
 }

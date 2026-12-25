@@ -1,9 +1,9 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use reel_types::GarbageLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::{Answers, Decision, Knowledge, decide};
+use crate::{Answers, Decision, Knowledge, Repair, decide};
 
 /// What a simulation can make a node do wrong, to show that it would notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -67,5 +67,14 @@ impl Mistake {
             }
         }
         decide(&chunk, limits)
+    }
+}
+
+impl Repair {
+    /// Like [`keep_repairing`](Self::keep_repairing), but the node makes this mistake.
+    pub async fn keep_repairing_with(&self, mistake: Mistake) -> ! {
+        let decide =
+            move |chunk: &Knowledge<'_>, limits: &GarbageLimits| mistake.decide(chunk, limits);
+        self.keep_repairing_by(Arc::new(decide)).await
     }
 }

@@ -17,7 +17,7 @@ use crate::{
     lost_nodes::{DOWN, ROUND, SUSPECT},
     membership::{Act, play_with},
     nodes::{Cluster, NODES, Running, SEVEN},
-    repair::{EVERY, Library, SOON, all_homes_have},
+    repair::{Library, all_homes_have},
     uploads::Putter,
 };
 
@@ -84,9 +84,7 @@ fn a_cluster_grows_from_three_to_seven_nodes_while_videos_play() {
                     library.upload(*dice.pick(&NODES)).await;
                 }
                 script.map(&SEVEN, SEVEN.len()).await;
-                library
-                    .until_all_have_three_copies(&SEVEN, EVERY + SOON)
-                    .await;
+                library.until_only_homes_have_copies(&SEVEN).await;
             };
             while_videos_play(seed, &videos, &NODES, grow).await;
             library.play_all(&SEVEN).await;
@@ -137,15 +135,11 @@ fn a_node_dies_while_chunks_move_to_two_new_ones() {
                 library.upload(gateways[0]).await;
                 clock.sleep(DOWN + ROUND * 4).await;
                 script.until_down(&others, &[victim]).await;
-                library
-                    .until_all_have_three_copies(&others, EVERY + SOON)
-                    .await;
+                library.until_only_homes_have_copies(&others).await;
                 script.act(Act::Start(victim));
                 script.map(five, five.len()).await;
                 script.until_down(five, &[]).await;
-                library
-                    .until_all_have_three_copies(five, EVERY + SOON)
-                    .await;
+                library.until_only_homes_have_copies(five).await;
             };
             while_videos_play(seed, &videos, &gateways, grow).await;
             library.play_all(five).await;

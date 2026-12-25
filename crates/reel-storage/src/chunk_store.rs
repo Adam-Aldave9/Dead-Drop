@@ -146,6 +146,10 @@ impl ChunkStore {
         *lock(&self.files.missing) = Some(missing);
     }
 
+    pub(crate) fn deletion(&self) -> Deletion {
+        self.files.deletion
+    }
+
     pub fn counters(&self) -> Counters {
         let index = self.files.index();
         Counters {

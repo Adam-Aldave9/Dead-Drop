@@ -117,6 +117,12 @@ pub struct Video {
     pub original: Object,
 }
 
+impl AsRef<Object> for Video {
+    fn as_ref(&self) -> &Object {
+        &self.original
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("chunk {0} is not stored here")]

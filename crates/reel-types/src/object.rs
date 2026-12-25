@@ -19,6 +19,12 @@ pub struct Object {
     id: ObjectId,
 }
 
+impl AsRef<Object> for Object {
+    fn as_ref(&self) -> &Object {
+        self
+    }
+}
+
 /// The part of one chunk that a byte range covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkSlice {

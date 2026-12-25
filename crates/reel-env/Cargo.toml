@@ -17,3 +17,6 @@ reel-types.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 turmoil = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

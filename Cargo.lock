@@ -1333,6 +1333,7 @@ version = "0.1.0"
 dependencies = [
  "rand 0.10.5",
  "reel-types",
+ "tempfile",
  "thiserror",
  "tokio",
  "turmoil",

@@ -183,10 +183,11 @@ fn part_call(rendition: &Rendition, timing: &Timing, part: &Part) -> Call {
     }
     let keyframe = timing.frames_per_keyframe;
     let buffer = max_bitrate.saturating_mul(2);
+    // Under a bitrate limit, two threads of x264 make different bytes each time.
     output_options.extend(words(&format!(
         "-c:v libx264 -preset veryfast -profile:v main -crf 23 \
          -maxrate {max_bitrate} -bufsize {buffer} \
-         -g {keyframe} -keyint_min {keyframe} -sc_threshold 0 -threads 2 \
+         -g {keyframe} -keyint_min {keyframe} -sc_threshold 0 -threads 1 \
          -stats_period 60 -progress -"
     )));
     output_options.extend(hls_options(timing));

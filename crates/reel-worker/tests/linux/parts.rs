@@ -13,6 +13,7 @@ use super::{
     make,
 };
 
+#[derive(PartialEq)]
 struct Encoded {
     task: Task,
     codec: String,
@@ -271,4 +272,43 @@ async fn a_file_that_ends_too_early_fails() {
     let short = results[1].as_ref().unwrap_err();
     assert!(short.ends_with("frames instead of 900"), "{short}");
     assert!(results[2].is_err());
+}
+
+#[tokio::test]
+#[ignore = "needs the FFmpeg of the image"]
+async fn every_attempt_makes_the_same_bytes() {
+    let folder = tempfile::tempdir().unwrap();
+    // The noise keeps both sizes at their bitrate limit. Only there can the threads of x264 make a
+    // difference.
+    let picture = "-f lavfi -i testsrc2=s=1280x720:r=30:d=10,noise=alls=30:allf=t";
+    let sound = "-f lavfi -i anoisesrc=r=48000:d=10";
+    let codecs = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac";
+    let file = make(
+        folder.path(),
+        "noise.mp4",
+        &format!("{picture} {sound} {codecs}"),
+    );
+    let ((_, first), (_, second), (_, third), (_, fourth)) = tokio::join!(
+        process(&file),
+        process(&file),
+        process(&file),
+        process(&file)
+    );
+    assert_eq!(first.len(), 3);
+    for encoded in &first {
+        if let Task::Part { rendition, .. } = &encoded.task {
+            let bytes = encoded.segments.iter().map(|(data, _)| data.len());
+            let bitrate = bytes.sum::<usize>() * 8 / 10;
+            assert!(
+                bitrate > rendition.max_bitrate as usize * 9 / 10,
+                "{bitrate}"
+            );
+        }
+    }
+    for again in [second, third, fourth] {
+        let pairs = first.iter().zip(&again);
+        let different = pairs.filter(|(first, again)| first != again);
+        let different: Vec<_> = different.map(|(first, _)| &first.task).collect();
+        assert!(different.is_empty(), "{different:?}");
+    }
 }

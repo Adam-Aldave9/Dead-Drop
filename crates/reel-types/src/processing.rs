@@ -16,7 +16,7 @@ use crate::{ChunkId, JobId, ObjectId, VersionNumber};
 pub const FFMPEG_VERSION: &str = "7.1.6";
 
 /// Raise it with every change to the rules of a plan or to a command for FFmpeg.
-const RECIPE: u32 = 1;
+const RECIPE: u32 = 2;
 
 /// Longer videos are not processed. A small file can claim to be years long, and its jobs would
 /// fill the memory of every metadata node.

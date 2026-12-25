@@ -286,6 +286,10 @@ impl Node {
         self.clock.passed.fetch_add(time, Ordering::Relaxed);
     }
 
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     pub fn store(&self) -> Option<ChunkStore> {
         self.store.borrow().clone()
     }

@@ -12,7 +12,7 @@ use std::{
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode, body::Bytes};
 use reel_env::{Env, sim::SimDisk};
-use reel_meta::State;
+use reel_meta::{JobState, QueuedJob, State};
 use reel_sim::{
     dice::Dice,
     millis,
@@ -325,11 +325,8 @@ async fn check_the_videos(
 ) {
     let start = env.clock.instant();
     let state = loop {
-        if let Some(state) = nodes
-            .iter()
-            .filter(|node| node.leads())
-            .find_map(|node| node.state())
-        {
+        let mut leaders = nodes.iter().filter(|node| node.leads());
+        if let Some((now, state)) = leaders.find_map(|node| Some((node.now(), node.state()?))) {
             if let Some(video) = unfairly_failed(&state, fates) {
                 let request_id = RequestId::from_bytes(env.random_bytes());
                 let change = Change::StartProcessing { video_id: video };
@@ -340,10 +337,13 @@ async fn check_the_videos(
             if state.jobs().next().is_none() && state.unprocessed().is_none() {
                 break state;
             }
-            if state
-                .jobs()
-                .all(|queued| queued.state.leases().next().is_none())
-            {
+            let waits = |queued: &QueuedJob| match queued.state {
+                JobState::Waiting { not_before } => Some(not_before > now),
+                JobState::Running { .. } => None,
+            };
+            let waits: Option<Vec<_>> = state.jobs().map(waits).collect();
+            // A leader takes each jump for a pause, so only if a job has to wait.
+            if waits.is_some_and(|waits| waits.contains(&true)) {
                 nodes.iter().for_each(|node| node.pass_time(LONGEST_WAIT));
             }
         }

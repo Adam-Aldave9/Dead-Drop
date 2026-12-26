@@ -441,6 +441,7 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
                     cluster: library,
                     map,
                     events: None,
+                    analytics: None,
                 },
                 WebPage::default(),
                 1_000,

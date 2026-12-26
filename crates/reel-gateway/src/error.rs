@@ -15,7 +15,7 @@ use reel_types::{
     api::{Failure, MOST_REPORTED_EVENTS, MissingParts},
 };
 use tokio::sync::AcquireError;
-use tracing::error;
+use tracing::{debug, error};
 
 use crate::playlists::InvalidAddress;
 
@@ -73,6 +73,12 @@ pub(crate) enum ApiError {
     NoSuchSegment(u32),
     #[error("the range is outside the {size} bytes of the video")]
     OutsideVideo { size: u64 },
+    #[error("this cluster has no analytics node")]
+    NoAnalytics,
+    #[error("the analytics node does not answer")]
+    AnalyticsAway(#[source] Box<dyn Error + Send + Sync>),
+    #[error("the analytics node has no current numbers")]
+    NothingCounted,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("the server could not finish the request")]
@@ -110,17 +116,31 @@ impl ApiError {
                 StoreError::NotFound(_) | StoreError::WrongHash(_) | StoreError::Failed(_),
             )
             | Self::JobLost(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Store(StoreError::Unavailable(_)) | Self::Stopping(_) => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::NoAnalytics
+            | Self::AnalyticsAway(_)
+            | Self::NothingCounted
+            | Self::Store(StoreError::Unavailable(_))
+            | Self::Stopping(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
+    }
+}
+
+impl ApiError {
+    /// Reel works without those counts, and every open page keeps asking for them.
+    fn is_about_analytics(&self) -> bool {
+        matches!(
+            self,
+            Self::NoAnalytics | Self::AnalyticsAway(_) | Self::NothingCounted
+        )
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status();
-        if status.is_server_error() {
+        if self.is_about_analytics() {
+            debug!(error = &self as &dyn Error, "cannot say what was counted");
+        } else if status.is_server_error() {
             error!(error = &self as &dyn Error, %status, "a request failed");
         }
         let mut response = match self {

@@ -12,7 +12,7 @@ use reel_events::{Faults, MemoryLog};
 use reel_gateway::{Services, WebPage};
 use reel_rpc::KnownMap;
 use reel_types::{
-    Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog, FrameRate, Homes,
+    Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog as _, FrameRate, Homes,
     Metadata, NodeId, Object, Offset, Outcome, Plan, Planned, PlaybackEvent, Processing, Progress,
     Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing, Upload, UploadId,
     Version, VersionNumber, Video, VideoId, api::ClusterStatus,
@@ -200,29 +200,28 @@ pub async fn stored(log: &MemoryLog) -> Vec<PlaybackEvent> {
 
 /// Sends one request to a new gateway without an event log.
 pub async fn send(request: String) -> Answer {
-    send_to(None, request).await
+    send_to(|_| {}, request).await
 }
 
 /// Sends one request to a new gateway that has this event log.
 pub async fn send_with(log: &Arc<MemoryLog>, request: String) -> Answer {
-    send_to(Some(Arc::clone(log) as Arc<_>), request).await
+    send_to(|services| services.events = Some(log.clone()), request).await
 }
 
-async fn send_to(events: Option<Arc<dyn EventLog>>, request: String) -> Answer {
+/// Sends one request to a new gateway that has these services as well.
+pub async fn send_to(add: impl FnOnce(&mut Services), request: String) -> Answer {
     let env = Env::real();
     let library = Arc::new(Library);
-    let router = reel_gateway::router(
-        env.clone(),
-        Services {
-            chunks: library.clone(),
-            metadata: library.clone(),
-            cluster: library,
-            map: Arc::new(KnownMap::new(env)),
-            events,
-        },
-        WebPage::default(),
-        1_000,
-    );
+    let mut services = Services {
+        chunks: library.clone(),
+        metadata: library.clone(),
+        cluster: library,
+        map: Arc::new(KnownMap::new(env.clone())),
+        events: None,
+        analytics: None,
+    };
+    add(&mut services);
+    let router = reel_gateway::router(env, services, WebPage::default(), 1_000);
     let (connections, accepted) = mpsc::channel(1);
     let (mut stream, server) = duplex(64 * 1024);
     connections.send(server).await.unwrap();

@@ -127,6 +127,7 @@ pub async fn run(
             cluster,
             map: Arc::clone(&map),
             events: events.log(),
+            analytics: None,
         },
         web_page,
         config.part_size,

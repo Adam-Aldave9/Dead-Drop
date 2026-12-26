@@ -5,6 +5,7 @@
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
+mod analytics;
 mod library;
 mod reports;
 mod segments;

@@ -1,6 +1,7 @@
 //! The HTTP API and the web page. They reach chunks, metadata and the cluster only through their
 //! traits, so they never need to know how many nodes are behind them.
 
+mod analytics;
 mod cluster;
 mod error;
 mod events;
@@ -23,7 +24,7 @@ use axum::{
 };
 use reel_env::Env;
 use reel_rpc::KnownMap;
-use reel_types::{Chunks, Cluster, EventLog, Metadata};
+use reel_types::{Analytics, Chunks, Cluster, EventLog, Metadata};
 use tokio::sync::Semaphore;
 
 use error::ApiError;
@@ -43,6 +44,7 @@ struct Gateway {
     cluster: Arc<dyn Cluster>,
     map: Arc<KnownMap>,
     events: Option<Arc<dyn EventLog>>,
+    analytics: Option<Arc<dyn Analytics>>,
     web_page: Arc<WebPage>,
     part_size: u32,
     part_slots: Arc<Semaphore>,
@@ -56,6 +58,8 @@ pub struct Services {
     pub map: Arc<KnownMap>,
     /// Empty if the node runs without an event log. Then nobody counts viewers or plays.
     pub events: Option<Arc<dyn EventLog>>,
+    /// Empty if the cluster has no analytics node. Then nobody can ask for those counts.
+    pub analytics: Option<Arc<dyn Analytics>>,
 }
 
 /// Every part of an upload but the last must have exactly `part_size` bytes.
@@ -66,6 +70,7 @@ pub fn router(env: Env, services: Services, web_page: WebPage, part_size: u32) -
         cluster,
         map,
         events,
+        analytics,
     } = services;
     Router::new()
         .route("/v1/uploads", post(uploads::open))
@@ -85,7 +90,10 @@ pub fn router(env: Env, services: Services, web_page: WebPage, part_size: u32) -
             "/v1/videos/{id}/events",
             post(reports::receive).layer(DefaultBodyLimit::max(reports::MOST_BYTES)),
         )
+        .route("/v1/videos/{id}/replays", get(analytics::replays))
         .route("/v1/cluster", get(cluster::show))
+        .route("/v1/cluster/viewers", get(analytics::viewers))
+        .route("/v1/cluster/events", get(analytics::timeline))
         .route("/readyz", get(readiness::show))
         .fallback(web_page::show)
         .method_not_allowed_fallback(async || ApiError::WrongMethod)
@@ -96,6 +104,7 @@ pub fn router(env: Env, services: Services, web_page: WebPage, part_size: u32) -
             cluster,
             map,
             events,
+            analytics,
             web_page: Arc::new(web_page),
             part_size,
             part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),

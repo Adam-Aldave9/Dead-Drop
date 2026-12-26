@@ -11,9 +11,7 @@ use reel_types::{
 };
 use tracing::debug;
 
-use crate::{
-    BODY_TIME, Gateway, error::ApiError, events::session, hls::planned, playlists::segment_count,
-};
+use crate::{BODY_TIME, Gateway, error::ApiError, events::session};
 
 pub(crate) const MOST_BYTES: usize = 16 * 1024;
 
@@ -30,9 +28,7 @@ pub(crate) async fn receive(
     if events.len() > MOST_REPORTED_EVENTS {
         return Err(ApiError::TooManyEvents);
     }
-    let record = gateway.processing(video_id).await?;
-    let count = planned(&record).and_then(segment_count);
-    let count = count.ok_or(ApiError::NothingToStream)?;
+    let count = gateway.segment_count(video_id).await?;
     let mut segments = events.iter().flat_map(segments);
     if let Some(unknown) = segments.find(|&segment| segment as usize >= count) {
         return Err(ApiError::NoSuchSegment(unknown));

@@ -1367,6 +1367,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "reel-analytics"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "proptest",
+ "redb",
+ "reel-env",
+ "reel-events",
+ "reel-rpc",
+ "reel-sim",
+ "reel-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "turmoil",
+]
+
+[[package]]
 name = "reel-cli"
 version = "0.1.0"
 dependencies = [

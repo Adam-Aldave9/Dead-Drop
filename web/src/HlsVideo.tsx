@@ -7,7 +7,7 @@ import { notePosition, type Position } from "./position";
 import { Problem } from "./Problem";
 import { reportPlayback } from "./reportPlayback";
 
-/** Much more would hide a lost node, and viewers could not be counted by their requests. */
+/** Much more would hide a lost node. */
 const BUFFER_SECONDS = 12;
 /** Picture and sound share one count: 10 seconds if both fail, and up to 30 if only one does. */
 const MOST_RETRIES = 20;

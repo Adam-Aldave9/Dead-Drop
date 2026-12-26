@@ -1389,6 +1389,7 @@ name = "reel-env"
 version = "0.1.0"
 dependencies = [
  "rand 0.10.5",
+ "redb",
  "reel-types",
  "tempfile",
  "thiserror",

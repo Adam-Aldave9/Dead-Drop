@@ -1,6 +1,5 @@
 //! Video manifests and the rules for changing them.
 
-mod backend;
 mod raft;
 mod state;
 

@@ -1,14 +1,18 @@
+//! Databases of redb on the disk of the environment.
+
 use std::{io::ErrorKind, path::Path};
 
 use redb::{BackendError, Database, StorageBackend, WriteTransaction};
-use reel_env::{Disk, File};
 
-/// Most of a log is read once, at start, so there is little to gain from redb's default of 1 GiB.
+use crate::{Disk, File};
+
+/// Most of a database is read once, at start, so there is little to gain from redb's default of
+/// 1 GiB.
 const CACHE_SIZE: usize = 16 * 1024 * 1024;
 
 /// Opens a database, or creates it with what `fill` writes. It then has all of that or does
 /// not exist.
-pub(crate) fn open(
+pub fn open(
     disk: &dyn Disk,
     folder: &Path,
     name: &str,
@@ -54,7 +58,7 @@ fn open_file(file: Box<dyn File>) -> Result<Database, redb::DatabaseError> {
         .create_with_backend(Backend(file))
 }
 
-/// Runs redb on a `reel-env` disk. It cannot lock the file, so the data directory has a lock.
+/// Runs redb on a [`Disk`]. It cannot lock the file, so the data directory has a lock.
 #[derive(Debug)]
 struct Backend(Box<dyn File>);
 

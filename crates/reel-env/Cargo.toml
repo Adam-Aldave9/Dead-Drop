@@ -8,11 +8,14 @@ version.workspace = true
 workspace = true
 
 [features]
+# Adds databases on the disk.
+redb = ["dep:redb"]
 # Adds the simulated versions and changes nothing else.
 sim = ["dep:turmoil"]
 
 [dependencies]
 rand.workspace = true
+redb = { workspace = true, optional = true }
 reel-types.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process"] }

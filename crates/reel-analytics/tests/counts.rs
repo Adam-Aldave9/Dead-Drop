@@ -40,10 +40,6 @@ fn start() -> Timestamp {
     Timestamp::from_millis(1_800_000_000_000)
 }
 
-fn window_of(time: Timestamp) -> TimeWindow {
-    TimeWindow::new(time.as_millis() / 10_000)
-}
-
 fn video(id: u8) -> VideoId {
     VideoId::from_bytes([id; 16])
 }
@@ -285,7 +281,7 @@ fn a_node_decides_nothing_before_it_has_caught_up_in_every_partition() {
     assert_eq!(read(FIRST, 60, tick(1)), []);
     assert_eq!(read(other, 60, tick(9)), []);
     let hot = read(other, 61, tick(1));
-    let window = window_of(start().saturating_add(SECOND * 50));
+    let window = TimeWindow::of(start().saturating_add(SECOND * 50));
     let expected = Decision {
         video: video(0),
         heat: Heat::Hot,
@@ -338,7 +334,7 @@ fn no_decision_has_a_window_that_the_nodes_own_clock_does_not_confirm() {
     node.watch(3, SECOND * 20);
     assert_eq!(node.decisions(&[]), []);
     node.watch(3, SECOND * 10);
-    let window = window_of(right.saturating_add(SECOND * 20));
+    let window = TimeWindow::of(right.saturating_add(SECOND * 20));
     let decisions = node.counts.decisions(&none, node.now);
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0].window, window);

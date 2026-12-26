@@ -44,6 +44,13 @@ service Jobs {
   rpc Report(ReportRequest) returns (ReportReply);
 }
 
+// Only the node that counts the events has this. It leaves out what it cannot answer right now.
+service Analytics {
+  rpc CountViewers(CountViewersRequest) returns (CountViewersReply);
+  rpc GetPlays(GetPlaysRequest) returns (GetPlaysReply);
+  rpc GetTimeline(GetTimelineRequest) returns (GetTimelineReply);
+}
+
 // Put and Confirm carry the epoch of the caller's cluster map. A node with a newer map does nothing
 // and returns that map. A node with an older map fetches the newer one first, and so does one that
 // has not heard from the leader since it started. Get needs no such check, because the hash proves
@@ -684,4 +691,42 @@ message HaveReply {
 message StoredChunks {
   // One for each ID, in the same order.
   repeated bool stored = 1;
+}
+
+message CountViewersRequest {
+  repeated bytes video_ids = 1;
+}
+
+message CountViewersReply {
+  Viewers viewers = 1;
+}
+
+message Viewers {
+  // One number for each video of the request, in the same order.
+  repeated uint64 counts = 1;
+}
+
+message GetPlaysRequest {
+  bytes video_id = 1;
+}
+
+message GetPlaysReply {
+  Plays plays = 1;
+}
+
+message Plays {
+  // By segment. Those that nobody has played are missing.
+  map<uint32, uint64> counts = 1;
+}
+
+message GetTimelineRequest {}
+
+message GetTimelineReply {
+  Timeline timeline = 1;
+}
+
+message Timeline {
+  // The oldest first, each in JSON as in the event log. The caller skips those that it does not
+  // know.
+  repeated bytes events = 1;
 }

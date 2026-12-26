@@ -13,7 +13,7 @@ use crate::{
     Thresholds,
     partition::{Place, Viewing},
     viewers::Viewers,
-    window::{self, window_of},
+    window,
 };
 
 /// Nobody can use a decision that is older than this. A newer one than the node's own clock allows
@@ -203,7 +203,7 @@ impl Counts {
         }
         let closed = self.partitions.values().map(Viewing::last_closed);
         let closed: Vec<_> = closed.collect::<Option<_>>()?;
-        let now = window_of(now);
+        let now = TimeWindow::of(now);
         let is_current = |&closed: &TimeWindow| {
             window::since(closed, now).max(window::since(now, closed)) <= MOST_WINDOWS_OFF
         };

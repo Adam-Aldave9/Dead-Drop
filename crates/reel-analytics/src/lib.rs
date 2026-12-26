@@ -10,7 +10,7 @@ mod viewers;
 mod window;
 
 pub use counts::{CountChanges, Counts, Decision};
-pub use node::{AnalyticsNode, NoAnswer};
+pub use node::AnalyticsNode;
 pub use store::{FileError, Saved, Store};
 pub use timeline::{Timeline, TimelineChanges};
 pub use window::WINDOW;

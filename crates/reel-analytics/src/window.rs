@@ -1,12 +1,8 @@
 use std::time::Duration;
 
-use reel_types::{TimeWindow, Timestamp};
+use reel_types::TimeWindow;
 
 pub const WINDOW: Duration = Duration::from_secs(10);
-
-pub(crate) const fn window_of(time: Timestamp) -> TimeWindow {
-    TimeWindow::new(time.as_millis() / 10_000)
-}
 
 pub(crate) const fn next(window: TimeWindow) -> TimeWindow {
     TimeWindow::new(window.get().saturating_add(1))

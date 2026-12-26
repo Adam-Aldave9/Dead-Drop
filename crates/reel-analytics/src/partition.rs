@@ -7,11 +7,7 @@ use std::{
 use reel_types::{Offset, Record, SessionId, TimeWindow, Timestamp, VideoId};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Thresholds,
-    viewers::Viewers,
-    window::{self, window_of},
-};
+use crate::{Thresholds, viewers::Viewers, window};
 
 /// The node writes a tick into every window. If so many are missing, the log was away.
 const MOST_SILENT_WINDOWS: u64 = 3;
@@ -93,13 +89,13 @@ impl Viewing {
     }
 
     fn pass_time(&mut self, time: Timestamp, thresholds: &Thresholds) {
-        let window = window_of(time);
+        let window = TimeWindow::of(time);
         let start = Clock {
             now: time,
             since: window,
         };
         let clock = self.place.clock.get_or_insert(start);
-        let open = window_of(clock.now);
+        let open = TimeWindow::of(clock.now);
         let went_back = time < clock.now && time.abs_diff(clock.now) > MOST_BACK;
         if went_back || window::since(window, open) > MOST_SILENT_WINDOWS + 1 {
             *clock = start;
@@ -152,13 +148,13 @@ impl Viewing {
         self.place.clock.map_or(0, |clock| {
             let last_busy = self.videos.get(&video).and_then(Viewers::last_busy);
             let quiet_from = last_busy.map_or(clock.since, window::next);
-            window::since(window_of(clock.now), quiet_from)
+            window::since(TimeWindow::of(clock.now), quiet_from)
         })
     }
 
     pub fn last_closed(&self) -> Option<TimeWindow> {
         let clock = self.place.clock?;
-        let open = window_of(clock.now);
+        let open = TimeWindow::of(clock.now);
         (open > clock.since).then(|| window::previous(open))
     }
 }

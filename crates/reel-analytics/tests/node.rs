@@ -8,23 +8,27 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    error::Error,
+    future::pending,
+    net::Ipv4Addr,
     path::Path,
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use futures_util::{Stream, stream};
 use reel_analytics::{AnalyticsNode, Thresholds};
 use reel_env::{
-    Env,
+    Connection, Env,
     sim::{Fault, SimDisk},
 };
 use reel_events::{Faults, MemoryLog};
-use reel_rpc::KnownMap;
+use reel_rpc::{KnownMap, RemoteAnalytics, serve_analytics};
 use reel_sim::trace::logged;
 use reel_types::{
-    Change, ClusterEvent, Event, EventLog, EventNumber, Heat, HotList, LogPosition, Logged,
-    Metadata, News, NodeId, Outcome, PlaybackEvent, Processing, Quality, Reply, RequestId,
+    Analytics, Change, ClusterEvent, Event, EventLog, EventNumber, Heat, HotList, LogPosition,
+    Logged, Metadata, News, NodeId, Outcome, PlaybackEvent, Processing, Quality, Reply, RequestId,
     SessionId, StoreError, TimeWindow, Upload, UploadId, Video, VideoId,
 };
 use turmoil::Sim;
@@ -152,6 +156,7 @@ struct World {
     disk: SimDisk,
     shown: Rc<RefCell<Vec<Shown>>>,
     seconds: u64,
+    asked: u32,
 }
 
 impl World {
@@ -214,6 +219,7 @@ impl World {
                     env.disk.sync_dir(Path::new("/"))?;
                 }
                 let map = Arc::new(KnownMap::new(env.clone()));
+                let connections = accept(&env).await;
                 let analytics = AnalyticsNode::new(
                     env.clone(),
                     log,
@@ -222,10 +228,13 @@ impl World {
                     ROOT.into(),
                     thresholds,
                 );
+                let analytics = Arc::new(analytics);
+                let answers = Arc::clone(&analytics) as Arc<_>;
                 tokio::select! {
-                    () = analytics.run() => {}
+                    () = analytics.run(pending()) => {}
                     () = watch(&env, &analytics, &shown) => {}
                     () = hear(&env, &metadata, &map) => {}
+                    served = serve_analytics(connections, answers, pending()) => served?,
                 }
                 Ok(())
             }
@@ -238,6 +247,7 @@ impl World {
             disk,
             shown,
             seconds: 0,
+            asked: 0,
         }
     }
 
@@ -254,6 +264,24 @@ impl World {
     fn restart(&mut self) {
         self.sim.crash("analytics");
         self.sim.bounce("analytics");
+    }
+
+    /// What another node gets within two seconds.
+    fn ask<T: 'static>(
+        &mut self,
+        question: impl AsyncFnOnce(&RemoteAnalytics) -> Result<T, StoreError> + 'static,
+    ) -> Result<T, StoreError> {
+        let answer = Rc::new(RefCell::new(None));
+        let (env, asked) = (Env::simulated(4, SimDisk::new()), Rc::clone(&answer));
+        self.asked += 1;
+        self.sim
+            .client(format!("asker-{}", self.asked), async move {
+                let analytics = RemoteAnalytics::new(env, "analytics:9000")?;
+                *asked.borrow_mut() = Some(question(&analytics).await);
+                Ok(())
+            });
+        self.run(3);
+        answer.take().unwrap()
     }
 
     /// Since the last call.
@@ -291,16 +319,27 @@ fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent
     })
 }
 
+async fn accept(env: &Env) -> impl Stream<Item = Connection> + use<> {
+    let address = (Ipv4Addr::UNSPECIFIED, 9000).into();
+    let listener = env.network.listen(address).await.unwrap();
+    stream::unfold(listener, |listener| async {
+        let (connection, _) = listener.accept().await.unwrap();
+        Some((connection, listener))
+    })
+}
+
 async fn watch(env: &Env, analytics: &AnalyticsNode, shown: &RefCell<Vec<Shown>>) {
     loop {
-        let viewers = analytics.viewers(&[VIDEO, NOBODY_WATCHES]).ok();
+        let viewers = analytics.viewers(vec![VIDEO, NOBODY_WATCHES]);
+        let viewers = viewers.await.unwrap();
         assert!(viewers.as_ref().is_none_or(|viewers| viewers[1] == 0));
-        let plays = analytics.plays(VIDEO).await.ok();
+        let plays = analytics.plays(VIDEO).await.ok().flatten();
+        let cluster_events = analytics.timeline().await.unwrap();
         shown.borrow_mut().push(Shown {
             second: turmoil::sim_elapsed().unwrap().as_secs(),
             viewers: viewers.map(|viewers| viewers[0]),
             plays: plays.map(|plays| plays.values().sum()),
-            cluster_events: analytics.timeline().ok().map(|events| events.len()),
+            cluster_events: cluster_events.map(|events| events.len()),
         });
         env.clock.sleep(SECOND).await;
     }
@@ -444,4 +483,121 @@ fn a_full_hot_list_costs_one_question_in_each_window_and_frees_its_places() {
     world.run(120);
     let hot = world.hot();
     assert!(hot.len() == 1 && !hot.contains(&VIDEO), "{hot:?}");
+}
+
+#[test]
+fn another_node_gets_the_same_answers_or_none() {
+    let mut world = World::new(Thresholds::default());
+    world.run(150);
+    let videos = || vec![NOBODY_WATCHES, VIDEO];
+    let viewers = world.ask(async move |node| node.viewers(videos()).await);
+    assert_eq!(viewers.unwrap(), Some(vec![0, 3]));
+    let plays = world.ask(async |node| node.plays(VIDEO).await);
+    let plays = plays.unwrap().unwrap();
+    assert!(plays.len() >= 30, "{plays:?}");
+    assert!(plays.keys().copied().eq(0..plays.len() as u32));
+    assert!(plays.values().all(|&plays| plays == 3), "{plays:?}");
+    let nothing = world.ask(async |node| node.plays(NOBODY_WATCHES).await);
+    assert_eq!(nothing.unwrap(), Some(BTreeMap::new()));
+    let events = world.ask(async |node| node.timeline().await);
+    let events = events.unwrap().unwrap();
+    assert!(events.len() >= 30, "{events:?}");
+    let positions = events.iter().map(|event| event.number.position.get());
+    assert!(positions.eq(0..events.len() as u64));
+
+    world.log.stop();
+    world.restart();
+    let viewers = world.ask(async move |node| node.viewers(videos()).await);
+    assert_eq!(viewers.unwrap(), None);
+    let still = world.ask(async |node| node.plays(VIDEO).await);
+    assert!(still.unwrap().unwrap().len() >= plays.len());
+
+    world.sim.crash("analytics");
+    let gone = world.ask(async |node| node.timeline().await);
+    assert!(matches!(gone, Err(StoreError::Unavailable(_))), "{gone:?}");
+}
+
+/// Runs a node for this long, while three viewers get two segments a second. If the disk fails, it
+/// does so while the node stops, after this many calls. Then another node goes on from its file.
+fn stop_after(time: Duration, disk_calls: Option<u64>) {
+    let slow = SECOND * 7 / 10;
+    let mut sim = reel_sim::builder(1)
+        .simulation_duration(SECOND * 60)
+        .build();
+    sim.client("node", async move {
+        let disk = SimDisk::new();
+        let env = |seed| Env::simulated(seed, disk.clone()).with_busy_threads(slow);
+        env(1).disk.create_dir(Path::new(ROOT))?;
+        env(1).disk.sync_dir(Path::new("/"))?;
+        let faults = Faults {
+            longest_delay: SECOND / 5,
+            ..Faults::default()
+        };
+        let log = Arc::new(MemoryLog::new(Env::simulated(2, SimDisk::new()), faults));
+        let clock = env(1).clock;
+        let start = |env: Env| {
+            let map = Arc::new(KnownMap::new(env.clone()));
+            let metadata = Arc::<HotVideos>::default();
+            let log = Arc::clone(&log) as Arc<_>;
+            AnalyticsNode::new(env, log, metadata, map, ROOT.into(), FEW)
+        };
+        let count = async |node: &AnalyticsNode| {
+            let plays = node.plays(VIDEO).await.unwrap().unwrap();
+            plays.values().sum::<u64>()
+        };
+
+        let sent = Cell::new(0);
+        let send = async {
+            for segment in 0.. {
+                for event in events_of(VIDEO, segment) {
+                    log.offer(PlaybackEvent::TOPIC, event.target(), event.to_bytes()?);
+                }
+                sent.set(sent.get() + u64::from(VIEWERS));
+                clock.sleep(SECOND / 2).await;
+            }
+            Ok::<_, Box<dyn Error>>(())
+        };
+        let before = Cell::new(0);
+        let shutdown = async {
+            clock.sleep(time - SECOND / 5).await;
+            before.set(sent.get());
+            clock.sleep(SECOND / 5).await;
+            if let Some(calls) = disk_calls {
+                disk.break_after(calls, Fault::Stop);
+            }
+        };
+        let node = start(env(3));
+        tokio::select! {
+            () = node.run(shutdown) => {}
+            sent = send => sent?,
+        }
+        if disk_calls.is_none() {
+            let saved = count(&node).await;
+            assert!((before.get()..=sent.get()).contains(&saved), "{saved}");
+        }
+        drop(node);
+        disk.repair();
+
+        let node = start(env(4));
+        node.run(clock.sleep(SECOND * 15)).await;
+        assert_eq!(count(&node).await, sent.get());
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+#[test]
+fn a_clean_stop_saves_the_last_counts() {
+    for time in (12_000..15_000).step_by(130) {
+        stop_after(Duration::from_millis(time), None);
+    }
+}
+
+#[test]
+fn a_disk_that_fails_during_the_stop_costs_no_plays_and_repeats_none() {
+    for time in (12_000..14_000).step_by(410) {
+        for calls in 0..15 {
+            stop_after(Duration::from_millis(time), Some(calls));
+        }
+    }
 }

@@ -5,7 +5,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_cli::{Load, LoadError, Stall, StatusError, WatchError, load, summary};
+use reel_cli::{Crowd, Load, LoadError, Stall, StatusError, WatchError, load, summary};
 use reel_types::{
     SessionId, Timestamp, VideoId,
     api::{PlaybackReport, PlayerEvent, VideoInfo, VideoList},
@@ -40,15 +40,31 @@ fn library() -> BTreeMap<String, Bytes> {
     files
 }
 
+/// All start within five seconds, and each plays the video once.
 async fn start(
     name: &str,
     viewers: u32,
     faults: Faults,
 ) -> (Result<Load, LoadError>, Vec<Request>) {
+    start_crowd(name, crowd(viewers, 5, None), faults).await
+}
+
+fn crowd(viewers: u32, over: u64, length: Option<Duration>) -> Crowd {
+    Crowd {
+        viewers: NonZeroU32::new(viewers).unwrap(),
+        over: Duration::from_secs(over),
+        length,
+    }
+}
+
+async fn start_crowd(
+    name: &str,
+    crowd: Crowd,
+    faults: Faults,
+) -> (Result<Load, LoadError>, Vec<Request>) {
     let (env, site) = Site::start(library(), faults);
     let gateways = "http://a:1,http://b:1".parse().unwrap();
-    let viewers = NonZeroU32::new(viewers).unwrap();
-    let loading = load(env.clone(), gateways, name, viewers);
+    let loading = load(env.clone(), gateways, name, crowd);
     let result = env.timeout(LENGTH * 10, loading).await.unwrap();
     (result, site.requests())
 }
@@ -202,6 +218,103 @@ async fn a_viewer_that_gives_up_tells_what_it_has_seen() {
     let reason = "viewers that gave up: 1 (the video stopped, because the server no longer sends \
                   it: the server answered 500";
     assert!(text.contains(reason), "{text}");
+}
+
+/// The video takes a minute. The first viewer starts at once and the second after five seconds.
+#[tokio::test(start_paused = true)]
+async fn a_new_viewer_takes_the_place_of_each_one_that_reaches_the_end() {
+    let length = Duration::from_secs(150);
+    let (load, requests) = start_crowd("talk", crowd(2, 10, Some(length)), |_, _, _| None).await;
+    let load = load.unwrap();
+    for viewer in &load.viewers {
+        assert_eq!(viewer.stalls, []);
+        assert!(viewer.problem.is_none() && viewer.unreported.is_none());
+    }
+    let mut counts: Vec<_> = load.viewers.iter().map(|viewer| viewer.plays).collect();
+    counts.sort();
+    assert_eq!(counts, [5, 5, 10, 10, 10, 10]);
+    let text = summary(&load);
+    let expected = "6 viewers of talk, 2 at a time\nsegments played: 50\nstalls: 0\n";
+    assert!(text.starts_with(expected), "{text}");
+    assert_eq!(plays(requests.iter().filter(is_report)).len(), 50);
+
+    let mut sessions = BTreeMap::new();
+    for request in &requests {
+        if let Some(session) = &request.session {
+            let of_session = sessions.entry(session).or_insert_with(Vec::new);
+            of_session.push(request);
+        }
+    }
+    let mut viewers: Vec<_> = sessions.into_values().collect();
+    viewers.sort_by_key(|requests| requests[0].at);
+    let expected = [(0, 10), (5, 10), (60, 10), (65, 10), (120, 5), (125, 5)];
+    assert_eq!(viewers.len(), expected.len());
+    for (requests, (start, played)) in viewers.into_iter().zip(expected) {
+        assert_close(requests[0].at, Duration::from_secs(start));
+        let reports = requests.iter().copied().filter(is_report);
+        assert_eq!(plays(reports), (0..played).collect::<Vec<_>>());
+        let last = requests.last().unwrap();
+        assert!(is_report(last));
+        let left = Duration::from_secs(start) + LENGTH;
+        assert_close(last.at, left.min(length));
+    }
+}
+
+/// Its second report is on the way from 23 to 26 seconds, and the fifth segment starts at 24.
+#[tokio::test(start_paused = true)]
+async fn nothing_plays_on_once_a_viewer_has_left() {
+    let silent: Faults = |_, path, _| path.ends_with("/events").then_some(Fault::Silent);
+    let length = Duration::from_millis(23_500);
+    let (load, requests) = start_crowd("talk", crowd(1, 5, Some(length)), silent).await;
+    let load = load.unwrap();
+    let [viewer] = &load.viewers[..] else {
+        panic!("{:?}", load.viewers);
+    };
+    assert_eq!((viewer.plays, &*viewer.stalls), (4, &[][..]));
+    assert!(viewer.problem.is_none());
+    assert_eq!(viewer.unreported.as_ref().unwrap().plays, 4);
+    let reports = || requests.iter().filter(is_report);
+    assert_eq!(plays(reports()), [0, 1, 2, 3]);
+    let times: Vec<_> = reports().map(|report| report.at).collect();
+    assert_eq!(times.len(), 2, "{times:?}");
+}
+
+/// The video stands still from 24 seconds on.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_that_leaves_during_a_stall_has_not_given_up() {
+    let silent: Faults =
+        |_, path, at| (path.contains("720p") && at.as_secs() >= 10).then_some(Fault::Silent);
+    let length = Duration::from_secs(27);
+    let (load, requests) = start_crowd("talk", crowd(1, 5, Some(length)), silent).await;
+    let load = load.unwrap();
+    assert_eq!((load.viewers.len(), load.gave_up().count()), (1, 0));
+    let [Stall { at, lasted }] = load.viewers[0].stalls[..] else {
+        panic!("{:?}", load.viewers);
+    };
+    assert_eq!(at, Duration::from_secs(24));
+    assert_close(lasted, Duration::from_secs(3));
+    let reports = requests.iter().filter(is_report);
+    let stalls = reports.flat_map(events).filter_map(|event| match event {
+        PlayerEvent::Stall { segment, .. } => Some(segment),
+        PlayerEvent::Play { .. } | PlayerEvent::Seek { .. } => None,
+    });
+    assert_eq!(stalls.collect::<Vec<_>>(), [3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_takes_the_place_of_a_viewer_that_gives_up() {
+    let broken: Faults = |_, path, _| path.contains("/hls/").then_some(Fault::Refused(500));
+    let (load, _) = start_crowd("talk", crowd(2, 5, Some(LENGTH * 5)), broken).await;
+    let load = load.unwrap();
+    assert_eq!((load.viewers.len(), load.gave_up().count()), (2, 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_leaves_before_all_have_started() {
+    let length = Some(Duration::from_secs(4));
+    let (load, requests) = start_crowd("talk", crowd(2, 5, length), |_, _, _| None).await;
+    assert!(matches!(load, Err(LoadError::TooShort)));
+    assert!(requests.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

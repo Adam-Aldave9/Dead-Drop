@@ -15,6 +15,6 @@ pub use error::{
     InvalidPlaylist, LoadError, PutError, Refusal, RequestError, StatusError, WatchError,
 };
 pub use gateway::{Gateway, Gateways, InvalidGateway};
-pub use load::{Load, Viewed, load, summary};
+pub use load::{Crowd, Load, Viewed, load, summary};
 pub use put::{Progress, Uploaded, put};
 pub use watch::{Stall, Watched, watch};

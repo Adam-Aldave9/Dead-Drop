@@ -75,20 +75,26 @@ fn a_node_that_cannot_be_reached_is_reported() {
 
 #[test]
 fn a_load_that_cannot_start_is_reported() {
-    let load = |viewers| {
-        let arguments = ["load", "talk", "--viewers", viewers, "--gateway", NOBODY];
+    let load = |settings: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reel"));
-        let output = command.args(arguments).output().unwrap();
+        command.args(["load", "talk", "--gateway", NOBODY]);
+        let output = command.args(settings).output().unwrap();
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         String::from_utf8(output.stderr).unwrap()
     };
-    let message = load("2");
+    let message = load(&["--viewers", "2", "--over", "0s", "--for", "1m"]);
     assert!(message.contains("cannot watch talk"), "{message}");
     assert!(message.contains("cannot list the videos"), "{message}");
     assert!(message.contains("cannot reach the server"), "{message}");
-    let message = load("0");
+    let message = load(&["--viewers", "0"]);
     assert!(message.contains("--viewers"), "{message}");
+    let message = load(&["--for", "4s"]);
+    assert!(message.contains("before all viewers have"), "{message}");
+    for time in ["5", "m", "-5s", "1.5m", "2h", "18446744073709551615m"] {
+        let message = load(&[&format!("--for={time}")]);
+        assert!(message.contains("for example 90s or 2m"), "{message}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

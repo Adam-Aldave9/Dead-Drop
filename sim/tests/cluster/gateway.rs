@@ -1,7 +1,7 @@
 //! The storage and gateway roles, for the runs that upload videos.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     error::Error,
     ffi::OsStr,
@@ -17,12 +17,12 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_gateway::{Services, WebPage};
+use reel_gateway::{Mistake, Services, WebPage};
 use reel_rpc::{ClusterChunks, KnownMap};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
-    Change, ChunkId, Metadata, Object, Outcome, Processing, Reply, RequestId, Upload, UploadId,
-    Video, VideoId,
+    Change, ChunkId, EventLog, Metadata, Object, Outcome, Processing, Reply, RequestId, Upload,
+    UploadId, Video, VideoId,
 };
 
 use crate::nodes::Group;
@@ -36,6 +36,9 @@ pub type Proposals = Arc<Mutex<Vec<Object>>>;
 
 pub struct Gateway {
     pub proposals: Proposals,
+    /// Where it says what it sends to viewers.
+    pub events: RefCell<Option<Arc<dyn EventLog>>>,
+    pub mistake: Cell<Option<Mistake>>,
     part_size: u32,
     /// The good chunk files that the node had when it last started. Empty until it has looked.
     intact: RefCell<Option<BTreeSet<ChunkId>>>,
@@ -47,6 +50,8 @@ impl Gateway {
     pub fn new(proposals: Proposals, part_size: u32) -> Self {
         Self {
             proposals,
+            events: RefCell::default(),
+            mistake: Cell::default(),
             part_size,
             intact: RefCell::default(),
             clients: RefCell::default(),
@@ -103,18 +108,19 @@ impl Gateway {
             metadata,
             proposals: Arc::clone(&self.proposals),
         };
-        let router = reel_gateway::router(
+        let router = reel_gateway::router_with_mistake(
             env.clone(),
             Services {
                 chunks,
                 metadata: Arc::new(metadata),
                 cluster,
                 map,
-                events: None,
+                events: self.events.borrow().clone(),
                 analytics: None,
             },
             WebPage::default(),
             self.part_size,
+            self.mistake.get(),
         );
         tokio::spawn(axum::serve(listener, router).into_future());
         Ok(())

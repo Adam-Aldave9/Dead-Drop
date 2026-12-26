@@ -75,6 +75,7 @@ pub fn all_chunks() -> BTreeSet<ChunkId> {
 pub struct Planted {
     pub in_sweep: Option<Mistake>,
     pub in_list: Option<reel_meta::Mistake>,
+    pub in_gateway: Option<reel_gateway::Mistake>,
 }
 
 impl Planted {
@@ -82,12 +83,15 @@ impl Planted {
         let Ok(name) = env::var("REEL_MISTAKE") else {
             return Self::default();
         };
+        let in_gateway = (name == "wait_for_log").then_some(reel_gateway::Mistake::WaitForLog);
         let name = serde_json::Value::from(name);
         let planted = Self {
             in_sweep: serde_json::from_value(name.clone()).ok(),
             in_list: serde_json::from_value(name.clone()).ok(),
+            in_gateway,
         };
-        let is_known = planted.in_sweep.is_some() || planted.in_list.is_some();
+        let is_known =
+            planted.in_sweep.is_some() || planted.in_list.is_some() || planted.in_gateway.is_some();
         assert!(is_known, "there is no mistake {name}");
         planted
     }

@@ -63,13 +63,16 @@ pub(crate) async fn file(
     if let (Track::Picture(quality), File::Segment { number }) = (track, file)
         && let (Some(session), Ok(segment)) = (session(&headers), number.try_into())
     {
-        gateway.offer(&PlaybackEvent::SegmentSent {
+        let event = PlaybackEvent::SegmentSent {
             video: id,
             session,
             segment,
             quality,
             node: copy.node,
-        });
+        };
+        #[cfg(feature = "sim")]
+        gateway.wait_for_log(&event).await;
+        gateway.offer(&event);
     }
     let media_type = match track {
         Track::Sound => "audio/mp4",

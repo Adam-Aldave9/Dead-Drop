@@ -50,6 +50,7 @@ use crate::{
     },
     leases::Workers,
     outbox::AllEvents,
+    run_log::RunLog,
     sweep::Copies,
     uploads::FOREVER,
 };
@@ -697,6 +698,7 @@ pub struct Cluster {
     anything_committed: bool,
     pub copies: Option<Copies>,
     pub workers: Option<Workers>,
+    log: Option<Arc<RunLog>>,
     pub all_events: Option<Rc<RefCell<AllEvents>>>,
 }
 
@@ -832,6 +834,7 @@ impl Cluster {
             anything_committed: false,
             copies: None,
             workers: None,
+            log: None,
             all_events: None,
         }
     }
@@ -853,6 +856,14 @@ impl Cluster {
         let twin = Rc::new(twin);
         Self::start_node(sim, &twin);
         twin
+    }
+
+    /// All gateways say there what they send. Call this before the first step.
+    pub fn use_log(&mut self, log: &Arc<RunLog>) {
+        self.log = Some(Arc::clone(log));
+        for gateway in self.nodes.iter().filter_map(|node| node.gateway.as_ref()) {
+            gateway.events.replace(Some(Arc::clone(log) as Arc<_>));
+        }
     }
 
     /// Call this before the first step.
@@ -892,7 +903,9 @@ impl Cluster {
             | Event::Stop { .. }
             | Event::Join { .. }
             | Event::FillDisk { .. }
-            | Event::HideFromLeader { .. } => true,
+            | Event::HideFromLeader { .. }
+            | Event::StartLog
+            | Event::StopLog => true,
         };
         let mut nodes = self.nodes.iter();
         let has_none_to_come = nodes.all(|node| node.damage.borrow().is_empty());
@@ -983,6 +996,8 @@ impl Cluster {
                     self.cuts.push(Cut { links, until });
                 }
             }
+            Event::StartLog => self.log.as_ref().unwrap().start(),
+            Event::StopLog => self.log.as_ref().unwrap().stop(),
         }
         if has_happened
             && fault.event.is_permanent()
@@ -990,7 +1005,10 @@ impl Cluster {
         {
             copies.expect_a_loss(sim.elapsed());
         }
-        self.set_links(sim);
+        // This also sets the usual delay, which is another one before the first fault.
+        if !fault.event.is_about_the_log() {
+            self.set_links(sim);
+        }
         has_happened
     }
 

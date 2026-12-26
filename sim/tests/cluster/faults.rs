@@ -95,6 +95,11 @@ pub enum Event {
         #[serde(with = "millis")]
         lasts: Duration,
     },
+    /// From now on, every node that uses the event log reaches it. In a run with neither this nor
+    /// `StopLog`, there is no log at all.
+    StartLog,
+    /// From now on, no node reaches it.
+    StopLog,
 }
 
 impl Event {
@@ -111,7 +116,9 @@ impl Event {
             | Self::Stop { .. }
             | Self::Join { .. }
             | Self::FillDisk { .. }
-            | Self::HideFromLeader { .. } => false,
+            | Self::HideFromLeader { .. }
+            | Self::StartLog
+            | Self::StopLog => false,
         }
     }
 
@@ -128,8 +135,16 @@ impl Event {
             | Self::Remove { node }
             | Self::FillDisk { node, .. }
             | Self::HideFromLeader { node, .. } => Some(*node),
-            Self::Split { .. } | Self::Delay { .. } | Self::PassTime(_) => None,
+            Self::Split { .. }
+            | Self::Delay { .. }
+            | Self::PassTime(_)
+            | Self::StartLog
+            | Self::StopLog => None,
         }
+    }
+
+    pub fn is_about_the_log(&self) -> bool {
+        matches!(self, Self::StartLog | Self::StopLog)
     }
 }
 
@@ -157,7 +172,9 @@ impl Fault {
                 Event::Damage { .. }
                 | Event::PassTime(_)
                 | Event::Join { .. }
-                | Event::Remove { .. } => Duration::ZERO,
+                | Event::Remove { .. }
+                | Event::StartLog
+                | Event::StopLog => Duration::ZERO,
             }
     }
 }
@@ -342,8 +359,43 @@ pub fn with_a_bad_disk(faults: &[Fault]) -> Option<NodeId> {
         | Event::Join { .. }
         | Event::Remove { .. }
         | Event::FillDisk { .. }
-        | Event::HideFromLeader { .. } => None,
+        | Event::HideFromLeader { .. }
+        | Event::StartLog
+        | Event::StopLog => None,
     })
+}
+
+/// For half of the seeds. The log always works, is away from the start, stops halfway for good, or
+/// comes and goes, each for one of eight seeds in a row.
+pub fn draw_log(seed: u64) -> Option<Vec<Fault>> {
+    let dice = Dice::new(seed.rotate_left(52));
+    let start = |at| Fault {
+        at,
+        event: Event::StartLog,
+    };
+    let stop = |at| Fault {
+        at,
+        event: Event::StopLog,
+    };
+    match seed % 8 {
+        0 => Some(vec![start(Duration::ZERO)]),
+        1 => Some(vec![stop(Duration::ZERO)]),
+        2 => {
+            let halfway = dice.millis(8_000..18_000);
+            Some(vec![start(Duration::ZERO), stop(halfway)])
+        }
+        3 => {
+            let mut changes = vec![start(Duration::ZERO)];
+            let mut at = dice.millis(2_000..6_000);
+            while at < LAST {
+                let back = at + dice.millis(500..5_000);
+                changes.extend([stop(at), start(back)]);
+                at = back + dice.millis(500..5_000);
+            }
+            Some(changes)
+        }
+        _ => None,
+    }
 }
 
 fn draw_events(dice: &Dice, nodes: &[NodeId], away: u64, wrong_clock: NodeId) -> Vec<Event> {

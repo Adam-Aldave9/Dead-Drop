@@ -22,6 +22,7 @@ mod playback;
 mod remote_reads;
 mod repair;
 mod rules;
+mod run_log;
 mod stand_ins;
 mod sweep;
 mod uploads;

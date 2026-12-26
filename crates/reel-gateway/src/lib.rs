@@ -6,6 +6,8 @@ mod cluster;
 mod error;
 mod events;
 mod hls;
+#[cfg(feature = "sim")]
+mod mistake;
 mod playback;
 mod playlists;
 mod range;
@@ -28,6 +30,8 @@ use reel_types::{Analytics, Chunks, Cluster, EventLog, Metadata};
 use tokio::sync::Semaphore;
 
 use error::ApiError;
+#[cfg(feature = "sim")]
+pub use mistake::Mistake;
 pub use web_page::{WebPage, WebPageError};
 
 /// More uploads than this wait for their turn.
@@ -48,6 +52,8 @@ struct Gateway {
     web_page: Arc<WebPage>,
     part_size: u32,
     part_slots: Arc<Semaphore>,
+    #[cfg(feature = "sim")]
+    mistake: Option<Mistake>,
 }
 
 /// What the gateway needs from the rest of the node.
@@ -62,16 +68,54 @@ pub struct Services {
     pub analytics: Option<Arc<dyn Analytics>>,
 }
 
+impl Gateway {
+    fn new(env: Env, services: Services, web_page: WebPage, part_size: u32) -> Self {
+        let Services {
+            chunks,
+            metadata,
+            cluster,
+            map,
+            events,
+            analytics,
+        } = services;
+        Self {
+            env,
+            chunks,
+            metadata,
+            cluster,
+            map,
+            events,
+            analytics,
+            web_page: Arc::new(web_page),
+            part_size,
+            part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),
+            #[cfg(feature = "sim")]
+            mistake: None,
+        }
+    }
+}
+
 /// Every part of an upload but the last must have exactly `part_size` bytes.
 pub fn router(env: Env, services: Services, web_page: WebPage, part_size: u32) -> Router {
-    let Services {
-        chunks,
-        metadata,
-        cluster,
-        map,
-        events,
-        analytics,
-    } = services;
+    routes(Gateway::new(env, services, web_page, part_size))
+}
+
+/// The same for a gateway that makes this mistake, if any.
+#[cfg(feature = "sim")]
+pub fn router_with_mistake(
+    env: Env,
+    services: Services,
+    web_page: WebPage,
+    part_size: u32,
+    mistake: Option<Mistake>,
+) -> Router {
+    routes(Gateway {
+        mistake,
+        ..Gateway::new(env, services, web_page, part_size)
+    })
+}
+
+fn routes(gateway: Gateway) -> Router {
     Router::new()
         .route("/v1/uploads", post(uploads::open))
         .route("/v1/uploads/{id}/parts/{n}", put(uploads::store_part))
@@ -97,16 +141,5 @@ pub fn router(env: Env, services: Services, web_page: WebPage, part_size: u32) -
         .route("/readyz", get(readiness::show))
         .fallback(web_page::show)
         .method_not_allowed_fallback(async || ApiError::WrongMethod)
-        .with_state(Gateway {
-            env,
-            chunks,
-            metadata,
-            cluster,
-            map,
-            events,
-            analytics,
-            web_page: Arc::new(web_page),
-            part_size,
-            part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),
-        })
+        .with_state(gateway)
 }

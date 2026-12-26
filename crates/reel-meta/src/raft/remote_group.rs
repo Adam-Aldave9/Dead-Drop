@@ -227,7 +227,8 @@ impl RemoteGroup {
             | Outcome::HeatSet
             | Outcome::OutdatedWindow
             | Outcome::HotListFull
-            | Outcome::WindowAhead => {}
+            | Outcome::WindowAhead
+            | Outcome::EventsMarked => {}
         }
         Ok(answer.value)
     }

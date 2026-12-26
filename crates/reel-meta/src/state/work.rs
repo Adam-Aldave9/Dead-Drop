@@ -5,9 +5,11 @@ use std::{collections::BTreeMap, sync::Arc};
 use reel_types::{
     Encoded, FailedJob, Job, JobId, JobOutput, LeaseToken, LogPosition, MOST_JOBS, ObjectId,
     Outcome, Plan, Planned, Processing, Progress, Quality, RequeueReason, Task, Timestamp,
-    ToolVersion, Version, WorkerId,
+    ToolVersion, Version, VersionNumber, VideoEvent, WorkerId,
 };
 use serde::{Deserialize, Serialize};
+
+use super::outbox::Outbox;
 
 const MOST_RETRIES: u32 = 3;
 const MOST_LOSSES: u32 = 10;
@@ -223,6 +225,7 @@ impl Work {
         token: LeaseToken,
         output: JobOutput,
         next_jobs: Vec<Job>,
+        outbox: &mut Outbox,
     ) -> Outcome {
         let Some(queued) = self.queue.get(&job_id) else {
             return Outcome::LeaseOver;
@@ -231,13 +234,16 @@ impl Work {
         if !leases.any(|lease| lease.token == token && lease.deadline > now) {
             return Outcome::LeaseOver;
         }
-        let Some(record) = self.records.get_mut(&queued.job.original) else {
+        let original = queued.job.original;
+        let Some(record) = self.records.get_mut(&original) else {
             return Outcome::LeaseOver;
         };
         if !fits(&queued.job.task, &record.progress, &output, &next_jobs) {
             return Outcome::OutputRefused;
         }
-        store(Arc::make_mut(record), &queued.job.task, output);
+        if let Some(event) = store(original, Arc::make_mut(record), &queued.job.task, output) {
+            outbox.add((position, now), event);
+        }
         self.queue.remove(&job_id);
         for job in next_jobs {
             self.enqueue(position, job);
@@ -245,12 +251,15 @@ impl Work {
         Outcome::JobCompleted
     }
 
+    /// `at` is the position and the time of the entry.
     pub(super) fn requeue(
         &mut self,
+        at: (LogPosition, Timestamp),
         job_id: JobId,
         token: LeaseToken,
         reason: RequeueReason,
         not_before: Timestamp,
+        outbox: &mut Outbox,
     ) -> Outcome {
         let Some(queued) = self.queue.get_mut(&job_id) else {
             return Outcome::LeaseOver;
@@ -273,9 +282,12 @@ impl Work {
         if let Some(QueuedJob { job, .. }) = self.queue.remove(&job_id)
             && let Some(record) = self.records.get_mut(&job.original)
         {
-            let record = Arc::make_mut(record);
+            let (original, record) = (job.original, Arc::make_mut(record));
             record.failed.insert(job_id, FailedJob { job, reason });
-            publish(record);
+            outbox.add(at, VideoEvent::ProcessingFailed { original });
+            if let Some(version) = publish(record) {
+                outbox.add(at, VideoEvent::VersionPublished { original, version });
+            }
         }
         Outcome::JobFailed
     }
@@ -328,7 +340,12 @@ fn is_carried_out_by(plan: &Plan, jobs: &[Job]) -> bool {
     count <= MOST_JOBS && u64::try_from(jobs.len()) == Ok(count)
 }
 
-fn store(record: &mut Processing, task: &Task, output: JobOutput) {
+fn store(
+    original: ObjectId,
+    record: &mut Processing,
+    task: &Task,
+    output: JobOutput,
+) -> Option<VideoEvent> {
     match output {
         JobOutput::Planned(plan) => {
             record.progress = Progress::Planned(Planned {
@@ -337,13 +354,18 @@ fn store(record: &mut Processing, task: &Task, output: JobOutput) {
                 parts: BTreeMap::new(),
                 versions: BTreeMap::new(),
             });
+            None
         }
-        JobOutput::Refused(reason) => record.progress = Progress::Refused(reason),
+        JobOutput::Refused(reason) => {
+            record.progress = Progress::Refused(reason);
+            Some(VideoEvent::ProcessingFailed { original })
+        }
         JobOutput::Encoded(encoded) => {
             if let Progress::Planned(planned) = &mut record.progress {
                 keep(planned, task, encoded);
             }
-            publish(record);
+            let version = publish(record)?;
+            Some(VideoEvent::VersionPublished { original, version })
         }
     }
 }
@@ -361,15 +383,15 @@ fn keep(planned: &mut Planned, task: &Task, encoded: Encoded) {
 
 /// Publishes the next version if there is more to play than in the last one. All sizes wait for the
 /// sound, unless there will be none.
-fn publish(record: &mut Processing) {
+fn publish(record: &mut Processing) -> Option<VersionNumber> {
     let Progress::Planned(planned) = &mut record.progress else {
-        return;
+        return None;
     };
     let mut failed = record.failed.values().map(|failed| &failed.job.task);
     let has_sound = planned.sound.is_some();
     let is_silent = planned.plan.sound_bitrate.is_none();
     if !has_sound && !is_silent && !failed.any(|task| matches!(task, Task::Sound { .. })) {
-        return;
+        return None;
     }
     let is_complete = |quality: &Quality| {
         let parts = planned.parts.get(quality);
@@ -382,8 +404,9 @@ fn publish(record: &mut Processing) {
     };
     let last = planned.versions.last_key_value();
     if version.qualities.is_empty() || last.is_some_and(|(_, last)| *last == version) {
-        return;
+        return None;
     }
     let number = last.map(|(number, _)| *number).unwrap_or_default().next();
     planned.versions.insert(number, version);
+    Some(number)
 }

@@ -19,8 +19,8 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_types::{
-    AnalyticsId, ClusterEvent, Event, EventNumber, Heat, LogPosition, Logged, NodeId, Offset,
-    Partition, PlaybackEvent, Quality, Record, SessionId, Timestamp, VideoId,
+    AnalyticsId, ClusterEvent, ClusterId, Event, EventNumber, Heat, LogPosition, Logged, NodeId,
+    Offset, Partition, PlaybackEvent, Quality, Record, SessionId, Timestamp, VideoId,
 };
 
 const ROOT: &str = "/data";
@@ -73,6 +73,8 @@ struct Log {
     now: Duration,
     playback: [Vec<Record>; 2],
     cluster: Vec<Record>,
+    metadata_lost: u8,
+    metadata_began: Duration,
 }
 
 /// What happens to the log before the node reads on.
@@ -84,10 +86,12 @@ enum Stage {
         lost: usize,
     },
     NewDisk,
+    /// Its positions start again, while the log keeps the events of the old one.
+    NewMetadata,
     Away(Duration),
 }
 
-const STAGES: [Stage; 11] = [
+const STAGES: [Stage; 12] = [
     Stage::Watch(3, [6, 1]),
     Stage::PowerCut { lost: 4 },
     Stage::Watch(3, [6, 5]),
@@ -96,6 +100,7 @@ const STAGES: [Stage; 11] = [
     Stage::Watch(8, [1, 7]),
     Stage::NewDisk,
     Stage::Watch(3, [5, 0]),
+    Stage::NewMetadata,
     Stage::Away(Duration::from_secs(600)),
     Stage::Watch(7, [0, 5]),
     Stage::Watch(7, [5, 1]),
@@ -142,15 +147,22 @@ impl Log {
                     self.append(partition, played(partition as u8, 0));
                 }
             }
+            Stage::NewMetadata => {
+                self.metadata_lost += 1;
+                self.metadata_began = self.now;
+                self.cluster_event();
+            }
             Stage::Away(time) => self.now += time,
         }
     }
 
     fn cluster_event(&mut self) {
         let time = self.time();
+        let age = self.now - self.metadata_began;
         let event = Logged {
+            cluster: ClusterId::from_bytes([self.metadata_lost; 16]),
             number: EventNumber {
-                position: LogPosition::new(self.now.as_secs() / 20),
+                position: LogPosition::new(age.as_secs() / 20),
                 place: 0,
             },
             at: time,
@@ -381,7 +393,12 @@ fn the_stages_have_what_the_crashes_should_meet() {
     assert_eq!(last.plays, [plays.clone(), plays]);
     let numbers = last.timeline.events().map(|event| event.number);
     assert!(numbers.is_sorted_by(|a, b| a < b));
-    assert!(last.timeline.events().count() > 8);
+    assert!(last.timeline.events().count() > 5);
+    let mut events = last.timeline.events();
+    assert!(events.all(|event| event.cluster == ClusterId::from_bytes([1; 16])));
+    let highest = |known: &Known| known.timeline.events().last().map(|event| event.number);
+    let mut stages = known.windows(2);
+    assert!(stages.any(|stages| highest(&stages[1]) < highest(&stages[0])));
 }
 
 fn breaks_once(fault: Fault, end: End) {

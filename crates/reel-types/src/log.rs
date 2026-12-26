@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Epoch, Heat, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object, ObjectId, RequestId,
-    TimeWindow, Timestamp, ToolVersion, UploadId, VideoId, WorkerId,
+    ClusterId, Epoch, EventNumber, Heat, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object,
+    ObjectId, RequestId, TimeWindow, Timestamp, ToolVersion, UploadId, VideoId, WorkerId,
 };
 
 /// One line of the metadata log.
@@ -86,6 +86,13 @@ pub enum Command {
         heat: Heat,
         /// When this was decided. The first decision for the latest window counts.
         window: TimeWindow,
+    },
+    /// Takes published events out of the outbox. The first one also turns the outbox on.
+    MarkPublished {
+        /// Chosen at random for the first one. All others repeat it.
+        cluster: ClusterId,
+        /// The last event that has been published. Before the first one, it is the default.
+        through: EventNumber,
     },
 }
 

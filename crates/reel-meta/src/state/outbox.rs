@@ -1,0 +1,101 @@
+use std::collections::VecDeque;
+
+use reel_types::{
+    ClusterEvent, ClusterId, EventNumber, LogPosition, Logged, Outcome, Timestamp, VideoEvent,
+};
+use serde::{Deserialize, Serialize};
+
+const MOST_EVENTS: usize = 10_000;
+
+/// The events that may not have reached Kafka yet, oldest first. It keeps none before the leader
+/// has marked for the first time, because a cluster without Kafka would never empty it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outbox {
+    cluster: Option<ClusterId>,
+    waiting: VecDeque<Waiting>,
+    dropped: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Waiting {
+    number: EventNumber,
+    at: Timestamp,
+    change: LogEvent,
+}
+
+/// An event of either topic that the metadata log fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogEvent {
+    Video(VideoEvent),
+    Cluster(ClusterEvent),
+}
+
+impl From<VideoEvent> for LogEvent {
+    fn from(event: VideoEvent) -> Self {
+        Self::Video(event)
+    }
+}
+
+impl From<ClusterEvent> for LogEvent {
+    fn from(event: ClusterEvent) -> Self {
+        Self::Cluster(event)
+    }
+}
+
+impl Outbox {
+    /// `None` while it keeps no events.
+    pub fn cluster(&self) -> Option<ClusterId> {
+        self.cluster
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = Logged<LogEvent>> {
+        let cluster = self.cluster.into_iter();
+        cluster.flat_map(|cluster| {
+            self.waiting.iter().map(move |waiting| Logged {
+                cluster,
+                number: waiting.number,
+                at: waiting.at,
+                change: waiting.change,
+            })
+        })
+    }
+
+    /// How many there was no room for.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// `at` is the position and the time of the entry.
+    pub(super) fn add(&mut self, at: (LogPosition, Timestamp), change: impl Into<LogEvent>) {
+        if self.cluster.is_none() {
+            return;
+        }
+        let (position, at) = at;
+        let last = self.waiting.back().map(|last| last.number);
+        let place = match last.filter(|last| last.position == position) {
+            Some(last) => last.place.saturating_add(1),
+            None => 0,
+        };
+        self.waiting.push_back(Waiting {
+            number: EventNumber { position, place },
+            at,
+            change: change.into(),
+        });
+        if self.waiting.len() > MOST_EVENTS {
+            self.waiting.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// The first mark gives the cluster its ID. One with another ID changes nothing.
+    pub(super) fn mark(&mut self, cluster: ClusterId, through: EventNumber) -> Outcome {
+        if *self.cluster.get_or_insert(cluster) == cluster {
+            let published = self
+                .waiting
+                .partition_point(|event| event.number <= through);
+            self.waiting.drain(..published);
+        }
+        Outcome::EventsMarked
+    }
+}

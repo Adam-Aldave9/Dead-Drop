@@ -24,9 +24,9 @@ pub use events::{
     Target, Topic, VideoEvent,
 };
 pub use id::{
-    AnalyticsId, ChunkId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition,
-    NodeId, ObjectId, Offset, Partition, RequestId, SessionId, TimeWindow, UploadId, VersionNumber,
-    VideoId, WorkerId,
+    AnalyticsId, ChunkId, ClusterId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken,
+    LogPosition, NodeId, ObjectId, Offset, Partition, RequestId, SessionId, TimeWindow, UploadId,
+    VersionNumber, VideoId, WorkerId,
 };
 pub use jobs::{JobReport, JobResult, Jobs, LeasedJob, ReportAnswer};
 pub use limits::{GarbageLimits, InvalidGarbageLimits};

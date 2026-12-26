@@ -165,6 +165,7 @@ message ProposeReply {
     OutdatedWindow outdated_window = 19;
     HotListFull hot_list_full = 20;
     WindowAhead window_ahead = 21;
+    EventsMarked events_marked = 22;
   }
   uint64 position = 8;
 }
@@ -196,6 +197,8 @@ message OutdatedWindow {}
 message HotListFull {}
 
 message WindowAhead {}
+
+message EventsMarked {}
 
 message GetVideoRequest {
   bytes id = 1;

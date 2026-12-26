@@ -10,13 +10,21 @@ pub struct Timeline {
     next: Offset,
     events: VecDeque<Logged<ClusterEvent>>,
     unreadable: u64,
-    unsaved: Option<Vec<Logged<ClusterEvent>>>,
+    unsaved: Option<Unsaved>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Unsaved {
+    starts_again: bool,
+    added: Vec<Logged<ClusterEvent>>,
 }
 
 /// What has changed since the last save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineChanges {
     pub(crate) next: Offset,
+    /// All that was saved before is gone.
+    pub(crate) starts_again: bool,
     pub(crate) added: Vec<Logged<ClusterEvent>>,
     /// All before this one are gone.
     pub(crate) oldest: Option<EventNumber>,
@@ -32,9 +40,14 @@ impl Timeline {
     }
 
     pub fn take_changes(&mut self) -> Option<TimelineChanges> {
+        let Unsaved {
+            starts_again,
+            added,
+        } = mem::take(&mut self.unsaved)?;
         Some(TimelineChanges {
-            added: mem::take(&mut self.unsaved)?,
             next: self.next,
+            starts_again,
+            added,
             oldest: self.events.front().map(|event| event.number),
         })
     }
@@ -50,11 +63,19 @@ impl Timeline {
             self.unreadable = self.unreadable.saturating_add(1);
             return;
         };
-        let latest = self.events.back().map(|event| event.number);
-        if latest.is_some_and(|latest| event.number <= latest) {
-            return;
+        if let Some(latest) = self.events.back() {
+            if latest.cluster != event.cluster {
+                // Its nodes and videos are gone, and the numbers of the new one start again.
+                self.events.clear();
+                *unsaved = Unsaved {
+                    starts_again: true,
+                    added: Vec::new(),
+                };
+            } else if event.number <= latest.number {
+                return;
+            }
         }
-        unsaved.push(event.clone());
+        unsaved.added.push(event.clone());
         self.events.push_back(event);
         if self.events.len() > MOST_EVENTS {
             self.events.pop_front();

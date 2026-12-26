@@ -218,6 +218,9 @@ fn save_timeline(
     let mut places = transaction.open_table(PLACES)?;
     places.insert(TIMELINE_PLACE, encode(&changes.next)?.as_slice())?;
     let mut events = transaction.open_table(TIMELINE)?;
+    if changes.starts_again {
+        events.retain(|_, _| false)?;
+    }
     for event in &changes.added {
         let key = (event.number.position.get(), event.number.place);
         events.insert(key, encode(event)?.as_slice())?;

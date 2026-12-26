@@ -7,8 +7,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    AnalyticsId, LogPosition, NodeId, ObjectId, Offset, Partition, Quality, Reply, SessionId,
-    Timestamp, VersionNumber, VideoId,
+    AnalyticsId, ClusterId, LogPosition, NodeId, ObjectId, Offset, Partition, Quality, Reply,
+    SessionId, Timestamp, VersionNumber, VideoId,
 };
 
 /// Kafka, or what stands in for it in a simulation.
@@ -177,9 +177,10 @@ impl Event for PlaybackEvent {
 }
 
 /// An event that comes from an entry of the metadata log. It can arrive more than once, so readers
-/// skip every number that is not above the highest one that they have seen.
+/// skip every number that is not above the highest one that they have seen of the same cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Logged<E> {
+    pub cluster: ClusterId,
     pub number: EventNumber,
     /// The time of the entry. The event may reach its topic much later.
     pub at: Timestamp,

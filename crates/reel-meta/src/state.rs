@@ -1,16 +1,18 @@
 mod heat;
+mod outbox;
 mod work;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use reel_types::{
-    ClusterMap, Command, Entry, Epoch, Heat, HotList, Job, JobId, LeaseToken, LogPosition,
-    MapChange, Object, ObjectId, Outcome, Processing, RequestId, TimeWindow, Timestamp, Upload,
-    UploadId, Video, VideoId,
+    ClusterEvent, ClusterMap, Command, Entry, Epoch, Heat, HotList, Job, JobId, LeaseToken,
+    LogPosition, MapChange, Node, NodeId, NodeState, Object, ObjectId, Outcome, Processing,
+    RequestId, TimeWindow, Timestamp, Upload, UploadId, Video, VideoEvent, VideoId,
 };
 use serde::{Deserialize, Serialize};
 
 use heat::HotVideos;
+pub use outbox::{LogEvent, Outbox};
 use work::Work;
 pub use work::{JobState, Lease, QueuedJob};
 
@@ -35,6 +37,9 @@ pub struct State {
     /// Snapshots from before milestone 5 do not have it.
     #[serde(default)]
     heat: HotVideos,
+    /// Snapshots from before milestone 5 do not have it.
+    #[serde(default)]
+    outbox: Outbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +96,9 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             next_jobs,
         } => {
             let at = (position, state.now);
-            let outcome = state.work.complete(at, job_id, token, output, next_jobs);
+            let outbox = &mut state.outbox;
+            let work = &mut state.work;
+            let outcome = work.complete(at, job_id, token, output, next_jobs, outbox);
             if outcome == Outcome::JobCompleted {
                 state.last_video_change = position;
             }
@@ -103,7 +110,10 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             reason,
             not_before,
         } => {
-            let outcome = state.work.requeue(job_id, token, reason, not_before);
+            let at = (position, state.now);
+            let outbox = &mut state.outbox;
+            let work = &mut state.work;
+            let outcome = work.requeue(at, job_id, token, reason, not_before, outbox);
             if outcome == Outcome::JobFailed {
                 state.last_video_change = position;
             }
@@ -117,12 +127,16 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             state.work.renew(&tool, jobs);
             Outcome::JobsRenewed
         }
-        Command::UpdateClusterMap { epoch, change } => state.update_cluster_map(epoch, change),
+        Command::UpdateClusterMap { epoch, change } => {
+            state.update_cluster_map(position, epoch, change)
+        }
         Command::SetHot {
             video_id,
             heat,
             window,
         } => state.set_hot(position, video_id, heat, window),
+        // A repeat has no further effect, and there can be one mark for every second.
+        Command::MarkPublished { cluster, through } => return state.outbox.mark(cluster, through),
     };
     let answer = Answer {
         outcome: outcome.clone(),
@@ -222,6 +236,10 @@ impl State {
         hot.map(|id| (id, self.processing(id))).collect()
     }
 
+    pub fn outbox(&self) -> &Outbox {
+        &self.outbox
+    }
+
     #[cfg(feature = "sim")]
     pub(crate) fn forget_answer(&mut self, request_id: RequestId) {
         self.answers.remove(&request_id);
@@ -276,6 +294,11 @@ impl State {
             self.work.start(position, original, first_job);
         }
         self.last_video_change = position;
+        let saved = VideoEvent::Saved {
+            video: id,
+            original,
+        };
+        self.outbox.add((position, self.now), saved);
         Outcome::VideoCommitted(id)
     }
 
@@ -287,7 +310,11 @@ impl State {
         if !self.is_used(video.original.id()) {
             self.work.forget(video.original.id());
         }
-        self.heat.forget(position, id);
+        let at = (position, self.now);
+        self.outbox.add(at, VideoEvent::Deleted { video: id });
+        if self.heat.forget(position, id) {
+            self.outbox.add(at, ClusterEvent::VideoCool { video: id });
+        }
         self.last_video_change = position;
         Outcome::VideoDeleted(id)
     }
@@ -323,6 +350,11 @@ impl State {
         let outcome = self.heat.set(position, video, heat, window);
         if self.heat.version() != before {
             self.last_video_change = position;
+            let event = match heat {
+                Heat::Hot => ClusterEvent::VideoHot { video },
+                Heat::Cool => ClusterEvent::VideoCool { video },
+            };
+            self.outbox.add((position, self.now), event);
         }
         outcome
     }
@@ -332,15 +364,49 @@ impl State {
         videos.any(|video| video.original.id() == original)
     }
 
-    fn update_cluster_map(&mut self, based_on: Epoch, change: MapChange) -> Outcome {
+    fn update_cluster_map(
+        &mut self,
+        position: LogPosition,
+        based_on: Epoch,
+        change: MapChange,
+    ) -> Outcome {
         let map = &mut self.cluster_map;
         if based_on != map.epoch {
             return Outcome::WrongEpoch(map.epoch);
         }
         match change {
-            MapChange::SetNode { node_id, node } => map.nodes.insert(node_id, node),
-        };
+            MapChange::SetNode { node_id, node } => {
+                for event in node_events(node_id, map.nodes.get(&node_id), &node) {
+                    self.outbox.add((position, self.now), event);
+                }
+                map.nodes.insert(node_id, node);
+            }
+        }
         map.epoch = map.epoch.next();
         Outcome::ClusterMapUpdated(map.epoch)
     }
+}
+
+/// Another address, capacity or version of Reel is no event.
+fn node_events(
+    node: NodeId,
+    before: Option<&Node>,
+    after: &Node,
+) -> impl Iterator<Item = ClusterEvent> + use<> {
+    let events = match before {
+        None => [Some(ClusterEvent::NodeAdded { node }), None],
+        Some(before) => {
+            let has_new_disk = before.instance_id != after.instance_id;
+            let turned = match (before.state, after.state) {
+                (NodeState::Up, NodeState::Up) | (NodeState::Down, NodeState::Down) => None,
+                (NodeState::Up, NodeState::Down) => Some(ClusterEvent::NodeDown { node }),
+                (NodeState::Down, NodeState::Up) => Some(ClusterEvent::NodeBack { node }),
+            };
+            [
+                has_new_disk.then_some(ClusterEvent::DiskReplaced { node }),
+                turned,
+            ]
+        }
+    };
+    events.into_iter().flatten()
 }

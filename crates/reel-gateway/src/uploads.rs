@@ -46,7 +46,8 @@ pub(crate) async fn open(
         | Outcome::HeatSet
         | Outcome::OutdatedWindow
         | Outcome::HotListFull
-        | Outcome::WindowAhead => return Err(ApiError::ReusedKey),
+        | Outcome::WindowAhead
+        | Outcome::EventsMarked => return Err(ApiError::ReusedKey),
     };
     info!(upload = %upload.id, "upload opened");
     let opened = OpenedUpload {
@@ -118,7 +119,8 @@ pub(crate) async fn commit(
         | Outcome::HeatSet
         | Outcome::OutdatedWindow
         | Outcome::HotListFull
-        | Outcome::WindowAhead => return Err(ApiError::ReusedKey),
+        | Outcome::WindowAhead
+        | Outcome::EventsMarked => return Err(ApiError::ReusedKey),
     };
     info!(upload = %upload_id, video = %id, "video committed");
     match gateway.metadata.video(id).await? {

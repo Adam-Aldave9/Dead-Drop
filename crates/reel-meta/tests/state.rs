@@ -6,12 +6,12 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use reel_meta::State;
+use reel_meta::{Outbox, State};
 use reel_types::{
-    ChunkId, Command, CommandSet, Encoded, Entry, Epoch, FailureDomain, Heat, HotList, InstanceId,
-    Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node, NodeId, NodeState, Object,
-    ObjectId, Outcome, RequestId, RequeueReason, Segment, Task, TimeWindow, Timestamp, ToolVersion,
-    Upload, UploadId, VideoId, WorkerId,
+    ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber, FailureDomain,
+    Heat, HotList, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node,
+    NodeId, NodeState, Object, ObjectId, Outcome, RequestId, RequeueReason, Segment, Task,
+    TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -142,6 +142,16 @@ fn set_hot(video: u8, heat: Heat, window: u64) -> Command {
     }
 }
 
+fn mark(cluster: u8, position: u64, place: u32) -> Command {
+    Command::MarkPublished {
+        cluster: ClusterId::from_bytes([cluster; 16]),
+        through: EventNumber {
+            position: LogPosition::new(position),
+            place,
+        },
+    }
+}
+
 fn heats() -> impl Strategy<Value = Heat> {
     prop_oneof![Just(Heat::Hot), Just(Heat::Cool)]
 }
@@ -168,6 +178,8 @@ fn logs() -> impl Strategy<Value = Vec<Entry>> {
             .prop_map(|(video, heat, window)| set_hot(video, heat, window)),
         (0..6_u64, 0..4_u64, 0..4_u64)
             .prop_map(|(epoch, number, instance)| set_node(epoch, number, instance)),
+        (0..2_u8, 0..60_u64, 0..2_u32)
+            .prop_map(|(cluster, position, place)| mark(cluster, position, place)),
     ];
     let entry =
         (0..30_u8, times(), command).prop_map(|(id, time, command)| entry(id, time, command));
@@ -456,6 +468,11 @@ fn entries_are_still_written_and_read_as_before() {
             Timestamp::from_millis(1_800_000_360_000),
             set_hot(0xb2, Heat::Hot, 180_000_036),
         ),
+        entry(
+            8,
+            Timestamp::from_millis(1_800_000_420_000),
+            mark(0xf6, 7, 1),
+        ),
     ];
     let written: String = entries
         .iter()
@@ -494,4 +511,5 @@ fn a_log_and_a_snapshot_from_milestone_3_still_load() {
     assert!(state.processing(first.id).is_some());
     assert_eq!(state.processing(first.id), state.processing(second.id));
     assert_eq!(state.hot_list(), HotList::default());
+    assert_eq!(state.outbox(), &Outbox::default());
 }

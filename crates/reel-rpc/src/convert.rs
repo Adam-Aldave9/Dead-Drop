@@ -542,6 +542,7 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::OutdatedWindow => Self::OutdatedWindow(proto::OutdatedWindow {}),
             Outcome::HotListFull => Self::HotListFull(proto::HotListFull {}),
             Outcome::WindowAhead => Self::WindowAhead(proto::WindowAhead {}),
+            Outcome::EventsMarked => Self::EventsMarked(proto::EventsMarked {}),
         }
     }
 }
@@ -579,6 +580,7 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
             }
             propose_reply::Outcome::HotListFull(proto::HotListFull {}) => Self::HotListFull,
             propose_reply::Outcome::WindowAhead(proto::WindowAhead {}) => Self::WindowAhead,
+            propose_reply::Outcome::EventsMarked(proto::EventsMarked {}) => Self::EventsMarked,
         })
     }
 }
@@ -615,6 +617,7 @@ mod tests {
             Outcome::OutdatedWindow,
             Outcome::HotListFull,
             Outcome::WindowAhead,
+            Outcome::EventsMarked,
         ] {
             let sent = propose_reply::Outcome::from(outcome.clone());
             assert_eq!(Outcome::try_from(sent).unwrap(), outcome);

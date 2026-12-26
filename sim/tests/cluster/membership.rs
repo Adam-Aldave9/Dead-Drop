@@ -732,9 +732,9 @@ fn a_leader_hands_over_sooner_than_the_others_would_elect_one() {
 
             let took = hand_over(&script, leader).await;
             assert!(took < SHORTER_THAN_AN_ELECTION, "{took:?}");
+            assert_ne!(script.leader().await, leader);
             script.act(Act::Kill(leader));
             let upload = script.open_upload(follower).await;
-            assert_ne!(script.leader().await, leader);
             let found = script.find_upload(follower, upload.id).await;
             assert_eq!(found.unwrap(), Some(upload));
         });

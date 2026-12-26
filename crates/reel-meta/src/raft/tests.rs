@@ -690,9 +690,7 @@ fn a_node_that_was_away_for_long_gets_a_snapshot() {
 #[test]
 fn a_leader_hands_over_when_asked() {
     let cluster = Cluster::started(RARELY);
-    // A node that is still behind may not take over, and openraft asks only once.
     cluster.open_upload(1);
-    cluster.settle();
     let hand_over = |number| {
         let node = &cluster.running[&number];
         node.runtime.block_on(node.metadata.hand_over());
@@ -700,8 +698,13 @@ fn a_leader_hands_over_when_asked() {
     let first = cluster.leader();
     hand_over(cluster.follower());
     assert_eq!(cluster.leader(), first);
-    hand_over(first);
+    // On a busy computer, no node may have answered just now, or the request comes too late. The
+    // old leader then goes on. The simulations check that asking once is enough otherwise.
+    let start = cluster.env.clock.instant();
     cluster.wait("another node leads", |cluster| {
+        hand_over(first);
+        let waited = cluster.env.clock.instant() - start;
+        assert!(waited < PATIENCE, "node {first} still leads");
         (cluster.leader() != first).then_some(())
     });
     cluster.open_upload(2);

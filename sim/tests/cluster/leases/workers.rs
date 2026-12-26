@@ -17,12 +17,12 @@ use reel_env::{
     Env,
     sim::{Fault as DiskFault, SimDisk},
 };
-use reel_meta::RemoteGroup;
+use reel_meta::{JobState, RemoteGroup};
 use reel_rpc::{ClusterChunks, KnownMap};
 use reel_sim::millis;
 use reel_types::{
-    JobReport, Jobs, LeaseToken, LeasedJob, NodeId, Reply, ReportAnswer, RequestId, ToolVersion,
-    WorkerId,
+    JobReport, Jobs, LeaseToken, LeasedJob, NodeId, Progress, Reply, ReportAnswer, RequestId, Task,
+    ToolVersion, WorkerId,
 };
 use reel_worker::{JobFolders, Worker};
 use serde::{Deserialize, Serialize};
@@ -322,6 +322,31 @@ impl Workers {
                 self.cut(sim, cuts.into_iter().collect());
             }
         }
+    }
+
+    /// One that makes a part of a video of which another part of the same size is done. If it takes
+    /// much longer from now on, an idle worker gets the part as well.
+    pub fn one_with_a_last_part(&self, nodes: &[Rc<Node>]) -> Option<Number> {
+        let leader = nodes.iter().find(|node| node.leads())?;
+        let state = leader.state()?;
+        let videos = state.videos();
+        let worker = state.jobs().find_map(|queued| {
+            let JobState::Running { lease, .. } = &queued.state else {
+                return None;
+            };
+            let Task::Part { quality, .. } = &queued.job.task else {
+                return None;
+            };
+            let mut videos = videos.iter();
+            let video = videos.find(|video| video.original.id() == queued.job.original)?;
+            let has_others = match &state.processing(video.id)?.progress {
+                Progress::Planned(planned) => planned.parts.contains_key(quality),
+                Progress::Unplanned | Progress::Refused(_) => false,
+            };
+            has_others.then_some(lease.worker)
+        })?;
+        let mut hosts = self.hosts.iter();
+        hosts.position(|host| host.id.get() == Some(worker))
     }
 
     /// Call this after every step.

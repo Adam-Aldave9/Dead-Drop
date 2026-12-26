@@ -82,6 +82,12 @@ enum Happening {
         #[serde(with = "millis")]
         down: Duration,
     },
+    /// It hits the next worker that makes the last part of a size.
+    LastPart {
+        #[serde(with = "millis")]
+        at: Duration,
+        last_part: Trouble,
+    },
     Heat(Decision),
     Audience(Audience),
     Node(Fault),
@@ -97,7 +103,7 @@ enum Updated {
 impl Happening {
     fn at(&self) -> Duration {
         match self {
-            Self::Worker { at, .. } | Self::Update { at, .. } => *at,
+            Self::Worker { at, .. } | Self::Update { at, .. } | Self::LastPart { at, .. } => *at,
             Self::Heat(decision) => decision.at,
             Self::Audience(audience) => audience.at,
             Self::Node(fault) => fault.at,
@@ -108,6 +114,7 @@ impl Happening {
         match self {
             Self::Worker { at, trouble, .. } => *at + trouble.lasts(),
             Self::Update { at, down, .. } => *at + *down,
+            Self::LastPart { at, last_part } => *at + last_part.lasts(),
             Self::Heat(decision) => decision.at,
             Self::Audience(audience) => audience.at,
             Self::Node(fault) => fault.end(),
@@ -160,6 +167,7 @@ fn draw_failures(seed: u64) -> Vec<Happening> {
         });
         at += dice.millis(200..5_000);
     }
+    all.extend(draw_last_parts(seed));
     let dice = Dice::new(seed.rotate_left(28));
     if dice.percent(50) {
         // Often one node still has the older tools while the others renew jobs.
@@ -187,6 +195,22 @@ fn draw_failures(seed: u64) -> Vec<Happening> {
     }
     all.sort_by_key(Happening::at);
     all
+}
+
+/// A leader gives a job to a second worker only if no other job waits and if the first one takes twice
+/// as long as for another part of the same size.
+fn draw_last_parts(seed: u64) -> Vec<Happening> {
+    let dice = Dice::new(seed.rotate_left(4));
+    let troubles = [
+        Trouble::Freeze(dice.millis(3_000..10_000)),
+        Trouble::Freeze(dice.millis(3_000..10_000)),
+        Trouble::Stop(dice.millis(0..4_000)),
+    ];
+    let parts = troubles.map(|last_part| Happening::LastPart {
+        at: dice.millis(3_000..16_000),
+        last_part,
+    });
+    parts.into()
 }
 
 /// Only after some undisturbed time does a leader give up a silent worker, or renew the jobs of an
@@ -371,6 +395,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
         Happening::Heat(decision) => Some(decision.clone()),
         Happening::Worker { .. }
         | Happening::Update { .. }
+        | Happening::LastPart { .. }
         | Happening::Audience(_)
         | Happening::Node(_) => None,
     });
@@ -402,6 +427,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
         Happening::Node(fault) => fault.event.is_about_the_log(),
         Happening::Worker { .. }
         | Happening::Update { .. }
+        | Happening::LastPart { .. }
         | Happening::Heat(_)
         | Happening::Audience(_) => false,
     };
@@ -426,6 +452,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
         Happening::Node(fault) => matches!(fault.event, Event::ChangeDisk { .. }),
         Happening::Worker { .. }
         | Happening::Update { .. }
+        | Happening::LastPart { .. }
         | Happening::Heat(_)
         | Happening::Audience(_) => false,
     });
@@ -465,6 +492,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
         Happening::Audience(audience) => Some(audience.clone()),
         Happening::Worker { .. }
         | Happening::Update { .. }
+        | Happening::LastPart { .. }
         | Happening::Heat(_)
         | Happening::Node(_) => None,
     });
@@ -516,6 +544,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
 
     let mut faults = run.faults.iter().peekable();
     let mut report = None;
+    let mut for_last_parts = Vec::new();
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
         while let Some(happening) = faults.next_if(|happening| happening.at() <= sim.elapsed()) {
@@ -542,8 +571,18 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
                         workers.inject(&mut sim, &cluster.nodes, number, restart);
                     }
                 },
+                Happening::LastPart { last_part, .. } => for_last_parts.push(*last_part),
                 Happening::Heat(_) | Happening::Audience(_) => {}
                 Happening::Node(fault) => drop(cluster.inject(&mut sim, fault)),
+            }
+        }
+        // Nothing may fail after the end.
+        for_last_parts.retain(|trouble| sim.elapsed() + trouble.lasts() < end);
+        if let Some(trouble) = for_last_parts.last() {
+            let workers = cluster.workers.as_mut().unwrap();
+            if let Some(worker) = workers.one_with_a_last_part(&cluster.nodes) {
+                workers.inject(&mut sim, &cluster.nodes, worker, *trouble);
+                for_last_parts.pop();
             }
         }
         if report.is_none() && sim.elapsed() >= end {
@@ -817,7 +856,10 @@ fn hours_and_failures_are_drawn_often_enough() {
     let drawn: Vec<_> = (0..200).flat_map(draw).collect();
     let is_long = |happening: &&Happening| match happening {
         Happening::Worker { trouble, .. } => trouble.lasts() > LEASE_OVER,
-        Happening::Update { .. } | Happening::Heat(_) | Happening::Audience(_) => false,
+        Happening::Update { .. }
+        | Happening::LastPart { .. }
+        | Happening::Heat(_)
+        | Happening::Audience(_) => false,
         Happening::Node(fault) => matches!(fault.event, Event::PassTime(time) if time > HOUR * 24),
     };
     let long = drawn.iter().filter(is_long).count();

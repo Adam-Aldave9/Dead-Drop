@@ -6,14 +6,16 @@ use std::{
 };
 
 use axum::{body::Bytes, serve::Listener};
+use futures_util::FutureExt;
 use reel_env::Env;
-use reel_gateway::WebPage;
+use reel_events::{Faults, MemoryLog};
+use reel_gateway::{Services, WebPage};
 use reel_rpc::KnownMap;
 use reel_types::{
-    Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, FrameRate, Homes, Metadata, NodeId,
-    Object, Outcome, Plan, Planned, Processing, Progress, Quality, Rendition, Reply, RequestId,
-    Segment, StoreError, Timestamp, Timing, Upload, UploadId, Version, VersionNumber, Video,
-    VideoId, api::ClusterStatus,
+    Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog, FrameRate, Homes,
+    Metadata, NodeId, Object, Offset, Outcome, Plan, Planned, PlaybackEvent, Processing, Progress,
+    Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing, Upload, UploadId,
+    Version, VersionNumber, Video, VideoId, api::ClusterStatus,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
@@ -24,25 +26,33 @@ pub const TALK: VideoId = VideoId::from_bytes([1; 16]);
 pub const NEW: VideoId = VideoId::from_bytes([2; 16]);
 pub const UNKNOWN: VideoId = VideoId::from_bytes([3; 16]);
 pub const SEGMENTS: u32 = 3;
+pub const SESSION: &str = "0123456789abcdef0123456789abcdef";
 /// Has every chunk.
 pub const NODE: NodeId = NodeId::new(2);
 
-/// One video that can be streamed, and one that nobody has processed yet.
+/// One video that can be streamed, and one that nobody has processed yet. The chunk of the last
+/// segment is lost.
 struct Library;
+
+fn lost() -> ChunkId {
+    ChunkId::of(b"lost")
+}
 
 fn processing() -> Processing {
     let number = |number| NonZeroU32::new(number).unwrap();
     let small = Quality::new(360);
     let chunk = ChunkId::of(b"chunk");
-    let segment = Segment {
+    let segment = |chunk| Segment {
         chunk,
         size: 1,
         duration_micros: 6_000_000,
     };
-    let part = Encoded {
+    let mut segments = vec![segment(chunk); SEGMENTS as usize];
+    segments[SEGMENTS as usize - 1] = segment(lost());
+    let encoded = |codec: &str| Encoded {
         init: chunk,
-        codec: "avc1.4d401e".into(),
-        segments: vec![segment; SEGMENTS as usize],
+        codec: codec.into(),
+        segments: segments.clone(),
     };
     let rendition = Rendition {
         width: 640,
@@ -51,7 +61,7 @@ fn processing() -> Processing {
     };
     let version = Version {
         qualities: BTreeSet::from([small]),
-        has_sound: false,
+        has_sound: true,
     };
     Processing {
         progress: Progress::Planned(Planned {
@@ -65,10 +75,10 @@ fn processing() -> Processing {
                 frames: number(180 * SEGMENTS),
                 segments_per_part: number(5),
                 renditions: BTreeMap::from([(small, rendition)]),
-                sound_bitrate: None,
+                sound_bitrate: Some(128_000),
             },
-            sound: None,
-            parts: BTreeMap::from([(small, BTreeMap::from([(0, part)]))]),
+            sound: Some(encoded("mp4a.40.2")),
+            parts: BTreeMap::from([(small, BTreeMap::from([(0, encoded("avc1.4d401e"))]))]),
             versions: BTreeMap::from([(VersionNumber::new(1), version)]),
         }),
         failed: BTreeMap::new(),
@@ -111,8 +121,11 @@ impl Chunks for Library {
         Box::pin(async { Err(StoreError::Full) })
     }
 
-    fn get(&self, _: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
-        Box::pin(async {
+    fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
+        Box::pin(async move {
+            if id == lost() {
+                return Err(StoreError::NotFound(id));
+            }
             Ok(ChunkCopy {
                 node: NODE,
                 data: "data".into(),
@@ -167,16 +180,46 @@ impl Answer {
     }
 }
 
-/// Sends one request to a new gateway.
+pub fn new_log() -> Arc<MemoryLog> {
+    Arc::new(MemoryLog::new(Env::real(), Faults::default()))
+}
+
+/// What the log has stored, in order as long as it is all about one video.
+pub async fn stored(log: &MemoryLog) -> Vec<PlaybackEvent> {
+    let topic = PlaybackEvent::TOPIC;
+    let mut events = Vec::new();
+    for partition in log.partitions(topic).await.unwrap() {
+        let read = log.read(topic, partition, Offset::default());
+        // It would wait for the first event of an empty partition.
+        let records = read.now_or_never().map(Result::unwrap);
+        let records = records.into_iter().flatten();
+        events.extend(records.map(|record| PlaybackEvent::from_bytes(&record.event).unwrap()));
+    }
+    events
+}
+
+/// Sends one request to a new gateway without an event log.
 pub async fn send(request: String) -> Answer {
+    send_to(None, request).await
+}
+
+/// Sends one request to a new gateway that has this event log.
+pub async fn send_with(log: &Arc<MemoryLog>, request: String) -> Answer {
+    send_to(Some(Arc::clone(log) as Arc<_>), request).await
+}
+
+async fn send_to(events: Option<Arc<dyn EventLog>>, request: String) -> Answer {
     let env = Env::real();
     let library = Arc::new(Library);
     let router = reel_gateway::router(
         env.clone(),
-        library.clone(),
-        library.clone(),
-        library,
-        Arc::new(KnownMap::new(env)),
+        Services {
+            chunks: library.clone(),
+            metadata: library.clone(),
+            cluster: library,
+            map: Arc::new(KnownMap::new(env)),
+            events,
+        },
         WebPage::default(),
         1_000,
     );

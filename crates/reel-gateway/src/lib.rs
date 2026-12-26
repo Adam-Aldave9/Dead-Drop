@@ -3,6 +3,7 @@
 
 mod cluster;
 mod error;
+mod events;
 mod hls;
 mod playback;
 mod playlists;
@@ -22,7 +23,7 @@ use axum::{
 };
 use reel_env::Env;
 use reel_rpc::KnownMap;
-use reel_types::{Chunks, Cluster, Metadata};
+use reel_types::{Chunks, Cluster, EventLog, Metadata};
 use tokio::sync::Semaphore;
 
 use error::ApiError;
@@ -41,21 +42,31 @@ struct Gateway {
     metadata: Arc<dyn Metadata>,
     cluster: Arc<dyn Cluster>,
     map: Arc<KnownMap>,
+    events: Option<Arc<dyn EventLog>>,
     web_page: Arc<WebPage>,
     part_size: u32,
     part_slots: Arc<Semaphore>,
 }
 
+/// What the gateway needs from the rest of the node.
+pub struct Services {
+    pub chunks: Arc<dyn Chunks>,
+    pub metadata: Arc<dyn Metadata>,
+    pub cluster: Arc<dyn Cluster>,
+    pub map: Arc<KnownMap>,
+    /// Empty if the node runs without an event log. Then nobody counts viewers or plays.
+    pub events: Option<Arc<dyn EventLog>>,
+}
+
 /// Every part of an upload but the last must have exactly `part_size` bytes.
-pub fn router(
-    env: Env,
-    chunks: Arc<dyn Chunks>,
-    metadata: Arc<dyn Metadata>,
-    cluster: Arc<dyn Cluster>,
-    map: Arc<KnownMap>,
-    web_page: WebPage,
-    part_size: u32,
-) -> Router {
+pub fn router(env: Env, services: Services, web_page: WebPage, part_size: u32) -> Router {
+    let Services {
+        chunks,
+        metadata,
+        cluster,
+        map,
+        events,
+    } = services;
     Router::new()
         .route("/v1/uploads", post(uploads::open))
         .route("/v1/uploads/{id}/parts/{n}", put(uploads::store_part))
@@ -72,7 +83,7 @@ pub fn router(
         )
         .route(
             "/v1/videos/{id}/events",
-            post(reports::check).layer(DefaultBodyLimit::max(reports::MOST_BYTES)),
+            post(reports::receive).layer(DefaultBodyLimit::max(reports::MOST_BYTES)),
         )
         .route("/v1/cluster", get(cluster::show))
         .route("/readyz", get(readiness::show))
@@ -84,6 +95,7 @@ pub fn router(
             metadata,
             cluster,
             map,
+            events,
             web_page: Arc::new(web_page),
             part_size,
             part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),

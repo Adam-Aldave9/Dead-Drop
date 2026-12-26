@@ -4,15 +4,21 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, State, rejection::PathRejection},
-    http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    http::{
+        HeaderMap,
+        header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    },
     response::{IntoResponse, Response},
 };
-use reel_types::{Homes, Planned, Processing, Progress, VersionNumber, VideoId, api::NODE_HEADER};
+use reel_types::{
+    Homes, Planned, PlaybackEvent, Processing, Progress, VersionNumber, VideoId, api::NODE_HEADER,
+};
 
 use crate::{
     FOR_GOOD, Gateway,
     error::ApiError,
-    playlists::{self, Track},
+    events::session,
+    playlists::{self, File, Track},
 };
 
 const PLAYLIST: &str = "application/vnd.apple.mpegurl";
@@ -45,6 +51,7 @@ pub(crate) async fn track(
 pub(crate) async fn file(
     State(gateway): State<Gateway>,
     path: Result<Path<(VideoId, VersionNumber, String, String)>, PathRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let Path((id, version, track, file)) = path?;
     let (track, file) = (track.parse()?, file.parse()?);
@@ -52,6 +59,17 @@ pub(crate) async fn file(
     let chunk = planned(&record).and_then(|made| playlists::chunk(made, version, track, file));
     let chunk = chunk.ok_or(ApiError::NoSuchAddress)?;
     let copy = gateway.chunks.get(chunk, Homes::Three).await?;
+    if let (Track::Picture(quality), File::Segment { number }) = (track, file)
+        && let (Some(session), Ok(segment)) = (session(&headers), number.try_into())
+    {
+        gateway.offer(&PlaybackEvent::SegmentSent {
+            video: id,
+            session,
+            segment,
+            quality,
+            node: copy.node,
+        });
+    }
     let media_type = match track {
         Track::Sound => "audio/mp4",
         Track::Picture(_) => "video/mp4",

@@ -17,7 +17,7 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_gateway::WebPage;
+use reel_gateway::{Services, WebPage};
 use reel_rpc::{ClusterChunks, KnownMap};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
@@ -105,10 +105,13 @@ impl Gateway {
         };
         let router = reel_gateway::router(
             env.clone(),
-            chunks,
-            Arc::new(metadata),
-            cluster,
-            map,
+            Services {
+                chunks,
+                metadata: Arc::new(metadata),
+                cluster,
+                map,
+                events: None,
+            },
             WebPage::default(),
             self.part_size,
         );

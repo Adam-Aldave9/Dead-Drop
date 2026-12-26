@@ -1,8 +1,12 @@
-use reel_types::VideoId;
+use std::time::Duration;
 
-use crate::library::{Answer, NEW, SEGMENTS, TALK, UNKNOWN, send};
+use reel_env::Env;
+use reel_types::{PlaybackEvent, VideoId};
 
-const SESSION: &str = "0123456789abcdef0123456789abcdef";
+use crate::library::{
+    Answer, NEW, SEGMENTS, SESSION, TALK, UNKNOWN, new_log, send, send_with, stored,
+};
+
 const MOST_BYTES: usize = 16 * 1024;
 
 fn head(video: VideoId, session: Option<&str>, length: usize) -> String {
@@ -40,6 +44,63 @@ async fn what_a_player_says_is_accepted() {
             "{body}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_event_log_gets_all_that_a_player_says() {
+    let log = new_log();
+    let body = events(&[
+        r#"{"kind":"play","segment":0}"#,
+        r#"{"kind":"stall","segment":1,"millis":1200}"#,
+        r#"{"kind":"seek","from":2,"to":0}"#,
+    ]);
+    let request = head(TALK, Some(SESSION), body.len()) + &body;
+    assert_eq!(send_with(&log, request).await.status, 202);
+    let (video, session) = (TALK, SESSION.parse().unwrap());
+    let expected = [
+        PlaybackEvent::SegmentPlayed {
+            video,
+            session,
+            segment: 0,
+        },
+        PlaybackEvent::Stall {
+            video,
+            session,
+            segment: 1,
+            millis: 1200,
+        },
+        PlaybackEvent::Seek {
+            video,
+            session,
+            from: 2,
+            to: 0,
+        },
+    ];
+    assert_eq!(stored(&log).await, expected);
+}
+
+#[tokio::test]
+async fn the_event_log_gets_nothing_of_a_refused_report() {
+    let log = new_log();
+    let body = events(&[
+        r#"{"kind":"play","segment":0}"#,
+        r#"{"kind":"play","segment":3}"#,
+    ]);
+    let request = head(TALK, Some(SESSION), body.len()) + &body;
+    send_with(&log, request).await.assert_refused(422, "");
+    assert_eq!(stored(&log).await, []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_does_not_wait_for_an_event_log_that_has_stopped() {
+    let log = new_log();
+    log.stop();
+    let body = play(0);
+    let request = head(TALK, Some(SESSION), body.len()) + &body;
+    let clock = Env::real().clock;
+    let start = clock.instant();
+    assert_eq!(send_with(&log, request).await.status, 202);
+    assert_eq!(clock.instant() - start, Duration::ZERO);
 }
 
 #[tokio::test]

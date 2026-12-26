@@ -1,4 +1,4 @@
-//! Checks what players say about their playback.
+//! Takes what players say about their playback.
 
 use axum::{
     Json,
@@ -6,16 +6,18 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use reel_types::{
-    SessionId, VideoId,
-    api::{MOST_REPORTED_EVENTS, PlaybackReport, PlayerEvent, SESSION_HEADER},
+    PlaybackEvent, SessionId, VideoId,
+    api::{MOST_REPORTED_EVENTS, PlaybackReport, PlayerEvent},
 };
 use tracing::debug;
 
-use crate::{BODY_TIME, Gateway, error::ApiError, hls::planned, playlists::segment_count};
+use crate::{
+    BODY_TIME, Gateway, error::ApiError, events::session, hls::planned, playlists::segment_count,
+};
 
 pub(crate) const MOST_BYTES: usize = 16 * 1024;
 
-pub(crate) async fn check(
+pub(crate) async fn receive(
     State(gateway): State<Gateway>,
     path: Result<Path<VideoId>, PathRejection>,
     headers: HeaderMap,
@@ -36,11 +38,32 @@ pub(crate) async fn check(
         return Err(ApiError::NoSuchSegment(unknown));
     }
     debug!(video = %video_id, %session, events = events.len(), "playback reported");
+    for event in events {
+        gateway.offer(&playback_event(video_id, session, event));
+    }
     Ok(StatusCode::ACCEPTED)
 }
 
-fn session(headers: &HeaderMap) -> Option<SessionId> {
-    headers.get(SESSION_HEADER)?.to_str().ok()?.parse().ok()
+fn playback_event(video: VideoId, session: SessionId, event: PlayerEvent) -> PlaybackEvent {
+    match event {
+        PlayerEvent::Play { segment } => PlaybackEvent::SegmentPlayed {
+            video,
+            session,
+            segment,
+        },
+        PlayerEvent::Stall { segment, millis } => PlaybackEvent::Stall {
+            video,
+            session,
+            segment,
+            millis,
+        },
+        PlayerEvent::Seek { from, to } => PlaybackEvent::Seek {
+            video,
+            session,
+            from,
+            to,
+        },
+    }
 }
 
 fn segments(event: &PlayerEvent) -> impl Iterator<Item = u32> + use<> {

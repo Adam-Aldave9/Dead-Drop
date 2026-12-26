@@ -446,19 +446,67 @@ fn the_page_shows_a_worker_until_it_was_silent_for_30_seconds() {
     });
 }
 
+/// So many leases a worker only heard of because it asked again.
+fn asked_again(stage: &Stage, worker: Number) -> usize {
+    let leased = stage.workers[worker].reports.leased().into_iter();
+    leased.filter(|(_, times)| *times > 1).count()
+}
+
+/// Also those that the leader has just granted, while the answer is still on its way.
 #[test]
 fn a_worker_that_is_asked_to_stop_gives_its_jobs_back() {
-    on_every_core(&moments(12, Duration::from_millis(150)), |&moment| {
-        play(1, 2, (300, 900), async move |mut stage| {
+    let moments = moments(72, Duration::from_millis(25)).into_iter();
+    let runs = moments.flat_map(|moment| [1, 2, 3].map(|seed| (seed, moment)));
+    let unheard = AtomicUsize::new(0);
+    on_every_core(&runs.collect::<Vec<_>>(), |&(seed, moment)| {
+        let seen = Rc::new(Cell::new(0));
+        let output = Rc::clone(&seen);
+        play(seed, 2, (300, 900), async move |mut stage| {
             stage.library.upload(FIVE[0]).await;
             stage.sleep(moment).await;
             stage.script.act(Act::Worker(0, Trouble::Stop(FOREVER)));
             stage.until_all_done(SOON * 2).await;
             let counts = stage.ledger.borrow().counts();
             assert_eq!((counts.lost, counts.failed), (0, 0), "{counts:?}");
+            output.set(asked_again(&stage, 0));
             stage.watch_all().await;
         });
+        unheard.fetch_add(seen.get(), Ordering::Relaxed);
     });
+    let unheard = unheard.into_inner();
+    println!("{unheard} leases were given back that the worker had not heard of");
+    assert!(unheard > 0);
+}
+
+/// The next leader hears of the open request, or the lease ends by itself.
+#[test]
+fn a_leader_that_dies_as_a_worker_stops_leaves_no_job_behind() {
+    let moments = moments(48, Duration::from_millis(40)).into_iter();
+    let delays = [0, 5, 20].map(Duration::from_millis).into_iter();
+    let runs = moments.zip(delays.cycle());
+    let runs = runs.flat_map(|(moment, delay)| [2, 3, 4].map(|seed| (seed, moment, delay)));
+    let unheard = AtomicUsize::new(0);
+    on_every_core(&runs.collect::<Vec<_>>(), |&(seed, moment, delay)| {
+        let seen = Rc::new(Cell::new(0));
+        let output = Rc::clone(&seen);
+        play(seed, 2, (300, 900), async move |mut stage| {
+            stage.library.upload(FIVE[0]).await;
+            stage.sleep(moment).await;
+            let leader = stage.script.leader().await;
+            stage.script.act(Act::Worker(0, Trouble::Stop(FOREVER)));
+            stage.sleep(delay).await;
+            stage.script.act(Act::Kill(leader));
+            stage.until_all_done(RUNS_AGAIN + SOON * 2).await;
+            assert_eq!(stage.ledger.borrow().counts().failed, 0);
+            output.set(asked_again(&stage, 0));
+            stage.script.act(Act::Start(leader));
+            stage.watch_all().await;
+        });
+        unheard.fetch_add(seen.get(), Ordering::Relaxed);
+    });
+    let unheard = unheard.into_inner();
+    println!("the stopping worker heard of {unheard} leases because it asked again");
+    assert!(unheard > 0);
 }
 
 /// Two workers ask for jobs at that time, and there is more than one that they could get. If the

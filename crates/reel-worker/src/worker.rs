@@ -37,6 +37,8 @@ pub struct Worker {
     folders: JobFolders,
     output: Output,
     held: Mutex<BTreeMap<LeaseToken, Held>>,
+    /// The requests for a job that have no answer yet.
+    asking: Mutex<BTreeSet<RequestId>>,
 }
 
 /// A lease that this worker has. Dropping it stops the job.
@@ -61,6 +63,7 @@ impl Worker {
             tools,
             folders,
             held: Mutex::default(),
+            asking: Mutex::default(),
         }
     }
 
@@ -94,9 +97,10 @@ impl Worker {
 
     async fn ask(&self) -> Option<LeasedJob> {
         let request_id = self.new_request();
-        let tool = self.tools.version();
-        let asked = self.repeat(|| self.jobs.ask(request_id, self.id, tool.clone()));
-        match self.env.timeout(TIME_TO_ASK, asked).await {
+        self.asking().insert(request_id);
+        let asked = self.env.timeout(TIME_TO_ASK, self.ask_as(request_id)).await;
+        self.asking().remove(&request_id);
+        match asked {
             Ok(Ok(leased)) => leased,
             Ok(Err(error)) => {
                 warn!(error = &error as &dyn Error, "cannot ask for a job");
@@ -107,6 +111,12 @@ impl Worker {
                 None
             }
         }
+    }
+
+    async fn ask_as(&self, request_id: RequestId) -> Result<Option<LeasedJob>, StoreError> {
+        let tool = self.tools.version();
+        self.repeat(|| self.jobs.ask(request_id, self.id, tool.clone()))
+            .await
     }
 
     async fn work_on(&self, leased: &LeasedJob) {
@@ -225,7 +235,17 @@ impl Worker {
     async fn give_back(&self) {
         let held = mem::take(&mut *self.held()).into_iter();
         let reports = held.map(|(token, held)| self.report(held.job_id, token, JobResult::Stopped));
-        let given_back = self.env.timeout(TIME_TO_GIVE_BACK, join_all(reports));
+        // The leader may have granted a lease that this worker has not heard of. It answers the same
+        // request in the same way.
+        let open = mem::take(&mut *self.asking()).into_iter();
+        let unheard = open.map(|request_id| async move {
+            if let Ok(Some(leased)) = self.ask_as(request_id).await {
+                self.report(leased.job.id, leased.token, JobResult::Stopped)
+                    .await;
+            }
+        });
+        let all = join(join_all(reports), join_all(unheard));
+        let given_back = self.env.timeout(TIME_TO_GIVE_BACK, all);
         if given_back.await.is_err() {
             warn!("could not give back every job. The leader will notice in 30 seconds");
         }
@@ -233,6 +253,10 @@ impl Worker {
 
     fn new_request(&self) -> RequestId {
         RequestId::from_bytes(self.env.random_bytes())
+    }
+
+    fn asking(&self) -> MutexGuard<'_, BTreeSet<RequestId>> {
+        self.asking.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn held(&self) -> MutexGuard<'_, BTreeMap<LeaseToken, Held>> {
@@ -288,6 +312,89 @@ mod tests {
         }
     }
 
+    /// Grants a lease for each request, but its first answer to each gets lost.
+    #[derive(Default)]
+    struct Forgetful {
+        asked: Mutex<Vec<RequestId>>,
+        given_back: Mutex<BTreeSet<LeaseToken>>,
+        has_asked: Notify,
+    }
+
+    impl Jobs for Forgetful {
+        fn keep_leases(
+            &self,
+            _: WorkerId,
+            _: ToolVersion,
+            _: BTreeSet<LeaseToken>,
+        ) -> Reply<'_, BTreeSet<LeaseToken>> {
+            Box::pin(async { Ok(BTreeSet::new()) })
+        }
+
+        fn ask(
+            &self,
+            request_id: RequestId,
+            _: WorkerId,
+            _: ToolVersion,
+        ) -> Reply<'_, Option<LeasedJob>> {
+            let mut asked = self.asked.lock().unwrap();
+            if let Some(before) = asked.iter().position(|id| *id == request_id) {
+                let leased = leased(before as u64 + 1);
+                return Box::pin(async { Ok(Some(leased)) });
+            }
+            asked.push(request_id);
+            if asked.len() == 2 {
+                self.has_asked.notify_one();
+            }
+            Box::pin(std::future::pending())
+        }
+
+        fn report(&self, _: RequestId, report: JobReport) -> Reply<'_, ReportAnswer> {
+            assert_eq!(report.result, JobResult::Stopped);
+            self.given_back.lock().unwrap().insert(report.token);
+            Box::pin(async { Ok(ReportAnswer::Accepted) })
+        }
+    }
+
+    fn leased(token: u64) -> LeasedJob {
+        let original = Object::new(1, 1, vec![ChunkId::of(b"1")]).unwrap();
+        LeasedJob {
+            job: Job::first(original.id(), ToolVersion::current()),
+            token: LeaseToken::new(token),
+            original,
+            lasts: Duration::from_secs(60),
+        }
+    }
+
+    fn short_plan() -> Plan {
+        let one = NonZeroU32::MIN;
+        Plan {
+            timing: Timing {
+                origin_micros: 0,
+                frame_rate: FrameRate::Fps25,
+                frames_per_keyframe: one,
+                keyframes_per_segment: one,
+            },
+            frames: one,
+            segments_per_part: one,
+            renditions: BTreeMap::new(),
+            sound_bitrate: None,
+        }
+    }
+
+    async fn run(jobs: Arc<dyn Jobs>, jobs_at_once: usize, shutdown: impl Future<Output = ()>) {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = JobFolders::open(Env::real(), folder.path().into());
+        let worker = Worker::new(
+            Env::real(),
+            jobs,
+            Arc::new(NoChunks),
+            Arc::new(Planner(ToolVersion::current(), short_plan())),
+            folders.await.unwrap(),
+        );
+        let jobs_at_once = NonZeroUsize::new(jobs_at_once).unwrap();
+        worker.run(jobs_at_once, shutdown).await;
+    }
+
     struct NoChunks;
 
     impl Chunks for NoChunks {
@@ -323,51 +430,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_whose_output_is_refused_counts_as_failed() {
-        let one = NonZeroU32::MIN;
-        let plan = Plan {
-            timing: Timing {
-                origin_micros: 0,
-                frame_rate: FrameRate::Fps25,
-                frames_per_keyframe: one,
-                keyframes_per_segment: one,
-            },
-            frames: one,
-            segments_per_part: one,
-            renditions: BTreeMap::new(),
-            sound_bitrate: None,
-        };
-        let original = Object::new(1, 1, vec![ChunkId::of(b"1")]).unwrap();
-        let leased = LeasedJob {
-            job: Job::first(original.id(), ToolVersion::current()),
-            token: LeaseToken::new(1),
-            original,
-            lasts: Duration::from_secs(60),
-        };
         let jobs = Arc::new(Strict {
-            job: Mutex::new(Some(leased)),
+            job: Mutex::new(Some(leased(1))),
             reports: Mutex::default(),
             has_failed: Notify::new(),
         });
-        let folder = tempfile::tempdir().unwrap();
-        let folders = JobFolders::open(Env::real(), folder.path().into());
-        let worker = Worker::new(
-            Env::real(),
-            Arc::clone(&jobs) as Arc<_>,
-            Arc::new(NoChunks),
-            Arc::new(Planner(ToolVersion::current(), plan.clone())),
-            folders.await.unwrap(),
-        );
-        worker
-            .run(NonZeroUsize::MIN, jobs.has_failed.notified())
-            .await;
+        run(Arc::clone(&jobs) as Arc<_>, 1, jobs.has_failed.notified()).await;
 
         let reports = jobs.reports.lock().unwrap();
         let [(first_id, first), (second_id, second)] = &reports[..] else {
             panic!("{reports:?}");
         };
-        assert_eq!(*first, JobResult::Done(JobOutput::Planned(plan)));
+        assert_eq!(*first, JobResult::Done(JobOutput::Planned(short_plan())));
         let reason = "its result does not fit the job".to_owned();
         assert_eq!(*second, JobResult::Failed(reason));
         assert_ne!(first_id, second_id);
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_stops_gives_back_the_leases_it_has_not_heard_of() {
+        let jobs = Arc::new(Forgetful::default());
+        run(Arc::clone(&jobs) as Arc<_>, 2, jobs.has_asked.notified()).await;
+        let given_back = jobs.given_back.lock().unwrap();
+        assert_eq!(*given_back, [1, 2].map(LeaseToken::new).into());
     }
 }

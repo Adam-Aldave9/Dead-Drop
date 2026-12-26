@@ -2,9 +2,10 @@
 
 use std::{cell::Cell, collections::BTreeMap, ops::Add, rc::Rc, time::Duration};
 
+use futures_util::future::join_all;
 use reel_meta::State;
 use reel_sim::{CrashKind, dice::Dice, millis};
-use reel_types::{Change, Heat, HotList, NodeId, Outcome, TimeWindow, VideoId};
+use reel_types::{Change, Heat, Homes, HotList, NodeId, Outcome, TimeWindow, VideoId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,12 +13,15 @@ use crate::{
     nodes::{FIVE, SIX},
     sweep::{
         HOUR,
-        random::{Client, data_of},
+        random::{Client, POLL, data_of},
     },
 };
 
 /// No clock gets so far.
 const FAR_AHEAD: Duration = HOUR.saturating_mul(24 * 30);
+/// One after another, they would often not be done in time.
+const UPLOADS_AT_ONCE: usize = 4;
+const LONGEST_WAIT: Duration = Duration::from_secs(4);
 const MORE_THAN_FIT: u64 = HotList::MOST_VIDEOS as u64 + 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +41,11 @@ pub enum Decided {
     },
     /// So many new videos of one file are hot for a while, and then deleted.
     Many(u64),
+    /// All hot videos of a file with extra copies cool, or none of these copies could go. The number
+    /// chooses the file.
+    CoolFile(u64),
+    /// The video of the last decision is hot again once one of its extra copies is gone.
+    AgainHalfway,
 }
 
 /// The numbers choose one of several.
@@ -79,7 +88,7 @@ pub fn draw(seed: u64) -> Option<(Vec<Fault>, Vec<Decision>)> {
         event: Event::Join { node: SIX[5] },
     }];
     let mut decisions = Vec::new();
-    if dice.percent(40) {
+    if dice.percent(60) {
         decisions.push(Decision {
             at: dice.millis(1_000..3_000),
             heat: Decided::Many(MORE_THAN_FIT),
@@ -153,15 +162,18 @@ fn draw_heating(dice: &Dice, at: Duration) -> Vec<Decision> {
     hot.collect()
 }
 
-/// Every other video is hot again before all its extra copies can be gone.
+/// Every other file is hot again before all its extra copies are gone.
 fn draw_cooling(dice: &Dice, at: Duration) -> Vec<Decision> {
     let mut decisions = Vec::new();
     let mut at = at;
     for _ in 0..3 {
-        decisions.push(next(at, Chosen::Hot(draw_lot(dice)), Heat::Cool));
+        let heat = Decided::CoolFile(draw_lot(dice));
+        decisions.push(Decision { at, heat });
         if dice.percent(50) {
-            at += dice.millis(0..200);
-            decisions.push(next(at, Chosen::Same, Heat::Hot));
+            decisions.push(Decision {
+                at,
+                heat: Decided::AgainHalfway,
+            });
         }
         at += dice.millis(0..200);
     }
@@ -293,13 +305,23 @@ impl Decider {
                     self.decide(video, to, window).await;
                 }
                 Decided::Many(count) => self.heat_many(count).await,
+                Decided::CoolFile(lot) => {
+                    for video in self.hot_videos_of_a_file(lot) {
+                        self.last = Some(video);
+                        self.decide(video, Heat::Cool, Window::Next).await;
+                    }
+                }
+                Decided::AgainHalfway => {
+                    let video = self.choose(Chosen::Same);
+                    self.wait_for_a_deletion(video).await;
+                    self.decide(video, Heat::Hot, Window::Next).await;
+                }
             }
         }
     }
 
     fn choose(&mut self, video: Chosen) -> VideoId {
-        let states = self.client.nodes.iter().filter_map(|node| node.state());
-        let newest = states.max_by_key(State::last_video_change);
+        let newest = self.newest_state();
         let hot = newest.as_ref().map(|state| state.hot_list().videos);
         let hot: Vec<_> = hot.into_iter().flatten().collect();
         let present = newest.map(|state| state.videos()).unwrap_or_default();
@@ -347,14 +369,65 @@ impl Decider {
         self.answers.set(answers);
     }
 
+    /// While a node is away, no copy may go for a long time.
+    async fn wait_for_a_deletion(&self, video: VideoId) {
+        let env = &self.client.putter.env;
+        let deletion = async {
+            let before = self.copies(video);
+            while self.copies(video) >= before {
+                env.clock.sleep(POLL).await;
+            }
+        };
+        let _ = env.timeout(LONGEST_WAIT, deletion).await;
+    }
+
+    /// Empty if no hot video has extra copies.
+    fn hot_videos_of_a_file(&self, lot: u64) -> Vec<VideoId> {
+        let Some(state) = self.newest_state() else {
+            return Vec::new();
+        };
+        let mut files = BTreeMap::<_, Vec<_>>::new();
+        for video in state.hot_list().videos {
+            let original = state.video(video).map(|video| video.original.id());
+            files.entry(original).or_default().push(video);
+        }
+        let has_extra_copies = |videos: &Vec<VideoId>| {
+            let made = state.processing(videos[0]);
+            let chunks = made.map_or(0, |made| made.chunks().count());
+            self.copies(videos[0]) > chunks * Homes::Three.count()
+        };
+        let mut files: Vec<_> = files.into_values().filter(has_extra_copies).collect();
+        match lot.checked_rem(files.len() as u64) {
+            Some(chosen) => files.swap_remove(chosen as usize),
+            None => Vec::new(),
+        }
+    }
+
+    fn copies(&self, video: VideoId) -> usize {
+        let made = self
+            .newest_state()
+            .and_then(|state| state.processing(video));
+        let made = made.map(|made| made.chunks().collect::<Vec<_>>());
+        let stores = self.client.nodes.iter().filter_map(|node| node.store());
+        let copies = stores.map(|store| {
+            let chunks = made.iter().flatten();
+            chunks.filter(|id| store.unused_for(**id).is_some()).count()
+        });
+        copies.sum()
+    }
+
+    fn newest_state(&self) -> Option<State> {
+        let states = self.client.nodes.iter().filter_map(|node| node.state());
+        states.max_by_key(State::last_video_change)
+    }
+
     async fn heat_many(&mut self, count: u64) {
         let mut videos = Vec::new();
-        for _ in 0..count {
-            if turmoil::sim_elapsed().unwrap() > LAST {
-                break;
-            }
-            let video = self.client.putter.put_through(&FIVE, &data_of(0)).await;
-            videos.extend(video);
+        while (videos.len() as u64) < count && turmoil::sim_elapsed().unwrap() < LAST {
+            let putter = &self.client.putter;
+            let data = data_of(0);
+            let uploads = (0..UPLOADS_AT_ONCE).map(|_| putter.put_through(&FIVE, &data));
+            videos.extend(join_all(uploads).await.into_iter().flatten());
         }
         for video in &videos {
             self.decide(video.id, Heat::Hot, Window::Next).await;

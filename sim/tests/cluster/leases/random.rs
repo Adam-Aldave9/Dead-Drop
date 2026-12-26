@@ -160,8 +160,38 @@ fn draw(seed: u64) -> Vec<Happening> {
     if let Some((faults, decisions)) = heat::draw(seed) {
         all.extend(faults.into_iter().map(Happening::Node));
         all.extend(decisions.into_iter().map(Happening::Heat));
+    } else {
+        all.extend(draw_quiet_end(seed));
     }
     all.sort_by_key(Happening::at);
+    all
+}
+
+/// Only after some undisturbed time does a leader give up a silent worker, or renew the jobs of an
+/// older version. So some workers fall silent once all other faults are over, and a node dies at
+/// about the moment at which the leader acts.
+fn draw_quiet_end(seed: u64) -> Vec<Happening> {
+    let dice = Dice::new(seed.rotate_left(44));
+    let silent = (0..WORKERS).filter(|_| dice.percent(60)).map(|worker| {
+        let lasts = dice.millis(7_000..12_000);
+        Happening::Worker {
+            at: LAST + dice.millis(0..1_500),
+            worker,
+            trouble: *dice.pick(&[Trouble::Freeze(lasts), Trouble::CutOff(lasts)]),
+        }
+    });
+    let mut all: Vec<_> = silent.collect();
+    let crash = Crash {
+        kind: *dice.pick(&[CrashKind::Kill, CrashKind::PowerCut]),
+        down: dice.millis(0..2_000),
+    };
+    all.push(Happening::Node(Fault {
+        at: LAST + dice.millis(7_000..10_000),
+        event: Event::Crash {
+            node: *dice.pick(&NODES),
+            crash,
+        },
+    }));
     all
 }
 
@@ -170,8 +200,8 @@ fn draw_trouble(dice: &Dice) -> Trouble {
     let lasts = dice.millis(100..12_000);
     match dice.number(0..100) {
         0..30 => Trouble::Kill(dice.millis(0..4_000)),
-        30..40 => Trouble::Stop(dice.millis(0..4_000)),
-        40..65 => Trouble::Freeze(lasts),
+        30..48 => Trouble::Stop(dice.millis(0..4_000)),
+        48..65 => Trouble::Freeze(lasts),
         65..80 => Trouble::CutOff(lasts),
         _ => Trouble::HideFromLeader(lasts),
     }

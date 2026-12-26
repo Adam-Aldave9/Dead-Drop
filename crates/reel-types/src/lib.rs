@@ -1,5 +1,6 @@
 //! IDs, records and commands shared by the other Reel crates.
 
+mod analytics;
 pub mod api;
 mod cluster;
 mod events;
@@ -13,6 +14,7 @@ mod processing;
 mod store;
 mod time;
 
+pub use analytics::Analytics;
 pub use cluster::{
     CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, HotList, Missing, News, Node,
     NodeState,

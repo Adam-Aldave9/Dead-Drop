@@ -1516,6 +1516,7 @@ dependencies = [
  "hyper-util",
  "openraft",
  "proptest",
+ "reel-analytics",
  "reel-cli",
  "reel-env",
  "reel-events",

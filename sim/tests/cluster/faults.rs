@@ -365,6 +365,25 @@ pub fn with_a_bad_disk(faults: &[Fault]) -> Option<NodeId> {
     })
 }
 
+pub const LOG_STARTS: Fault = Fault {
+    at: Duration::ZERO,
+    event: Event::StartLog,
+};
+
+pub const LOG_AWAY: Fault = Fault {
+    at: Duration::ZERO,
+    event: Event::StopLog,
+};
+
+/// Half of the runs also have a log.
+pub fn with_log(seed: u64, mut faults: Vec<Fault>) -> Vec<Fault> {
+    if let Some(log) = draw_log(seed) {
+        faults.extend(log);
+        faults.sort_by_key(|fault| fault.at);
+    }
+    faults
+}
+
 /// For half of the seeds. The log always works, is away from the start, stops halfway for good, or
 /// comes and goes, each for one of eight seeds in a row.
 pub fn draw_log(seed: u64) -> Option<Vec<Fault>> {
@@ -378,14 +397,14 @@ pub fn draw_log(seed: u64) -> Option<Vec<Fault>> {
         event: Event::StopLog,
     };
     match seed % 8 {
-        0 => Some(vec![start(Duration::ZERO)]),
-        1 => Some(vec![stop(Duration::ZERO)]),
+        0 => Some(vec![LOG_STARTS]),
+        1 => Some(vec![LOG_AWAY]),
         2 => {
             let halfway = dice.millis(8_000..18_000);
-            Some(vec![start(Duration::ZERO), stop(halfway)])
+            Some(vec![LOG_STARTS, stop(halfway)])
         }
         3 => {
-            let mut changes = vec![start(Duration::ZERO)];
+            let mut changes = vec![LOG_STARTS];
             let mut at = dice.millis(2_000..6_000);
             while at < LAST {
                 let back = at + dice.millis(500..5_000);

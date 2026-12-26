@@ -74,15 +74,23 @@ pub enum Window {
     FarAhead,
 }
 
-/// For half of the seeds. A sixth node joins in these runs, or five homes would be all nodes.
+/// Whether somebody decides in a run without a log.
+pub fn is_drawn(seed: u64) -> bool {
+    !dice_of(seed).percent(50)
+}
+
+fn dice_of(seed: u64) -> Dice {
+    Dice::new(seed.rotate_left(36))
+}
+
+/// A sixth node joins in these runs, or five homes would be all nodes.
 ///
 /// At first, there is hardly anything to copy, and a node that starts again takes all its copies for
 /// new. So these runs go on after the last fault of the others, when most jobs are done.
-pub fn draw(seed: u64) -> Option<(Vec<Fault>, Vec<Decision>)> {
-    let dice = Dice::new(seed.rotate_left(36));
-    if dice.percent(50) {
-        return None;
-    }
+pub fn draw(seed: u64) -> (Vec<Fault>, Vec<Decision>) {
+    let dice = dice_of(seed);
+    // `is_drawn` has used this one.
+    let _ = dice.percent(50);
     let mut faults = vec![Fault {
         at: dice.millis(0..LAST.as_millis() as u64),
         event: Event::Join { node: SIX[5] },
@@ -141,7 +149,7 @@ pub fn draw(seed: u64) -> Option<(Vec<Fault>, Vec<Decision>)> {
         decisions.extend(draw_cooling(&dice, at));
     }
     decisions.sort_by_key(|decision| decision.at);
-    Some((faults, decisions))
+    (faults, decisions)
 }
 
 fn draw_lot(dice: &Dice) -> u64 {

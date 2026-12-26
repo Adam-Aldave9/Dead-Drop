@@ -5,7 +5,10 @@ use std::{
     cell::Cell,
     collections::VecDeque,
     rc::Rc,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 
@@ -24,6 +27,7 @@ use crate::{
     faults::{self, Fault},
     nodes::{Cluster, FIVE, Node, SIX, Sweeping},
     repair::SOON,
+    run_log::{RunLog, Sent},
     sweep::{
         Deleted,
         random::{
@@ -43,6 +47,8 @@ struct Counts {
     permanent_faults: u32,
     plays: u32,
     deleted: Deleted,
+    /// By the leaders.
+    published: Sent,
 }
 
 struct Viewer {
@@ -134,6 +140,10 @@ fn run(run: &Run<Fault>, planted: Planted) -> Counts {
     let mut cluster =
         Cluster::start_sweeping(&mut sim, run.seed, SIX, silence, sweeping, all.clone());
     cluster.check_disks_within(CHECK_PERIOD);
+    let log = RunLog::of_run(run);
+    if let Some(log) = &log {
+        cluster.let_leaders_publish(log);
+    }
     let deleted = cluster.copies.as_ref().unwrap().deleted();
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
@@ -213,7 +223,12 @@ fn run(run: &Run<Fault>, planted: Planted) -> Counts {
         }
     }
     counts.plays = plays.get();
+    counts.published = log.map(|log| log.changes()).unwrap_or_default();
     counts
+}
+
+fn draw(seed: u64) -> Vec<Fault> {
+    faults::with_log(seed, faults::draw_everything(seed))
 }
 
 const MAIN_TEST: &str = "everything::nothing_needed_is_lost_whatever_fails";
@@ -223,8 +238,11 @@ const MAIN_TEST: &str = "everything::nothing_needed_is_lost_whatever_fails";
 fn nothing_needed_is_lost_whatever_fails() {
     let planted = Planted::from_env();
     let [permanent, plays, unneeded, moved] = [(); 4].map(|()| AtomicU32::new(0));
-    let runs = runs::check("everything", 0..40, faults::draw_everything, |drawn| {
+    let all = Mutex::new(Sent::default());
+    let runs = runs::check("everything", 0..40, draw, |drawn| {
         let counts = run(drawn, planted);
+        let mut all = all.lock().unwrap();
+        *all = *all + counts.published;
         permanent.fetch_add(counts.permanent_faults, Ordering::Relaxed);
         plays.fetch_add(counts.plays, Ordering::Relaxed);
         unneeded.fetch_add(counts.deleted.unneeded, Ordering::Relaxed);
@@ -238,6 +256,12 @@ fn nothing_needed_is_lost_whatever_fails() {
     );
     let enough = counts.iter().all(|count| *count as usize > runs / 2);
     assert!(runs < 40 || enough, "{counts:?}");
+    let published = all.into_inner().unwrap();
+    println!("the leaders published {published:?}");
+    assert!(
+        runs < 40 || published.are_all_above(runs as u32 / 4),
+        "{published:?}"
+    );
 }
 
 /// `sim/tests/repair/orders.rs` has the mistakes that random runs hardly ever notice.
@@ -256,7 +280,7 @@ fn every_planted_mistake_is_caught_while_anything_fails() {
 
 #[test]
 fn a_seed_always_does_the_same_to_six_nodes() {
-    crate::check_replays(0..4, faults::draw_everything, |drawn| {
+    crate::check_replays(0..4, draw, |drawn| {
         trace::of(|| run(drawn, Planted::default()))
     });
 }

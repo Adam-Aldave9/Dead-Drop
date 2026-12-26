@@ -1,9 +1,9 @@
-//! The event log of a run, which counts what the gateways tell it.
+//! The event log of a run, which counts what gateways and leaders tell it.
 
 use std::{
     ops::Add,
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -12,7 +12,12 @@ use std::{
 use bytes::Bytes;
 use reel_env::{Env, sim::SimDisk};
 use reel_events::{Faults, MemoryLog};
-use reel_types::{Event, EventLog, Offset, Partition, PlaybackEvent, Record, Reply, Target, Topic};
+use reel_sim::runs::Run;
+use reel_types::{
+    Event as _, EventLog, Offset, Partition, PlaybackEvent, Record, Reply, Target, Topic,
+};
+
+use crate::faults::{Event, Fault};
 
 /// Without any delay, nobody could tell a gateway that waits for the log from one that does not.
 const DELAY: Duration = Duration::from_millis(5);
@@ -20,11 +25,11 @@ const DELAY: Duration = Duration::from_millis(5);
 pub struct RunLog {
     log: MemoryLog,
     is_away: AtomicBool,
-    sent: Mutex<Sent>,
+    segments: Mutex<Sent>,
+    changes: Mutex<Sent>,
 }
 
-/// How many segments the gateways sent to viewers while they reached the log, and while they did
-/// not.
+/// How many events came while the log could be reached, and while it could not.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sent {
     pub with_log: u32,
@@ -65,8 +70,16 @@ impl RunLog {
         Self {
             log,
             is_away: AtomicBool::new(true),
-            sent: Mutex::default(),
+            segments: Mutex::default(),
+            changes: Mutex::default(),
         }
+    }
+
+    /// `None` if nothing is said about a log.
+    pub fn of_run(run: &Run<Fault>) -> Option<Arc<Self>> {
+        let mut events = run.faults.iter().map(|fault| &fault.event);
+        let has_log = events.any(Event::is_about_the_log);
+        has_log.then(|| Arc::new(Self::new(run.seed)))
     }
 
     pub fn start(&self) {
@@ -79,8 +92,27 @@ impl RunLog {
         self.log.stop();
     }
 
-    pub fn sent(&self) -> Sent {
-        *self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    pub fn is_away(&self) -> bool {
+        self.is_away.load(Ordering::Relaxed)
+    }
+
+    /// The segments that gateways sent to viewers.
+    pub fn segments(&self) -> Sent {
+        *self.segments.lock().unwrap()
+    }
+
+    /// The changes that leaders wanted to publish, each try for itself.
+    pub fn changes(&self) -> Sent {
+        *self.changes.lock().unwrap()
+    }
+
+    fn count(&self, all: &Mutex<Sent>) {
+        let mut sent = all.lock().unwrap();
+        if self.is_away() {
+            sent.without_log += 1;
+        } else {
+            sent.with_log += 1;
+        }
     }
 }
 
@@ -89,17 +121,15 @@ impl EventLog for RunLog {
         if topic == PlaybackEvent::TOPIC
             && let PlaybackEvent::SegmentSent { .. } = PlaybackEvent::from_bytes(&event).unwrap()
         {
-            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.is_away.load(Ordering::Relaxed) {
-                sent.without_log += 1;
-            } else {
-                sent.with_log += 1;
-            }
+            self.count(&self.segments);
         }
         self.log.offer(topic, to, event);
     }
 
     fn publish(&self, topic: Topic, to: Target, event: Bytes) -> Reply<'_, ()> {
+        if topic != PlaybackEvent::TOPIC {
+            self.count(&self.changes);
+        }
         self.log.publish(topic, to, event)
     }
 

@@ -48,7 +48,7 @@ use crate::{
     gateway::{
         Gateway, PART, Proposals, chunk_files, chunk_of, chunk_path, intact_chunks, is_damaged,
     },
-    leases::Workers,
+    leases::{Analytics, Workers},
     outbox::AllEvents,
     run_log::RunLog,
     sweep::Copies,
@@ -179,7 +179,7 @@ pub struct Node {
     mistake: Option<Mistake>,
     /// Where it publishes events while it leads. It reaches the log even if it reaches no other
     /// node.
-    events: Option<Arc<dyn EventLog>>,
+    events: RefCell<Option<Arc<dyn EventLog>>>,
     /// What it is built for, from its next start on.
     pub tool: RefCell<ToolVersion>,
     sweeping: Sweeping,
@@ -230,7 +230,7 @@ impl Node {
             metadata: RefCell::default(),
             applied: Applied::default(),
             mistake: None,
-            events: None,
+            events: RefCell::default(),
             tool: RefCell::new(ToolVersion::current()),
             // Nothing goes before a test lets a day pass.
             sweeping: Sweeping {
@@ -508,8 +508,9 @@ impl Node {
                 Err(error) => error,
             }
         };
+        let events = self.events.borrow().clone();
         let publish_events = async {
-            match &self.events {
+            match &events {
                 Some(log) => metadata.publish_events(&**log).await,
                 None => pending().await,
             }
@@ -766,6 +767,7 @@ pub struct Cluster {
     anything_committed: bool,
     pub copies: Option<Copies>,
     pub workers: Option<Workers>,
+    pub analytics: Option<Analytics>,
     log: Option<Arc<RunLog>>,
     pub all_events: Option<Rc<RefCell<AllEvents>>>,
 }
@@ -798,7 +800,7 @@ impl Cluster {
         let node = |id| Node {
             silence,
             mistake,
-            events: Some(Arc::clone(log)),
+            events: RefCell::new(Some(Arc::clone(log))),
             ..Node::new(id, seed)
         };
         Self::start_nodes(sim, FIVE.map(node))
@@ -902,6 +904,7 @@ impl Cluster {
             anything_committed: false,
             copies: None,
             workers: None,
+            analytics: None,
             log: None,
             all_events: None,
         }
@@ -931,6 +934,14 @@ impl Cluster {
         self.log = Some(Arc::clone(log));
         for gateway in self.nodes.iter().filter_map(|node| node.gateway.as_ref()) {
             gateway.events.replace(Some(Arc::clone(log) as Arc<_>));
+        }
+    }
+
+    /// Whoever leads publishes there what changes. Call this before the first step.
+    pub fn let_leaders_publish(&mut self, log: &Arc<RunLog>) {
+        self.log = Some(Arc::clone(log));
+        for node in &self.nodes {
+            node.events.replace(Some(Arc::clone(log) as Arc<_>));
         }
     }
 
@@ -1089,6 +1100,9 @@ impl Cluster {
             let is_in_trouble = any_down || !self.cut_links.is_empty();
             copies.step(sim.elapsed(), &self.nodes, is_in_trouble);
         }
+        if let Some(analytics) = &mut self.analytics {
+            analytics.step(sim);
+        }
         match (&mut self.workers, &self.all_events) {
             (Some(workers), _) => workers.step(sim, &self.nodes),
             (None, Some(all)) => all.borrow_mut().read(&self.nodes),
@@ -1195,12 +1209,15 @@ impl Cluster {
         let until = sim.elapsed() + crash.down;
         self.cuts.push(Cut { links, until });
         self.set_links(sim);
+        let lasts = match crash.kind {
+            CrashKind::Kill => Duration::ZERO,
+            CrashKind::PowerCut => crash.down,
+        };
         if let Some(workers) = &mut self.workers {
-            let lasts = match crash.kind {
-                CrashKind::Kill => Duration::ZERO,
-                CrashKind::PowerCut => crash.down,
-            };
             workers.lose(sim, node.id, lasts);
+        }
+        if let Some(analytics) = &mut self.analytics {
+            analytics.lose(sim, node.id, lasts);
         }
         with_default(NoSubscriber::default(), || {
             if crash.kind == CrashKind::PowerCut {

@@ -17,7 +17,10 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use reel_env::Env;
-use reel_types::{MAX_CHUNK_SIZE, RequestId, api::Failure};
+use reel_types::{
+    MAX_CHUNK_SIZE, RequestId, SessionId,
+    api::{Failure, SESSION_HEADER},
+};
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
@@ -52,6 +55,7 @@ pub(crate) struct Client {
     env: Env,
     gateways: Gateways,
     turn: AtomicUsize,
+    session: Option<SessionId>,
     report: Report,
     last_progress: Mutex<Instant>,
 }
@@ -101,7 +105,17 @@ impl Client {
             env,
             gateways,
             turn: AtomicUsize::new(0),
+            session: None,
             report,
+        }
+    }
+
+    /// For one viewer of several. They start at different gateways.
+    pub(crate) fn for_viewer(env: Env, gateways: Gateways, number: usize) -> Self {
+        Self {
+            turn: AtomicUsize::new(number),
+            session: Some(SessionId::from_bytes(env.random_bytes())),
+            ..Self::new(env, gateways, Box::new(|_| {}))
         }
     }
 
@@ -139,7 +153,8 @@ impl Client {
         loop {
             let turn = self.turn.load(Ordering::Relaxed);
             let gateway = self.gateways.turn(turn);
-            let request = request(Method::GET, path)
+            let request = self
+                .viewer_request(Method::GET, path)
                 .header(HOST, gateway.host_header()?)
                 .body(Full::default())?;
             let exchange = self.exchange(gateway, request, FIRST_BYTE_TIME);
@@ -157,6 +172,26 @@ impl Client {
             retries += 1;
             self.env.clock.sleep(RETRY_PAUSE).await;
         }
+    }
+
+    /// Sends it only once, because a gateway may have counted a report without an answer.
+    pub(crate) async fn report(&self, path: &str, json: Bytes) -> Result<(), StatusError> {
+        let turn = self.turn.load(Ordering::Relaxed);
+        let gateway = self.gateways.turn(turn);
+        let request = self
+            .viewer_request(Method::POST, path)
+            .header(HOST, gateway.host_header()?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(json))?;
+        let exchange = self.exchange(gateway, request, FIRST_BYTE_TIME);
+        let error = match self.env.timeout(FETCH_TIME, exchange).await {
+            Ok(Ok(answer)) if answer.status.is_success() => return Ok(()),
+            Ok(Ok(answer)) => answer.refusal().into(),
+            Ok(Err(error)) => error,
+            Err(timed_out) => timed_out.into(),
+        };
+        self.leave(turn);
+        Err(error.into())
     }
 
     pub(crate) async fn post(
@@ -229,6 +264,14 @@ impl Client {
             };
             self.leave(turn);
             self.pause(&mut failures, error).await?;
+        }
+    }
+
+    fn viewer_request(&self, method: Method, path: &str) -> http::request::Builder {
+        let request = request(method, path);
+        match self.session {
+            Some(session) => request.header(SESSION_HEADER, session.to_string()),
+            None => request,
         }
     }
 

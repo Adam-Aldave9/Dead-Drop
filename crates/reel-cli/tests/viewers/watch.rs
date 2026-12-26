@@ -1,112 +1,17 @@
-//! Plays videos from a small server in memory. Time is simulated, so minutes pass at once.
-
-#![allow(
-    clippy::unwrap_used,
-    reason = "Clippy exempts test functions, but not their helpers"
-)]
-
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::pending,
-    io,
-    net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::Duration,
 };
 
 use bytes::Bytes;
 use reel_cli::{RequestError, Stall, WatchError, Watched, watch};
-use reel_env::{BoxFuture, Connection, Env, Listener, Network};
-use reel_types::{Quality, VideoId};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
-    time::Instant,
+use reel_types::Quality;
+
+use crate::site::{
+    BUFFER, Fault, Faults, LARGE, LENGTH, Request, SEGMENT, SEGMENTS, SMALL, Site, VIDEO,
+    assert_close, files, folder,
 };
-
-const SMALL: Quality = Quality::new(360);
-const LARGE: Quality = Quality::new(720);
-const VIDEO: VideoId = VideoId::from_bytes([7; 16]);
-const SEGMENTS: usize = 10;
-const SEGMENT: Duration = Duration::from_secs(6);
-const LENGTH: Duration = Duration::from_secs(60);
-const BUFFER: Duration = Duration::from_secs(12);
-/// tokio rounds every wait up to a millisecond.
-const ROUNDING: Duration = Duration::from_millis(50);
-
-#[derive(Debug, Clone, Copy)]
-enum Fault {
-    Unreachable,
-    Refused(u16),
-    Silent,
-    /// The connection ends in the middle of the answer.
-    Cut,
-    /// The answer stops in the middle, and the connection stays open.
-    HalfSilent,
-}
-
-/// Decides from the host, the path and the time since the start.
-type Faults = fn(&str, &str, Duration) -> Option<Fault>;
-
-struct Request {
-    path: String,
-    at: Duration,
-}
-
-struct Site {
-    files: BTreeMap<String, Bytes>,
-    start: Instant,
-    faults: Faults,
-    requests: Mutex<Vec<Request>>,
-}
-
-#[derive(Clone)]
-struct Memory(Arc<Site>);
-
-impl Network for Memory {
-    fn listen(&self, _: SocketAddr) -> BoxFuture<'_, io::Result<Box<dyn Listener>>> {
-        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
-    }
-
-    fn connect<'a>(&'a self, host: &'a str, _: u16) -> BoxFuture<'a, io::Result<Connection>> {
-        let (client, server) = duplex(64 * 1024);
-        tokio::spawn(answer(Arc::clone(&self.0), host.to_owned(), server));
-        Box::pin(async { Ok(Box::new(client) as Connection) })
-    }
-}
-
-async fn answer(site: Arc<Site>, host: String, mut stream: DuplexStream) {
-    let mut request = Vec::new();
-    while !request.ends_with(b"\r\n\r\n") {
-        request.push(stream.read_u8().await.unwrap());
-    }
-    let request = String::from_utf8(request).unwrap();
-    let path = request.split(' ').nth(1).unwrap().to_owned();
-    let at = site.start.elapsed();
-    let fault = (site.faults)(&host, &path, at);
-    let body = site.files.get(&path).cloned();
-    site.requests.lock().unwrap().push(Request { path, at });
-
-    let (status, body) = match (fault, body) {
-        (Some(Fault::Unreachable), _) => return,
-        (Some(Fault::Silent), _) => pending().await,
-        (Some(Fault::Refused(status)), _) => (status, Bytes::new()),
-        (_, Some(body)) => (200, body),
-        (_, None) => (404, Bytes::new()),
-    };
-    let head = format!(
-        "HTTP/1.1 {status} \r\ncontent-length: {}\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).await.unwrap();
-    let sent = match fault {
-        Some(Fault::Cut | Fault::HalfSilent) => body.len() / 2,
-        _ => body.len(),
-    };
-    stream.write_all(&body[..sent]).await.unwrap();
-    if let Some(Fault::HalfSilent) = fault {
-        pending::<()>().await;
-    }
-}
 
 struct Played {
     result: Result<Watched, WatchError>,
@@ -115,55 +20,8 @@ struct Played {
     requests: Vec<Request>,
 }
 
-fn folder() -> String {
-    format!("/v1/videos/{VIDEO}")
-}
-
-/// One minute in two sizes. The second half has another init segment.
-fn files(sound: Option<Duration>) -> BTreeMap<String, Bytes> {
-    let mut master = "#EXTM3U\n".to_owned();
-    let mut texts = BTreeMap::new();
-    let mut track = |name: &str, segment: Duration| {
-        let mut list = "#EXTM3U\n".to_owned();
-        for number in 0..SEGMENTS {
-            if number % 5 == 0 {
-                let init = format!("{name}/init-{}.mp4", number / 5);
-                list += &format!("#EXT-X-MAP:URI=\"{init}\"\n");
-                texts.insert(init, format!("{name} init {number}"));
-            }
-            let path = format!("{name}/{number}.m4s");
-            list += &format!("#EXTINF:{},\n{path}\n", segment.as_secs_f64());
-            texts.insert(path, format!("{name} {number} ").repeat(1_000));
-        }
-        texts.insert(format!("{name}.m3u8"), list + "#EXT-X-ENDLIST\n");
-    };
-    if let Some(segment) = sound {
-        master += "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"hls/1/sound.m3u8\"\n";
-        track("sound", segment);
-    }
-    for name in ["360p", "720p"] {
-        master += &format!("#EXT-X-STREAM-INF:BANDWIDTH=1\nhls/1/{name}.m3u8\n");
-        track(name, SEGMENT);
-    }
-    let folder = folder();
-    let texts = texts.into_iter();
-    let mut files: BTreeMap<_, _> = texts
-        .map(|(path, text)| (format!("{folder}/hls/1/{path}"), Bytes::from(text)))
-        .collect();
-    files.insert(format!("{folder}/master.m3u8"), master.into());
-    files
-}
-
 async fn play(files: BTreeMap<String, Bytes>, quality: Option<Quality>, faults: Faults) -> Played {
-    let mut env = Env::real();
-    let start = env.clock.instant();
-    let site = Arc::new(Site {
-        files,
-        start,
-        faults,
-        requests: Mutex::default(),
-    });
-    env.network = Arc::new(Memory(Arc::clone(&site)));
+    let (env, site) = Site::start(files, faults);
     let received = Mutex::new(Vec::new());
     let note = |path: &str, data: &Bytes| {
         let mut received = received.lock().unwrap();
@@ -172,20 +30,12 @@ async fn play(files: BTreeMap<String, Bytes>, quality: Option<Quality>, faults: 
     let gateways = "http://a:1,http://b:1".parse().unwrap();
     let watching = watch(env.clone(), gateways, VIDEO, quality, note);
     let result = env.timeout(LENGTH * 10, watching).await.unwrap();
-    let requests = std::mem::take(&mut *site.requests.lock().unwrap());
     Played {
         result,
-        took: start.elapsed(),
+        took: site.start.elapsed(),
         received: received.into_inner().unwrap(),
-        requests,
+        requests: site.requests(),
     }
-}
-
-fn assert_close(time: Duration, expected: Duration) {
-    assert!(
-        time.abs_diff(expected) <= ROUNDING,
-        "{time:?}, not {expected:?}"
-    );
 }
 
 #[tokio::test(start_paused = true)]

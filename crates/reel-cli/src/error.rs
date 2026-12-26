@@ -3,6 +3,7 @@ use std::{error::Error, io};
 use hyper::{StatusCode, http};
 use reel_env::{JobLost, TimedOut};
 use reel_types::MAX_CHUNKS;
+use tokio::task::JoinError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PutError {
@@ -48,6 +49,16 @@ pub enum WatchError {
     Playlist(#[from] InvalidPlaylist),
     #[error("cannot build a request")]
     Request(#[from] http::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("cannot list the videos")]
+    NoList(#[from] StatusError),
+    #[error("no video has the ID or the title {0}")]
+    NoSuchVideo(String),
+    #[error("a viewer broke off")]
+    Lost(#[from] JoinError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

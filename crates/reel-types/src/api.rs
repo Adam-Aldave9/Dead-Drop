@@ -11,6 +11,9 @@ use crate::{
 
 /// Names the [`SessionId`](crate::SessionId) of a viewer. Without it, a request is not counted.
 pub const SESSION_HEADER: &str = "reel-session";
+/// Names the node that had the chunk, on every segment and init segment. A browser keeps them for
+/// good, so there it can be the node of an earlier request.
+pub const NODE_HEADER: &str = "reel-node";
 /// A [`PlaybackReport`] with more events is refused.
 pub const MOST_REPORTED_EVENTS: usize = 100;
 

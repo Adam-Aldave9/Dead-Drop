@@ -69,6 +69,13 @@ impl Network for Memory {
     }
 }
 
+/// Three nodes take turns with the segments and init segments of each track.
+fn node_of(path: &str) -> Option<u32> {
+    let (_, file) = path.rsplit_once('/')?;
+    let number = file.trim_start_matches("init-").split_once('.')?.0;
+    number.parse().ok().map(|number: u32| number % 3 + 1)
+}
+
 async fn answer(site: Arc<Site>, host: String, mut stream: DuplexStream) {
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
@@ -87,6 +94,7 @@ async fn answer(site: Arc<Site>, host: String, mut stream: DuplexStream) {
     let at = site.start.elapsed();
     let fault = (site.faults)(&host, &path, at);
     let body = site.files.get(&path).cloned();
+    let node = node_of(&path).map(|node| format!("reel-node: {node}\r\n"));
     site.requests.lock().unwrap().push(Request {
         host,
         path,
@@ -103,8 +111,9 @@ async fn answer(site: Arc<Site>, host: String, mut stream: DuplexStream) {
         (_, None) => (404, Bytes::new()),
     };
     let head = format!(
-        "HTTP/1.1 {status} \r\ncontent-length: {}\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} \r\ncontent-length: {}\r\n{}\r\n",
+        body.len(),
+        node.unwrap_or_default()
     );
     stream.write_all(head.as_bytes()).await.unwrap();
     let sent = match fault {

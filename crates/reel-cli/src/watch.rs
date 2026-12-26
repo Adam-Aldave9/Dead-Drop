@@ -1,12 +1,12 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use bytes::Bytes;
 use reel_env::Env;
-use reel_types::{Quality, VideoId, api::PlayerEvent};
+use reel_types::{NodeId, Quality, VideoId, api::PlayerEvent};
 use tokio::time::Instant;
 
 use crate::{
@@ -81,7 +81,7 @@ impl<F: Fn(&str, &Bytes)> Viewer<F> {
         quality: Option<Quality>,
     ) -> Result<Watched, WatchError> {
         let path = format!("/v1/videos/{video}/master.m3u8");
-        let master = playlist::master(&path, &self.client.fetch(&path).await?)?;
+        let master = playlist::master(&path, &self.client.fetch(&path).await?.body)?;
         let picture = match quality {
             Some(quality) => master.pictures.get(&quality),
             None => master.pictures.values().next_back(),
@@ -127,8 +127,12 @@ impl<F: Fn(&str, &Bytes)> Viewer<F> {
         self.playhead().longest_wait
     }
 
+    pub(crate) fn served(&self) -> BTreeMap<NodeId, usize> {
+        self.playhead().served.clone()
+    }
+
     async fn follow(&self, track: usize, path: &str) -> Result<(), WatchError> {
-        let segments = playlist::segments(path, &self.client.fetch(path).await?)?;
+        let segments = playlist::segments(path, &self.client.fetch(path).await?.body)?;
         if track == PICTURE {
             self.playhead().starts = starts(&segments);
         }
@@ -154,8 +158,11 @@ impl<F: Fn(&str, &Bytes)> Viewer<F> {
         let asked = self.env.clock.instant();
         let answer = self.client.fetch(path).await;
         self.playhead().waited(asked, self.env.clock.instant());
-        let data = answer?;
-        (self.received)(path, &data);
+        let answer = answer?;
+        if let Some(node) = answer.node {
+            *self.playhead().served.entry(node).or_default() += 1;
+        }
+        (self.received)(path, &answer.body);
         Ok(())
     }
 
@@ -201,6 +208,8 @@ struct Playhead {
     stalls_told: usize,
     /// For a segment or an init segment.
     longest_wait: Duration,
+    /// How many segments and init segments came from each node.
+    served: BTreeMap<NodeId, usize>,
 }
 
 impl Playhead {

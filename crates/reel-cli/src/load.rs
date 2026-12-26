@@ -1,8 +1,8 @@
-use std::{error::Error, iter, num::NonZeroU32, time::Duration};
+use std::{collections::BTreeMap, error::Error, iter, num::NonZeroU32, time::Duration};
 
 use reel_env::Env;
 use reel_types::{
-    VideoId,
+    NodeId, VideoId,
     api::{MOST_REPORTED_EVENTS, PlaybackReport, PlayerEvent, VideoInfo, VideoList},
 };
 use tokio::{sync::Notify, task::JoinSet};
@@ -32,6 +32,8 @@ pub struct Viewed {
     pub stalls: Vec<Stall>,
     /// The longest time from a request for a segment until all of it was there.
     pub longest_wait: Duration,
+    /// How many segments, of picture and sound, and init segments came from each node.
+    pub served: BTreeMap<NodeId, usize>,
     /// Why the viewer did not see the end.
     pub problem: Option<WatchError>,
     pub unreported: Option<Unreported>,
@@ -131,6 +133,7 @@ async fn view(env: Env, client: Client, video: VideoId) -> Viewed {
         plays: reports.plays,
         stalls: viewer.stalls(),
         longest_wait: viewer.longest_wait(),
+        served: viewer.served(),
         problem: result.err(),
         unreported: reports.unreported,
     }
@@ -184,6 +187,17 @@ pub fn summary(load: &Load) -> String {
     let longest_wait = viewers.iter().map(|viewer| viewer.longest_wait).max();
     let longest_wait = longest_wait.unwrap_or_default().as_millis() as u64;
     text += &format!("\nlongest wait for a segment: {}\n", time(longest_wait));
+
+    let mut served = BTreeMap::<_, usize>::new();
+    for (node, count) in viewers.iter().flat_map(|viewer| &viewer.served) {
+        *served.entry(node).or_default() += count;
+    }
+    if !served.is_empty() {
+        let nodes = served
+            .iter()
+            .map(|(node, count)| format!("node {node}: {count}"));
+        text += &format!("files served: {}\n", nodes.collect::<Vec<_>>().join(", "));
+    }
 
     let unreported = || {
         viewers

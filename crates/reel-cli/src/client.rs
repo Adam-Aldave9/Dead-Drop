@@ -18,8 +18,8 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use reel_env::Env;
 use reel_types::{
-    MAX_CHUNK_SIZE, RequestId, SessionId,
-    api::{Failure, SESSION_HEADER},
+    MAX_CHUNK_SIZE, NodeId, RequestId, SessionId,
+    api::{Failure, NODE_HEADER, SESSION_HEADER},
 };
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
@@ -62,7 +62,9 @@ pub(crate) struct Client {
 
 pub(crate) struct Answer {
     pub(crate) status: StatusCode,
-    body: Bytes,
+    /// Which node had the chunk, if the answer is one.
+    pub(crate) node: Option<NodeId>,
+    pub(crate) body: Bytes,
 }
 
 impl Answer {
@@ -148,7 +150,7 @@ impl Client {
     }
 
     /// Asks one gateway after another, but not for as long as an upload would.
-    pub(crate) async fn fetch(&self, path: &str) -> Result<Bytes, WatchError> {
+    pub(crate) async fn fetch(&self, path: &str) -> Result<Answer, WatchError> {
         let mut retries = 0;
         loop {
             let turn = self.turn.load(Ordering::Relaxed);
@@ -159,7 +161,7 @@ impl Client {
                 .body(Full::default())?;
             let exchange = self.exchange(gateway, request, FIRST_BYTE_TIME);
             let error = match self.env.timeout(FETCH_TIME, exchange).await {
-                Ok(Ok(answer)) if answer.status == StatusCode::OK => return Ok(answer.body),
+                Ok(Ok(answer)) if answer.status == StatusCode::OK => return Ok(answer),
                 // Also with 404, because a gateway can hear of a new version later than others.
                 Ok(Ok(answer)) => answer.refusal().into(),
                 Ok(Err(error)) => error,
@@ -302,8 +304,11 @@ impl Client {
             let answer = self.env.timeout(first_byte_time, sending).await?;
             let (head, body) = answer.map_err(cut)?.into_parts();
             let body = Limited::new(body, MAX_ANSWER).collect().await;
+            let node = head.headers.get(NODE_HEADER);
+            let node = node.and_then(|node| node.to_str().ok()?.parse().ok());
             Ok(Answer {
                 status: head.status,
+                node: node.map(NodeId::new),
                 body: body.map_err(RequestError::Cut)?.to_bytes(),
             })
         });

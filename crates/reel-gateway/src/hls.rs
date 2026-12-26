@@ -7,7 +7,7 @@ use axum::{
     http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
     response::{IntoResponse, Response},
 };
-use reel_types::{Homes, Planned, Processing, Progress, VersionNumber, VideoId};
+use reel_types::{Homes, Planned, Processing, Progress, VersionNumber, VideoId, api::NODE_HEADER};
 
 use crate::{
     FOR_GOOD, Gateway,
@@ -56,7 +56,8 @@ pub(crate) async fn file(
         Track::Sound => "audio/mp4",
         Track::Picture(_) => "video/mp4",
     };
-    Ok(answer(media_type, FOR_GOOD, copy.data))
+    let node = [(NODE_HEADER, copy.node.to_string())];
+    Ok((node, answer(media_type, FOR_GOOD, copy.data)).into_response())
 }
 
 fn answer(media_type: &str, lifetime: &str, body: impl IntoResponse) -> Response {

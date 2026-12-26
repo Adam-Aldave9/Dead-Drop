@@ -83,7 +83,8 @@ async fn each_viewer_reports_every_segment_once() {
         assert!(viewer.problem.is_none() && viewer.unreported.is_none());
     }
     let expected = "3 viewers of talk\nsegments played: 30\nstalls: 0\n\
-                    longest wait for a segment: 0 ms\n";
+                    longest wait for a segment: 0 ms\n\
+                    files served: node 1: 30, node 2: 24, node 3: 18\n";
     assert_eq!(summary(&load), expected);
 
     let mut watching = requests

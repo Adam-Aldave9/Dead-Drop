@@ -10,9 +10,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use reel_env::Env;
-use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, MAX_CHUNK_SIZE, NodeChunks, Reply, StoreError,
-};
+use reel_types::{ChunkId, ClusterMap, Epoch, MAX_CHUNK_SIZE, NodeChunks, Reply, StoreError};
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore},
     time::Instant,
@@ -230,7 +228,7 @@ impl RemoteChunks {
     }
 }
 
-impl Chunks for RemoteChunks {
+impl NodeChunks for RemoteChunks {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
         Box::pin(self.put_at(self.epoch(), id, data))
     }
@@ -248,9 +246,7 @@ impl Chunks for RemoteChunks {
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         Box::pin(async move { self.confirm_at(self.epoch(), &ids).await })
     }
-}
 
-impl NodeChunks for RemoteChunks {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(async move { self.have_at(None, &ids).await })
     }

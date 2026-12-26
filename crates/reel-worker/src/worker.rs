@@ -246,7 +246,9 @@ mod tests {
 
     use bytes::Bytes;
     use reel_env::BoxFuture;
-    use reel_types::{ChunkId, FrameRate, Job, Object, Plan, Timing, ToolVersion};
+    use reel_types::{
+        ChunkCopy, ChunkId, FrameRate, Homes, Job, Object, Plan, Timing, ToolVersion,
+    };
     use tokio::sync::Notify;
 
     use super::*;
@@ -293,7 +295,7 @@ mod tests {
             Box::pin(async move { Err(StoreError::NotFound(id)) })
         }
 
-        fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+        fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
             Box::pin(async move { Err(StoreError::NotFound(id)) })
         }
 

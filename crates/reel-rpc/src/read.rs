@@ -2,14 +2,13 @@
 
 use std::{collections::VecDeque, error::Error, mem, time::Duration};
 
-use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use reel_env::Env;
-use reel_types::{ChunkId, NodeId, StoreError};
+use reel_types::{ChunkCopy, ChunkId, Homes, NodeId, StoreError};
 use tokio::sync::Notify;
 use tracing::{debug, warn};
 
-use crate::{RemoteChunks, cluster_chunks::HOMES};
+use crate::RemoteChunks;
 
 /// If nothing arrives for this long, another node is asked as well.
 const PATIENCE: Duration = Duration::from_millis(150);
@@ -36,8 +35,8 @@ pub(crate) enum Place {
 
 impl Place {
     /// `rank` counts from zero.
-    pub(crate) fn of(rank: usize) -> Self {
-        if rank < HOMES {
+    pub(crate) fn of(rank: usize, homes: Homes) -> Self {
+        if rank < homes.count() {
             Self::Home
         } else {
             Self::Other
@@ -73,7 +72,7 @@ pub(crate) async fn first_good_copy(
     env: &Env,
     chunk: ChunkId,
     line: Vec<Candidate<&RemoteChunks>>,
-) -> Result<Bytes, StoreError> {
+) -> Result<ChunkCopy, StoreError> {
     let mut line: VecDeque<_> = line
         .into_iter()
         .map(|candidate| (candidate.node, candidate.client, true))
@@ -101,7 +100,7 @@ pub(crate) async fn first_good_copy(
                     line.push_back((node, client, false));
                 }
                 match result {
-                    Ok(data) => return Ok(data),
+                    Ok(data) => return Ok(ChunkCopy { node, data }),
                     Err(StoreError::NotFound(_)) => debug!(%chunk, %node, "a node has no copy"),
                     Err(error) => {
                         let reason = &error as &dyn Error;
@@ -164,7 +163,7 @@ mod tests {
     }
 
     /// Gives the homes these lots in turn.
-    fn line(mut nodes: Vec<Candidate<()>>, lots: [u64; 3]) -> Vec<u64> {
+    fn line<const N: usize>(mut nodes: Vec<Candidate<()>>, lots: [u64; N]) -> Vec<u64> {
         let mut lots = lots.into_iter();
         line_up(&mut nodes, || lots.next().unwrap());
         nodes.iter().map(|candidate| candidate.node.get()).collect()
@@ -182,6 +181,19 @@ mod tests {
         assert_eq!(line(nodes([1, 0, 0]), [1, 2, 3]), [2, 1, 3, 4, 5]);
         // The third is the least busy, but it was not drawn.
         assert_eq!(line(nodes([2, 1, 0]), [1, 2, 3]), [2, 1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_hot_chunk_has_five_homes_to_draw_from() {
+        let places = |homes| [0, 2, 3, 4, 5].map(|rank| Place::of(rank, homes));
+        let (near, far) = (Place::Home, Place::Other);
+        assert_eq!(places(Homes::Three), [near, near, far, far, far]);
+        assert_eq!(places(Homes::Five), [near, near, near, near, far]);
+
+        let homes = [9, 9, 9, 1, 0].into_iter().zip(1..);
+        let nodes = homes.map(|(calls, node)| home(node, calls));
+        let nodes = nodes.chain([other(6)]).collect();
+        assert_eq!(line(nodes, [4, 5, 3, 1, 2]), [5, 4, 3, 1, 2, 6]);
     }
 
     #[test]

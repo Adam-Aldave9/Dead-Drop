@@ -187,7 +187,7 @@ fn parse(range: &HeaderValue, size: u64) -> Option<Range<u64>> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use reel_types::{ChunkId, Reply};
+    use reel_types::{ChunkCopy, ChunkId, Homes, NodeId, Reply};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
@@ -201,9 +201,11 @@ mod tests {
             unreachable!()
         }
 
-        fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+        fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
+            let node = NodeId::new(1);
             let found = self.0.get(&id).copied().map(Bytes::from_static);
-            Box::pin(async move { found.ok_or(StoreError::NotFound(id)) })
+            let copy = found.map(|data| ChunkCopy { node, data });
+            Box::pin(async move { copy.ok_or(StoreError::NotFound(id)) })
         }
 
         fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {

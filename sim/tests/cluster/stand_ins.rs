@@ -4,7 +4,7 @@ use std::{rc::Rc, time::Duration};
 
 use reel_rpc::{KnownMap, RemoteChunks};
 use reel_sim::runs::on_every_core;
-use reel_types::{ChunkId, Chunks, NodeId, StoreError};
+use reel_types::{ChunkId, NodeChunks, NodeId, StoreError};
 
 use crate::{
     lost_nodes::{DOWN, ROUND, SUSPECT},

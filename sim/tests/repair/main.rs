@@ -42,9 +42,9 @@ use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, DiskCheck, Mistake, Repair};
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, GarbageLimits, InstanceId,
-    LiveList, LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks, NodeId,
-    NodeState, Reply, StoreError, Timestamp,
+    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, GarbageLimits, Homes,
+    InstanceId, LiveList, LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks,
+    NodeId, NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::time::Instant;
 use turmoil::Sim;
@@ -176,7 +176,7 @@ struct Watched {
     log: Arc<Log>,
 }
 
-impl Chunks for Watched {
+impl NodeChunks for Watched {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
         self.store.put(id, data)
     }
@@ -189,9 +189,7 @@ impl Chunks for Watched {
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         self.store.confirm(ids)
     }
-}
 
-impl NodeChunks for Watched {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         self.log.questions.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {

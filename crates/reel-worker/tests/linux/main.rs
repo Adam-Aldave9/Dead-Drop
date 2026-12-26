@@ -27,7 +27,7 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::Env;
-use reel_types::{ChunkId, Chunks, Object, Reply, StoreError};
+use reel_types::{ChunkCopy, ChunkId, Chunks, Homes, NodeId, Object, Reply, StoreError};
 
 /// Small, so that even a short clip has many chunks.
 const CHUNK_SIZE: usize = 64 * 1024;
@@ -61,9 +61,11 @@ impl Chunks for Stored {
         Box::pin(async { Ok(()) })
     }
 
-    fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+    fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
+        let node = NodeId::new(1);
         let found = self.lock().get(&id).cloned();
-        Box::pin(async move { found.ok_or(StoreError::NotFound(id)) })
+        let copy = found.map(|data| ChunkCopy { node, data });
+        Box::pin(async move { copy.ok_or(StoreError::NotFound(id)) })
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {

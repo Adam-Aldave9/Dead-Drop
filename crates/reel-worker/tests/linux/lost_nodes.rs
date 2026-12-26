@@ -15,7 +15,7 @@ use futures_util::stream;
 use reel_env::{Env, Listener};
 use reel_rpc::{ClusterChunks, KnownMap, Services};
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, InstanceId, News, Node,
+    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, Homes, InstanceId, News, Node,
     NodeChunks, NodeId, NodeState, Object, Reply, StoreError,
 };
 use reel_worker::{Call, CallError, Ffmpeg, Tool};
@@ -42,7 +42,7 @@ struct Served {
     has_last_read: AtomicUsize,
 }
 
-impl Chunks for Served {
+impl NodeChunks for Served {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
         // The server takes no more writes while too many of the buffers it handed out are in use.
         self.stored.put(id, Bytes::copy_from_slice(&data))
@@ -53,15 +53,13 @@ impl Chunks for Served {
             self.has_last_read.store(1, Ordering::SeqCst);
             return Box::pin(pending());
         }
-        self.stored.get(id)
+        Box::pin(async move { Ok(self.stored.get(id, Homes::Three).await?.data) })
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         self.stored.confirm(ids)
     }
-}
 
-impl NodeChunks for Served {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         let stored = self.stored.lock();
         let have = ids.iter().map(|id| stored.contains_key(id)).collect();

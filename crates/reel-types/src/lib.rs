@@ -30,7 +30,7 @@ pub use processing::{
     Timing, ToolVersion, Version,
 };
 pub use store::{
-    Change, Chunks, Cluster, LiveLists, Metadata, NodeChunks, Outcome, Reply, StoreError, Upload,
-    Video,
+    Change, ChunkCopy, Chunks, Cluster, Homes, LiveLists, Metadata, NodeChunks, Outcome, Reply,
+    StoreError, Upload, Video,
 };
 pub use time::Timestamp;

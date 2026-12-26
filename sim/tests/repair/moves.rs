@@ -49,7 +49,8 @@ impl Script {
                     let mut reads = 0;
                     while !is_done.get() {
                         let id = *dice.pick(&ids);
-                        assert!(chunks.get(id).await.unwrap() == live[&id]);
+                        let copy = chunks.get(id, Homes::Three).await.unwrap();
+                        assert!(copy.data == live[&id]);
                         reads += 1;
                         env.clock.sleep(dice.millis(0..100)).await;
                     }

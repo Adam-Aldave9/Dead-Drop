@@ -24,7 +24,7 @@ use reel_env::{
 };
 use reel_sim::runs::on_every_core;
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
-use reel_types::{ChunkId, Chunks, NodeChunks, StoreError, Timestamp};
+use reel_types::{ChunkId, NodeChunks, StoreError, Timestamp};
 
 const ROOT: &str = "/data";
 const HOUR: Duration = Duration::from_secs(60 * 60);

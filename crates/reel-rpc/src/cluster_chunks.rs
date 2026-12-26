@@ -10,7 +10,8 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use reel_env::Env;
 use reel_placement::rank;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, Epoch, MAX_CHUNKS, NodeId, NodeState, Reply, StoreError,
+    ChunkCopy, ChunkId, Chunks, ClusterMap, Epoch, Homes, MAX_CHUNKS, NodeId, NodeState, Reply,
+    StoreError,
 };
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
@@ -22,7 +23,7 @@ use crate::{
     write::Writes,
 };
 
-pub(crate) const HOMES: usize = 3;
+pub(crate) const HOMES: Homes = Homes::Three;
 /// A chunk counts as stored once this many nodes have synced it.
 pub(crate) const SAFE_COPIES: usize = 2;
 /// Each one after the first uses a newer cluster map.
@@ -268,7 +269,7 @@ impl ClusterChunks {
         let mut writes = Writes::start(env, map, nodes.map.epoch, (id, data), line.into());
         writes.until_stored(SAFE_COPIES).await?;
         let rest = async move {
-            if let Err(error) = writes.until_stored(HOMES).await {
+            if let Err(error) = writes.until_stored(HOMES.count()).await {
                 let error = &error as &dyn Error;
                 debug!(chunk = %id, error, "a chunk has only two copies for now");
             }
@@ -313,18 +314,28 @@ impl ClusterChunks {
 
     /// If no node has a copy, one may have named a newer map. The chunk is then on nodes that this
     /// one has yet to hear of, so this returns only once it has that map.
-    async fn get_from(&self, nodes: &Nodes, id: ChunkId) -> Result<Bytes, StoreError> {
-        let found = self.find(nodes, id).await;
+    async fn get_from(
+        &self,
+        nodes: &Nodes,
+        id: ChunkId,
+        homes: Homes,
+    ) -> Result<ChunkCopy, StoreError> {
+        let found = self.find(nodes, id, homes).await;
         if found.is_err() && self.map.catch_up().await.is_err() {
             return Err(TooFew::Homes(id).into());
         }
         found
     }
 
-    async fn find(&self, nodes: &Nodes, id: ChunkId) -> Result<Bytes, StoreError> {
+    async fn find(
+        &self,
+        nodes: &Nodes,
+        id: ChunkId,
+        homes: Homes,
+    ) -> Result<ChunkCopy, StoreError> {
         let (now, suspects) = (self.env.clock.instant(), self.map.suspects());
         let ranked = rank(id, &nodes.map.nodes).into_iter().enumerate();
-        let ranked = ranked.map(|(rank, node)| (node, Place::of(rank)));
+        let ranked = ranked.map(|(rank, node)| (node, Place::of(rank, homes)));
         let candidates = ranked.chain(nodes.down()).filter_map(|(node, place)| {
             let client = &**nodes.clients.get(&node)?;
             Some(Candidate {
@@ -353,10 +364,10 @@ impl Chunks for ClusterChunks {
         }))
     }
 
-    fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
-        Box::pin(
-            self.with_nodes(move |nodes| Box::pin(async move { self.get_from(&nodes, id).await })),
-        )
+    fn get(&self, id: ChunkId, homes: Homes) -> Reply<'_, ChunkCopy> {
+        Box::pin(self.with_nodes(move |nodes| {
+            Box::pin(async move { self.get_from(&nodes, id, homes).await })
+        }))
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
@@ -389,7 +400,7 @@ impl Nodes {
         let mut questions = Questions::new();
         for id in chunks {
             let ranked = rank(*id, &self.map.nodes).into_iter().enumerate();
-            for (_, node) in ranked.filter(|(rank, _)| Place::of(*rank) == place) {
+            for (_, node) in ranked.filter(|(rank, _)| Place::of(*rank, HOMES) == place) {
                 if let Some(client) = self.clients.get(&node) {
                     let question = questions.entry(node);
                     let (_, asked) = question.or_insert_with(|| (Arc::clone(client), Vec::new()));

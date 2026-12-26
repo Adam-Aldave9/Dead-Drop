@@ -10,7 +10,8 @@ use std::{
 use bytes::Bytes;
 use reel_sim::runs;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, MAX_CHUNK_SIZE, News, NodeId, NodeState, StoreError,
+    ChunkId, Chunks, ClusterMap, Homes, MAX_CHUNK_SIZE, News, NodeChunks, NodeId, NodeState,
+    StoreError,
 };
 
 use super::{
@@ -42,8 +43,8 @@ impl Script {
     async fn read(&self, (id, data): &(ChunkId, Bytes), times: usize) -> Vec<Duration> {
         let mut took = Vec::new();
         for _ in 0..times {
-            let (read, time) = self.time(self.chunks.get(*id)).await;
-            assert!(read.unwrap() == *data);
+            let (read, time) = self.time(self.chunks.get(*id, Homes::Three)).await;
+            assert!(read.unwrap().data == *data);
             took.push(time);
         }
         took
@@ -57,17 +58,69 @@ fn thaw(node: NodeId) {
 
 #[test]
 fn reads_are_spread_over_the_homes() {
+    for homes in [Homes::Three, Homes::Five] {
+        play(NODES, async move |script| {
+            let (id, data) = script.store(1_000, 1).await;
+            let ranked = script.ranked(id);
+            for node in &ranked {
+                script.only(*node).put(id, data.clone()).await.unwrap();
+            }
+            for _ in 0..20 * homes.count() {
+                script.chunks.get(id, homes).await.unwrap();
+            }
+            let reads: Vec<_> = ranked.iter().map(|node| script.reads(*node)).collect();
+            let (asked, others) = reads.split_at(homes.count());
+            assert!(
+                asked.iter().all(|reads| (10..=30).contains(reads)),
+                "{homes:?}: {reads:?}"
+            );
+            assert!(
+                others.iter().all(|reads| *reads == 0),
+                "{homes:?}: {reads:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_home_that_still_lacks_its_extra_copy_is_passed_over_at_once() {
     play(NODES, async |script| {
-        let chunk = script.store(1_000, 1).await;
-        script.read(&chunk, 60).await;
-        let ranked = script.ranked(chunk.0);
-        let reads: Vec<_> = ranked.iter().map(|node| script.reads(*node)).collect();
-        assert!(
-            reads[..3].iter().all(|reads| (10..=30).contains(reads)),
-            "{reads:?}"
-        );
-        assert_eq!(reads[3..], [0, 0]);
+        let (id, data) = script.store(1_000, 1).await;
+        let ranked = script.ranked(id);
+        for _ in 0..40 {
+            let (read, took) = script.time(script.chunks.get(id, Homes::Five)).await;
+            let copy = read.unwrap();
+            assert_eq!(copy.data, data);
+            assert!(ranked[..3].contains(&copy.node), "{}", copy.node);
+            assert!(took < AT_ONCE, "{took:?}");
+        }
+        assert!(ranked[3..].iter().all(|node| script.reads(*node) > 0));
     });
+}
+
+#[test]
+fn a_read_names_the_node_that_gave_the_copy() {
+    for trouble in [
+        Mood::Slow(SOON * 5),
+        Mood::Broken,
+        Mood::Damaging,
+        Mood::Lying,
+    ] {
+        for place in 0..3 {
+            play(3, async move |script| {
+                let (id, data) = script.store(1_000, 1).await;
+                let mut bad = script.homes(id).to_vec();
+                let good = bad.remove(place);
+                bad.iter().for_each(|home| script.set(*home, trouble));
+                for _ in 0..10 {
+                    let copy = script.chunks.get(id, Homes::Three).await.unwrap();
+                    assert_eq!((copy.node, &copy.data), (good, &data), "{trouble:?}");
+                }
+                let asked: usize = bad.iter().map(|home| script.reads(*home)).sum();
+                assert!(asked > 0, "{trouble:?}: only the good home was asked");
+            });
+        }
+    }
 }
 
 #[test]
@@ -169,7 +222,7 @@ fn a_home_without_a_good_copy_is_passed_over_at_once() {
                 for home in homes {
                     script.set(home, trouble);
                 }
-                let failed = script.chunks.get(chunk.0).await;
+                let failed = script.chunks.get(chunk.0, Homes::Three).await;
                 let is_right = match (trouble, &failed) {
                     (Mood::Damaging, Err(StoreError::NotFound(id))) => *id == chunk.0,
                     (Mood::Broken, Err(StoreError::Failed(_))) => true,
@@ -194,14 +247,17 @@ fn a_copy_is_found_wherever_it_is() {
                 .await
                 .unwrap();
             let before: Vec<_> = ranked.iter().map(|node| script.reads(*node)).collect();
-            let took = script.read(&chunk, 1).await;
-            assert!(took[0] < AT_ONCE, "{took:?}");
+            let (read, took) = script.time(script.chunks.get(chunk.0, Homes::Three)).await;
+            let copy = read.unwrap();
+            assert_eq!((copy.node, copy.data), (ranked[place], chunk.1));
+            assert!(took < AT_ONCE, "{took:?}");
             // The homes come in any order, and the others in that of the ranking.
             for (node, before) in ranked.iter().zip(before).skip(place.max(2) + 1) {
                 assert_eq!(script.reads(*node), before);
             }
         }
-        let nowhere = script.chunks.get(ChunkId::of(b"nowhere")).await;
+        let nowhere = script.chunks.get(ChunkId::of(b"nowhere"), Homes::Three);
+        let nowhere = nowhere.await;
         assert!(
             matches!(nowhere, Err(StoreError::NotFound(_))),
             "{nowhere:?}"
@@ -364,7 +420,8 @@ fn a_read_succeeds_as_long_as_one_good_copy_can_be_reached() {
                     Trouble::Mood(mood) => script.set(home, mood),
                 }
             }
-            let (read, took) = script.time(script.chunks.get(id)).await;
+            let (read, took) = script.time(script.chunks.get(id, Homes::Three)).await;
+            let read = read.map(|copy| copy.data);
             let is_slow = |trouble: &Trouble| matches!(trouble, Trouble::Mood(Mood::Slow(_)));
             let is_lost = |trouble: &Trouble| matches!(trouble, Trouble::Gone | Trouble::Silent);
             if troubles.contains(&Trouble::None) {

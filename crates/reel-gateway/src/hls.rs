@@ -7,7 +7,7 @@ use axum::{
     http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
     response::{IntoResponse, Response},
 };
-use reel_types::{Planned, Processing, Progress, VersionNumber, VideoId};
+use reel_types::{Homes, Planned, Processing, Progress, VersionNumber, VideoId};
 
 use crate::{
     FOR_GOOD, Gateway,
@@ -50,15 +50,13 @@ pub(crate) async fn file(
     let (track, file) = (track.parse()?, file.parse()?);
     let record = gateway.processing(id).await?;
     let chunk = planned(&record).and_then(|made| playlists::chunk(made, version, track, file));
-    let data = gateway
-        .chunks
-        .get(chunk.ok_or(ApiError::NoSuchAddress)?)
-        .await?;
+    let chunk = chunk.ok_or(ApiError::NoSuchAddress)?;
+    let copy = gateway.chunks.get(chunk, Homes::Three).await?;
     let media_type = match track {
         Track::Sound => "audio/mp4",
         Track::Picture(_) => "video/mp4",
     };
-    Ok(answer(media_type, FOR_GOOD, data))
+    Ok(answer(media_type, FOR_GOOD, copy.data))
 }
 
 fn answer(media_type: &str, lifetime: &str, body: impl IntoResponse) -> Response {

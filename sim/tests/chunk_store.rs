@@ -19,7 +19,7 @@ use reel_env::{
     sim::{Fault, SimDisk},
 };
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
-use reel_types::{ChunkId, Chunks, StoreError};
+use reel_types::{ChunkId, NodeChunks, StoreError};
 
 const ROOT: &str = "/data";
 const BLOCK: u64 = 512;

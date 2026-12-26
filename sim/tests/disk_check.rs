@@ -24,7 +24,7 @@ use reel_env::{
 };
 use reel_sim::runs::on_every_core;
 use reel_storage::{ChunkStore, DataDir, Deletion, DiskCheck};
-use reel_types::{ChunkId, Chunks, NodeChunks, StoreError};
+use reel_types::{ChunkId, NodeChunks, StoreError};
 use tokio::time::Instant;
 
 const ROOT: &str = "/data";

@@ -13,7 +13,7 @@ use std::{
 use bytes::Bytes;
 use reel_env::Env;
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
-use reel_types::{ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, NodeChunks, StoreError};
+use reel_types::{ChunkId, Counters, MAX_CHUNK_SIZE, NodeChunks, StoreError};
 use tempfile::TempDir;
 use tokio::task::JoinSet;
 

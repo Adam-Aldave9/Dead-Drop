@@ -64,6 +64,32 @@ progress {
   accent-color: var(--reads);
 }
 
+.replays {
+  margin: 0 0 0.75rem;
+}
+
+.replays svg {
+  display: block;
+  width: 100%;
+  height: 3rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.replays rect {
+  fill: var(--reads);
+}
+
+.replays .pointed {
+  fill: color-mix(in srgb, var(--reads) 50%, CanvasText);
+}
+
+.replays figcaption {
+  margin-top: 0.25rem;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .notice {
   margin: 0 0 0.75rem;
 }
@@ -106,7 +132,8 @@ aside .alert {
 }
 
 .table + .table,
-.table + p {
+.table + p,
+.note + .table {
   margin-top: 1rem;
 }
 
@@ -128,6 +155,12 @@ aside .alert {
   max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.event {
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .outdated {

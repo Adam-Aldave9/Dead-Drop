@@ -16,8 +16,30 @@ const dates = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
+const moments = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 export function formatDate(millis: number) {
   return dates.format(millis);
+}
+
+/** To the second, for what happened lately. */
+export function formatMoment(millis: number) {
+  return moments.format(millis);
+}
+
+/** As the player shows it, such as 1:05 or 1:00:05. */
+export function formatPosition(seconds: number) {
+  const twoDigits = (number: number) => String(number).padStart(2, "0");
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const start = hours > 0 ? `${hours}:${twoDigits(minutes)}` : minutes;
+  return `${start}:${twoDigits(seconds % 60)}`;
 }
 
 export function formatNumber(number: number) {

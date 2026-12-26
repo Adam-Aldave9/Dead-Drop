@@ -5,6 +5,7 @@ import { HlsVideo } from "./HlsVideo";
 import { Original } from "./Original";
 import type { Position } from "./position";
 import { Processing } from "./Processing";
+import { Replays } from "./Replays";
 import { usePolling } from "./usePolling";
 
 const PERIOD = 2_000;
@@ -50,6 +51,7 @@ export function Player({ video, onBuffer }: Props) {
           onBuffer={(secondsAhead) => onBuffer(Math.floor(secondsAhead))}
         />
       )}
+      {newest && <Replays id={video.id} />}
       {playing && newest && isNewer(newest, playing) && (
         <p className="notice" role="status">
           {whatIsNew(newest, playing)}

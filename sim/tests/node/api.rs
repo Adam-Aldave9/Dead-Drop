@@ -370,7 +370,7 @@ fn a_part_waits_while_32_others_are_being_read() {
 
             let start = client.env.clock.instant();
             client.store(upload, 0, b"data").await;
-            let waited = start.elapsed().as_secs();
+            let waited = (client.env.clock.instant() - start).as_secs();
             assert_eq!(waited, if waits { 59 } else { 0 });
             for answer in stalled.join_all().await {
                 assert!(answer.starts_with("HTTP/1.1 408 "), "{answer}");

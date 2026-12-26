@@ -146,7 +146,7 @@ impl Script {
                     return (leader, stage);
                 }
                 assert!(
-                    start.elapsed() < PATIENCE,
+                    self.env.clock.instant() - start < PATIENCE,
                     "{stage:?} instead of {wanted:?}"
                 );
                 self.env.clock.sleep(TICK).await;
@@ -222,11 +222,13 @@ fn a_node_that_lost_its_disk_gets_its_place_back() {
         play(seed, async move |script| {
             let epoch = script.map(&NODES, 3).await.epoch;
             let loss = script.lose_disk(victim).await;
-            let start = script.env.clock.instant();
+            let clock = &script.env.clock;
+            let start = clock.instant();
             script.reach(Stage::Learner, &loss).await;
-            assert!(start.elapsed() > EARLIEST, "{:?}", start.elapsed());
+            let took = clock.instant() - start;
+            assert!(took > EARLIEST, "{took:?}");
             let on_map = script.settled(&NODES).await;
-            sender.send(start.elapsed()).unwrap();
+            sender.send(clock.instant() - start).unwrap();
             assert_eq!(on_map[&victim], loss.new);
             assert_eq!(script.map(&NODES, 3).await.epoch, epoch.next());
             script.works_without_either_other(&loss).await;
@@ -408,11 +410,12 @@ fn a_node_that_still_runs_is_not_replaced() {
                     (script.settled(&others).await[&number] == twin).then_some(())
                 })
                 .await;
-            assert!(start.elapsed() > EARLIEST);
+            assert!(clock.instant() - start > EARLIEST);
             let map = script.map(&others, 3).await;
             assert_eq!(map.nodes[&number].address, format!("twin-{number}:9000"));
 
-            clock.sleep(away.saturating_sub(start.elapsed())).await;
+            let passed = clock.instant() - start;
+            clock.sleep(away.saturating_sub(passed)).await;
             if dies {
                 script.act(Act::Start(number));
             }
@@ -632,7 +635,8 @@ fn a_node_without_metadata_that_lost_its_disk_gets_its_place_back() {
                 script.act(Act::Start(leader));
             }
             let map = script.on_map(victim, new).await;
-            assert!(start.elapsed() > EARLIEST, "{:?}", start.elapsed());
+            let took = clock.instant() - start;
+            assert!(took > EARLIEST, "{took:?}");
             assert_eq!(map.epoch, before.epoch.next());
 
             let mut expected = before.clone();
@@ -644,7 +648,8 @@ fn a_node_without_metadata_that_lost_its_disk_gets_its_place_back() {
                     let start = clock.instant();
                     let newer = script.change_disk(victim, disk).await;
                     script.on_map(victim, newer).await;
-                    assert!(start.elapsed() > EARLIEST, "{:?}", start.elapsed());
+                    let took = clock.instant() - start;
+                    assert!(took > EARLIEST, "{took:?}");
                 }
                 assert_eq!(script.map(&FIVE, 5).await.nodes, before.nodes);
             }
@@ -721,11 +726,12 @@ fn a_node_without_metadata_that_still_runs_is_not_replaced() {
                     (map.nodes[&number].instance_id == twin).then_some(map)
                 })
                 .await;
-            assert!(start.elapsed() > EARLIEST);
+            assert!(clock.instant() - start > EARLIEST);
             assert_eq!(after.epoch, before.epoch.next());
             assert_eq!(after.nodes[&number].address, format!("twin-{number}:9000"));
 
-            clock.sleep(away.saturating_sub(start.elapsed())).await;
+            let passed = clock.instant() - start;
+            clock.sleep(away.saturating_sub(passed)).await;
             if dies {
                 script.act(Act::Start(number));
             }

@@ -9,9 +9,7 @@ pub trait Clock: Send + Sync {
     /// The time of day. It can jump, so measure durations with `instant`.
     fn now(&self) -> Timestamp;
 
-    fn instant(&self) -> Instant {
-        Instant::now()
-    }
+    fn instant(&self) -> Instant;
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
         Box::pin(tokio::time::sleep(duration))
@@ -27,5 +25,9 @@ pub(crate) struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
         SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().into()
+    }
+
+    fn instant(&self) -> Instant {
+        Instant::now()
     }
 }

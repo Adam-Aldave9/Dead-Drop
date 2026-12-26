@@ -27,7 +27,8 @@ use crate::{
     sweep::{
         Deleted,
         random::{
-            BLOCK, CLIENTS, Client, PATIENCE, Planted, Uploaded, all_chunks, check_the_end, data_of,
+            BLOCK, CLIENTS, Client, FILES, PATIENCE, Planted, Uploaded, all_chunks, check_the_end,
+            data_of,
         },
     },
     uploads::{FOREVER, Putter},
@@ -147,6 +148,7 @@ fn run(run: &Run<Fault>, planted: Planted) -> Counts {
                     gateway: FIVE[0],
                 },
                 nodes: cluster.nodes.clone(),
+                files: FILES,
                 uploaded: Rc::clone(&uploaded),
             },
             uploading_since,

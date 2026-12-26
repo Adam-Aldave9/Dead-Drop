@@ -27,6 +27,7 @@ use super::{
     attendance::{Attendance, SilenceLimits},
     clocks::Clocks,
     group::FOUNDER,
+    leases::Leases,
     network::Network,
     sightings::Sightings,
 };
@@ -99,6 +100,8 @@ pub enum RaftMetadataError {
     Refused(#[source] Box<dyn Error + Send + Sync>),
     #[error("the change has no outcome")]
     NoOutcome,
+    #[error("another request had the same ID")]
+    OtherRequest,
 }
 
 impl<E: Into<Self>> From<RaftError<TypeConfig, E>> for RaftMetadataError {
@@ -154,7 +157,8 @@ impl From<RaftMetadataError> for StoreError {
             | RaftMetadataError::NoFounder
             | RaftMetadataError::Address(_)
             | RaftMetadataError::Refused(_)
-            | RaftMetadataError::NoOutcome => Self::Failed(error.into()),
+            | RaftMetadataError::NoOutcome
+            | RaftMetadataError::OtherRequest => Self::Failed(error.into()),
         }
     }
 }
@@ -175,6 +179,7 @@ pub struct RaftMetadata {
     pub(super) clocks: Clocks,
     pub(super) attendance: Attendance,
     pub(super) sightings: Sightings,
+    pub(super) leases: Leases,
     /// The list of live chunks that this node has built last.
     pub(super) last_list: Mutex<Option<LiveList>>,
     pub(super) upload_lifetime: Duration,
@@ -238,6 +243,7 @@ impl RaftMetadata {
             clocks: Clocks::default(),
             attendance: Attendance::new(silence),
             sightings: Sightings::default(),
+            leases: Leases::new(silence.lease_over_after()),
             last_list: Mutex::default(),
             upload_lifetime: garbage.upload(),
         })

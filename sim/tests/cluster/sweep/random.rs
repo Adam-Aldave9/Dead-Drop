@@ -100,6 +100,7 @@ pub struct Client {
     pub dice: Dice,
     pub putter: Putter,
     pub nodes: Vec<Rc<Node>>,
+    pub files: u64,
     pub uploaded: Uploaded,
 }
 
@@ -118,7 +119,7 @@ impl Client {
     }
 
     pub async fn upload(&self, gateways: &[NodeId]) {
-        let (number, putter) = (self.dice.number(0..FILES), &self.putter);
+        let (number, putter) = (self.dice.number(0..self.files), &self.putter);
         if let Some(video) = putter.put_through(gateways, &data_of(number)).await {
             self.uploaded.borrow_mut().push((video, number));
         }
@@ -187,6 +188,7 @@ fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
                 gateway: FIVE[0],
             },
             nodes: cluster.nodes.clone(),
+            files: FILES,
             uploaded: Rc::clone(&uploaded),
         };
         let finished = Rc::clone(&finished);
@@ -241,9 +243,7 @@ pub async fn check_the_end(
     }
     // Some have two videos: if the answer to a commit was lost and 12 hours went by, the client
     // needed a new upload.
-    let videos = state.videos();
-    let live = videos.iter().flat_map(|video| video.original.chunks());
-    let live: BTreeSet<_> = live.copied().collect();
+    let live = live_chunks(&state);
     let start = env.clock.instant();
     while !all_homes_have(&nodes, state.cluster_map(), &live).await {
         let waited = env.clock.instant() - start;

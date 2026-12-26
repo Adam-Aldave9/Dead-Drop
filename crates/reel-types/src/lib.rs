@@ -3,6 +3,7 @@
 pub mod api;
 mod cluster;
 mod id;
+mod jobs;
 mod limits;
 mod live_list;
 mod log;
@@ -18,6 +19,7 @@ pub use id::{
     ChunkId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition, NodeId,
     ObjectId, RequestId, UploadId, VersionNumber, VideoId, WorkerId,
 };
+pub use jobs::{JobReport, JobResult, Jobs, LeasedJob, ReportAnswer};
 pub use limits::{GarbageLimits, InvalidGarbageLimits};
 pub use live_list::LiveList;
 pub use log::{Command, Entry, MapChange, RequeueReason};

@@ -7,7 +7,7 @@ use openraft::{ReadPolicy, async_runtime::WatchReceiver, errors::Fatal};
 use reel_types::{LiveList, LiveLists, LogPosition, Reply};
 
 #[cfg(feature = "sim")]
-use super::Mistake;
+use super::mistake::{Mistake, published};
 use super::{
     GroupMetadata, RaftMetadata, RaftMetadataError, RaftStorageError, RemoteGroup,
     metadata::ANSWER_TIME,
@@ -37,8 +37,15 @@ impl RaftMetadata {
             let version = state.last_video_change();
             (version, state.videos(), state.all_processing())
         });
+        #[cfg(feature = "sim")]
+        let mistake = self.state.disk.mistake;
         let building = self.env.blocking(move || {
             let originals = videos.iter().flat_map(|video| video.original.chunks());
+            #[cfg(feature = "sim")]
+            if mistake == Some(Mistake::ListOnlyPublished) {
+                let made = made.iter().flat_map(|processing| published(processing));
+                return LiveList::new(version, originals.copied().chain(made).collect());
+            }
             let made = made.iter().flat_map(|processing| processing.chunks());
             LiveList::new(version, originals.copied().chain(made).collect())
         });

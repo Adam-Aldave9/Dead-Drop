@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use reel_meta::State;
 use reel_types::{ChunkId, LogPosition, NodeId};
 
 use crate::nodes::Node;
@@ -25,20 +26,32 @@ const STEPS_PER_LOOK: u64 = 10;
 pub struct Copies {
     chunks: Vec<ChunkId>,
     /// The good ones, as one bit for each of the chunks. A node that is down has what it had before.
-    stored: BTreeMap<NodeId, u64>,
+    stored: BTreeMap<NodeId, u128>,
     /// The damaged ones in the same way. Until a node finds out, it counts them as stored.
-    damaged: BTreeMap<NodeId, u64>,
+    damaged: BTreeMap<NodeId, u128>,
     /// When each chunk can last have lost one of its first two copies to a permanent fault. Gone once
     /// three nodes have the chunk, or once nobody works on an upload that is older.
     weakened: BTreeMap<usize, Duration>,
     /// When each client began the upload that it is working on.
     uploads: Vec<Rc<Cell<Option<Duration>>>>,
-    live: u64,
+    live: u128,
     /// The last change to the videos that any node knew of.
     version: LogPosition,
     steps: u64,
     fewest: Rc<Cell<u32>>,
     deleted: Rc<Cell<Deleted>>,
+}
+
+/// Those of every original, and of everything that was made of it.
+pub fn live_chunks(state: &State) -> BTreeSet<ChunkId> {
+    let videos = state.videos();
+    let live = videos.iter().flat_map(|video| {
+        let made = state.processing(video.id);
+        let made = made.map(|made| made.chunks().collect::<Vec<_>>());
+        let original = video.original.chunks().iter().copied();
+        original.chain(made.unwrap_or_default())
+    });
+    live.collect()
 }
 
 /// How many copies the nodes have deleted so far.
@@ -52,7 +65,7 @@ pub struct Deleted {
 
 impl Copies {
     pub fn of(chunks: BTreeSet<ChunkId>) -> Self {
-        assert!(chunks.len() <= 64);
+        assert!(chunks.len() <= 128);
         Self {
             chunks: chunks.into_iter().collect(),
             stored: BTreeMap::new(),
@@ -110,9 +123,9 @@ impl Copies {
     }
 
     /// The chunks that at least so many nodes have.
-    fn on_nodes(&self, count: usize) -> u64 {
+    fn on_nodes(&self, count: usize) -> u128 {
         // The chunks that at least 0, 1, 2 and 3 of the nodes so far have.
-        let mut on = [u64::MAX, 0, 0, 0];
+        let mut on = [u128::MAX, 0, 0, 0];
         for stored in self.stored.values() {
             for more in (1..on.len()).rev() {
                 on[more] |= on[more - 1] & stored;
@@ -154,9 +167,7 @@ impl Copies {
         for state in nodes.iter().filter_map(|node| node.state()) {
             if state.last_video_change() > self.version {
                 self.version = state.last_video_change();
-                let videos = state.videos();
-                let live = videos.iter().flat_map(|video| video.original.chunks());
-                let live: BTreeSet<_> = live.copied().collect();
+                let live = live_chunks(&state);
                 self.live = self.bits(|id| live.contains(id));
             }
         }
@@ -183,7 +194,7 @@ impl Copies {
         }
     }
 
-    fn bits(&self, is_set: impl Fn(&ChunkId) -> bool) -> u64 {
+    fn bits(&self, is_set: impl Fn(&ChunkId) -> bool) -> u128 {
         let chunks = self.chunks.iter().enumerate();
         let set = chunks.filter(|(_, id)| is_set(id));
         set.fold(0, |bits, (chunk, _)| bits | 1 << chunk)

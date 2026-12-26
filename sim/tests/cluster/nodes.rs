@@ -23,15 +23,16 @@ use reel_env::{
     sim::{Fault as DiskFault, SimDisk},
 };
 use reel_meta::{
-    GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
+    Applied, GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
     SilenceLimits, State,
 };
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
-    ChunkId, Chunks, CommandSet, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists,
-    Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
+    ChunkId, Chunks, CommandSet, Counters, Entry, FailureDomain, GarbageLimits, InstanceId,
+    LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
+    Reply, StoreError, Timestamp,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -47,6 +48,7 @@ use crate::{
     gateway::{
         Gateway, PART, Proposals, chunk_files, chunk_of, chunk_path, intact_chunks, is_damaged,
     },
+    leases::Workers,
     sweep::Copies,
     uploads::FOREVER,
 };
@@ -170,6 +172,8 @@ pub struct Node {
     /// the loss of a disk, and an earlier one is as the node left it.
     data_disk: Cell<u32>,
     metadata: RefCell<Weak<RaftMetadata>>,
+    /// Since [`take_applied`](Self::take_applied) was last called.
+    applied: Applied,
     mistake: Option<Mistake>,
     sweeping: Sweeping,
     /// `None` while the node is down, or if it only keeps metadata.
@@ -216,6 +220,7 @@ impl Node {
             silence: SilenceLimits::default(),
             data_disk: Cell::default(),
             metadata: RefCell::default(),
+            applied: Applied::default(),
             mistake: None,
             // Nothing goes before a test lets a day pass.
             sweeping: Sweeping {
@@ -291,7 +296,12 @@ impl Node {
         Some(metadata.state())
     }
 
-    fn leads(&self) -> bool {
+    /// The commands that the node has applied, also before it last died.
+    pub fn take_applied(&self) -> Vec<(LogPosition, Entry, Outcome)> {
+        std::mem::take(&mut *self.applied.lock().unwrap())
+    }
+
+    pub fn leads(&self) -> bool {
         let metadata = self.metadata.borrow().upgrade();
         metadata.is_some_and(|metadata| metadata.leads())
     }
@@ -470,6 +480,7 @@ impl Node {
             never = metadata.watch_nodes() => never,
             never = metadata.replace_lost_disks() => never,
             never = metadata.process_older_videos() => never,
+            never = metadata.end_lost_leases() => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
             never = self.look_after_chunks(&running) => never,
             failed = self.answer(&running) => failed,
@@ -572,13 +583,8 @@ impl Node {
             silence: self.silence,
             garbage: self.sweeping.limits,
         };
-        let env = self.env.clone();
-        Ok(match self.mistake {
-            None => RaftMetadata::open(env, folder, settings).await?,
-            Some(mistake) => {
-                RaftMetadata::open_with_mistake(env, folder, settings, mistake).await?
-            }
-        })
+        let (env, applied) = (self.env.clone(), Arc::clone(&self.applied));
+        Ok(RaftMetadata::open_watched(env, folder, settings, self.mistake, applied).await?)
     }
 }
 
@@ -664,6 +670,7 @@ pub struct Cluster {
     /// Until then, node 1 can have the only copy of the group. No node could replace that disk.
     anything_committed: bool,
     pub copies: Option<Copies>,
+    pub workers: Option<Workers>,
 }
 
 impl Cluster {
@@ -780,6 +787,7 @@ impl Cluster {
             metadata_is_whole: false,
             anything_committed: false,
             copies: None,
+            workers: None,
         }
     }
 
@@ -946,6 +954,10 @@ impl Cluster {
         if let Some(copies) = &mut self.copies {
             copies.step(sim.elapsed(), &self.nodes);
         }
+        match &mut self.workers {
+            Some(workers) => workers.step(sim, &self.nodes),
+            None => self.nodes.iter().for_each(|node| drop(node.take_applied())),
+        }
         for node in self.nodes.clone() {
             if let Some(failure) = node.failure.take() {
                 panic!("{failure}");
@@ -1046,6 +1058,13 @@ impl Cluster {
         let until = sim.elapsed() + crash.down;
         self.cuts.push(Cut { links, until });
         self.set_links(sim);
+        if let Some(workers) = &mut self.workers {
+            let lasts = match crash.kind {
+                CrashKind::Kill => Duration::ZERO,
+                CrashKind::PowerCut => crash.down,
+            };
+            workers.lose(sim, node.id, lasts);
+        }
         with_default(NoSubscriber::default(), || {
             if crash.kind == CrashKind::PowerCut {
                 sim.crash(host(node.id));

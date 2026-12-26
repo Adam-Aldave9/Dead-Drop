@@ -7,6 +7,8 @@ mod clocks;
 mod group;
 mod group_metadata;
 mod hand_over;
+mod jobs;
+mod leases;
 mod live_list;
 mod log_store;
 mod lost_nodes;
@@ -45,7 +47,7 @@ pub use group_metadata::GroupMetadata;
 pub use log_store::LogStore;
 pub use metadata::{RaftMetadata, RaftMetadataError, RaftSettings};
 #[cfg(feature = "sim")]
-pub use mistake::{Members, Mistake};
+pub use mistake::{Applied, Members, Mistake};
 pub use remote_group::RemoteGroup;
 pub use state_machine::StateMachine;
 pub use store::RaftStorageError;

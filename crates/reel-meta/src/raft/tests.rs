@@ -26,10 +26,10 @@ use reel_env::{Connection, Env, Listener};
 use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Command, CommandSet, Counters,
-    Encoded, Epoch, FailureDomain, FrameRate, GarbageLimits, InstanceId, Job, JobOutput, LiveLists,
-    MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks, NodeId, Object, Outcome, Plan,
-    Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing, Upload,
-    UploadId, VideoId, WorkerId,
+    Encoded, Epoch, FailureDomain, FrameRate, GarbageLimits, InstanceId, Job, JobOutput, Jobs,
+    LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks, NodeId, Object,
+    Outcome, Plan, Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp,
+    Timing, ToolVersion, Upload, UploadId, VideoId, WorkerId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -748,9 +748,15 @@ fn a_node_that_does_not_lead_refuses_what_other_nodes_ask() {
         let refused = cluster.runtime.block_on(async {
             let address = cluster.address(cluster.follower());
             let follower = RemoteMetadata::new(cluster.env.clone(), address).unwrap();
-            Metadata::propose(&follower, request_id(1), Change::OpenUpload).await
+            let change = Metadata::propose(&follower, request_id(1), Change::OpenUpload);
+            let worker = WorkerId::from_bytes([1; 16]);
+            let job = Jobs::ask(&follower, request_id(2), worker, ToolVersion::current());
+            let leases = Jobs::keep_leases(&follower, worker, BTreeSet::new());
+            (change.await.err(), job.await.err(), leases.await.err())
         });
-        matches!(refused, Err(StoreError::Unavailable(_))).then_some(())
+        let refused = <[_; 3]>::from(refused);
+        let are_refused = |refused: &Option<_>| matches!(refused, Some(StoreError::Unavailable(_)));
+        refused.iter().all(are_refused).then_some(())
     });
 }
 

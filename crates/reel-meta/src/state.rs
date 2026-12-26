@@ -3,8 +3,8 @@ mod work;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use reel_types::{
-    ClusterMap, Command, Entry, Epoch, Job, LogPosition, MapChange, ObjectId, Outcome, Processing,
-    RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    ClusterMap, Command, Entry, Epoch, Job, JobId, LeaseToken, LogPosition, MapChange, Object,
+    ObjectId, Outcome, Processing, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,8 +84,8 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             output,
             next_jobs,
         } => {
-            let now = state.now;
-            let outcome = state.work.complete(now, job_id, token, output, next_jobs);
+            let at = (position, state.now);
+            let outcome = state.work.complete(at, job_id, token, output, next_jobs);
             if outcome == Outcome::JobCompleted {
                 state.last_video_change = position;
             }
@@ -162,6 +162,30 @@ impl State {
         self.work.queue()
     }
 
+    /// `None` if the job is done or given up, as well as if there never was one.
+    pub fn job(&self, id: JobId) -> Option<&QueuedJob> {
+        self.work.queued(id)
+    }
+
+    /// `None` if the lease is over.
+    pub fn leased(&self, token: LeaseToken) -> Option<(&QueuedJob, Lease)> {
+        self.jobs().find_map(|queued| {
+            let mut leases = queued.state.leases();
+            let lease = leases.find(|lease| lease.token == token)?;
+            Some((queued, lease))
+        })
+    }
+
+    /// What this request got, if it was made in the last 12 hours.
+    pub fn answer(&self, id: RequestId) -> Option<&Outcome> {
+        self.answers.get(&id).map(|answer| &answer.outcome)
+    }
+
+    pub fn original(&self, id: ObjectId) -> Option<&Object> {
+        let mut originals = self.videos.values().map(|video| &video.original);
+        originals.find(|original| original.id() == id)
+    }
+
     pub fn last_video_change(&self) -> LogPosition {
         self.last_video_change
     }
@@ -169,6 +193,11 @@ impl State {
     #[cfg(feature = "sim")]
     pub(crate) fn forget_answer(&mut self, request_id: RequestId) {
         self.answers.remove(&request_id);
+    }
+
+    #[cfg(feature = "sim")]
+    pub(crate) fn count_tokens_of(&mut self, job_id: JobId) {
+        self.work.count_tokens_of(job_id);
     }
 
     fn advance(&mut self, proposed_at: Timestamp) {
@@ -207,7 +236,7 @@ impl State {
         let original = video.original.id();
         self.videos.insert(id, Arc::new(video));
         if let Some(first_job) = first_job.filter(|_| self.work.record(original).is_none()) {
-            self.work.start(original, first_job);
+            self.work.start(position, original, first_job);
         }
         self.last_video_change = position;
         Outcome::VideoCommitted(id)
@@ -234,7 +263,7 @@ impl State {
         if !self.is_used(original) {
             return Outcome::NoSuchVideo;
         }
-        if self.work.start(original, first_job) {
+        if self.work.start(position, original, first_job) {
             self.last_video_change = position;
         }
         Outcome::ProcessingStarted

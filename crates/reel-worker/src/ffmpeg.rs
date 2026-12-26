@@ -4,7 +4,7 @@ use std::{
 };
 
 use reel_env::{Ended, Env, Program, ProgramLimits};
-use reel_types::{Chunks, FFMPEG_VERSION, Object, StoreError};
+use reel_types::{Chunks, FFMPEG_VERSION, Object, StoreError, ToolVersion};
 
 use crate::{Reason, ToolFailure, source::Source};
 
@@ -26,8 +26,9 @@ const ALLOWED_INPUTS: [&str; 4] = [
 
 /// Runs FFmpeg's programs on originals, within limits.
 pub struct Ffmpeg {
-    env: Env,
+    pub(crate) env: Env,
     chunks: Arc<dyn Chunks>,
+    pub(crate) version: ToolVersion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,10 +74,15 @@ pub enum CallError {
 
 impl From<CallError> for ToolFailure {
     fn from(error: CallError) -> Self {
-        let causes = iter::successors(Some(&error as &dyn Error), |&error| error.source());
-        let causes: Vec<_> = causes.map(ToString::to_string).collect();
-        Self(Reason::new(&causes.join(": ")))
+        Self(with_causes(&error))
     }
+}
+
+/// Nobody but the page sees an error of a job, so its reason names the causes as well.
+pub(crate) fn with_causes(error: &dyn Error) -> Reason {
+    let causes = iter::successors(Some(error), |&error| error.source());
+    let causes: Vec<_> = causes.map(ToString::to_string).collect();
+    Reason::new(&causes.join(": "))
 }
 
 /// The worker cannot take any jobs.
@@ -90,7 +96,11 @@ pub enum UnusableFfmpeg {
 
 impl Ffmpeg {
     pub async fn open(env: Env, chunks: Arc<dyn Chunks>) -> Result<Self, UnusableFfmpeg> {
-        let ffmpeg = Self { env, chunks };
+        let ffmpeg = Self {
+            env,
+            chunks,
+            version: ToolVersion::current(),
+        };
         for tool in [Tool::Ffmpeg, Tool::Ffprobe] {
             let ended = ffmpeg
                 .run(tool, vec!["-version".into()], Path::new("/"))

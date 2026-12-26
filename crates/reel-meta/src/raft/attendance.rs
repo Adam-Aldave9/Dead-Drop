@@ -16,11 +16,13 @@ const TIME_TO_TURN_UP: Duration = Duration::from_secs(2);
 /// 10 seconds, and one more because the last check-in can be that old.
 const RECENT: Duration = Duration::from_secs(11);
 
-/// How long a node may be silent. All metadata nodes need the same limits, because any can lead.
+/// How long a node or a worker may be silent. All metadata nodes need the same limits, because any
+/// can lead.
 #[derive(Debug, Clone, Copy)]
 pub struct SilenceLimits {
     suspect_after: Duration,
     down_after: Duration,
+    lease_over_after: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -40,7 +42,23 @@ impl SilenceLimits {
         Ok(Self {
             suspect_after,
             down_after,
+            ..Self::default()
         })
+    }
+
+    /// So that a simulation need not wait for the usual time.
+    #[cfg(feature = "sim")]
+    #[must_use]
+    pub fn with_leases_over_after(self, lease_over_after: Duration) -> Self {
+        Self {
+            lease_over_after,
+            ..self
+        }
+    }
+
+    /// After this, a worker loses its jobs.
+    pub(super) fn lease_over_after(&self) -> Duration {
+        self.lease_over_after
     }
 }
 
@@ -49,6 +67,7 @@ impl Default for SilenceLimits {
         Self {
             suspect_after: Duration::from_secs(5),
             down_after: Duration::from_secs(10 * 60),
+            lease_over_after: Duration::from_secs(30),
         }
     }
 }

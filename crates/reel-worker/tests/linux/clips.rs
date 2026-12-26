@@ -119,6 +119,34 @@ pub fn numbers(path: &Path) -> Vec<u32> {
     cells.chunks(CELLS).map(number).collect()
 }
 
+/// The width and height of the picture and of one pixel.
+pub fn shape(path: &Path) -> String {
+    rows(path, "v:0", "stream=width,height,sample_aspect_ratio")[0].join(",")
+}
+
+/// When the sound of a file gets loud after a silence, in milliseconds.
+pub fn loud_moments(path: &Path) -> Vec<i64> {
+    let options = "-map 0:a:0 -af aresample=48000:async=1:first_pts=0 -ac 1 -f s16le -";
+    let samples = printed("ffmpeg", path, options);
+    let is_loud = |millisecond: &[u8]| {
+        let mut samples = millisecond.chunks(2);
+        samples.any(|it| i16::from_le_bytes([it[0], it[1]]).unsigned_abs() > 1_000)
+    };
+    let mut quiet_for = 1_000;
+    let mut moments = Vec::new();
+    for (at, millisecond) in samples.as_chunks::<96>().0.iter().enumerate() {
+        if !is_loud(millisecond) {
+            quiet_for += 1;
+            continue;
+        }
+        if quiet_for >= 1_000 {
+            moments.push(at as i64);
+        }
+        quiet_for = 0;
+    }
+    moments
+}
+
 /// Draws a number into every picture. `number` can use `n`, which counts the pictures.
 fn numbered(source: &str, number: &str) -> String {
     let bits = (0..BITS).map(|bit| {

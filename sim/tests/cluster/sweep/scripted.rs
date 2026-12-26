@@ -65,7 +65,7 @@ fn play(seed: u64, sweeping: Sweeping, test: impl AsyncFnOnce(Library) + 'static
 }
 
 impl Script {
-    fn pass_time(&self, time: Duration) {
+    pub fn pass_time(&self, time: Duration) {
         for node in &self.nodes {
             node.pass_time(time);
         }
@@ -73,15 +73,28 @@ impl Script {
 
     /// Of all these chunks together, on the nodes that run.
     fn copies(&self, chunks: &BTreeSet<ChunkId>) -> usize {
-        let stores = self.nodes.iter().filter_map(|node| node.store());
-        let copies = stores.map(|store| {
-            let stored = chunks.iter().filter(|id| store.unused_for(**id).is_some());
-            stored.count()
-        });
-        copies.sum()
+        self.unused_for(chunks).len()
     }
 
-    async fn until_copies(&self, chunks: &BTreeSet<ChunkId>, expected: usize, limit: Duration) {
+    /// One time for each copy.
+    fn unused_for(&self, chunks: &BTreeSet<ChunkId>) -> Vec<Duration> {
+        let stores = self.nodes.iter().filter_map(|node| node.store());
+        let times = stores.flat_map(|store| {
+            let times = chunks.iter().map(move |id| store.unused_for(*id));
+            times.collect::<Vec<_>>()
+        });
+        times.flatten().collect()
+    }
+
+    /// Whoever confirms chunks goes on after two answers, while other nodes may not even have the
+    /// question yet. If the time passed before it arrives, their copies would count as used just now.
+    pub async fn until_no_question_is_on_its_way(&self, chunks: &BTreeSet<ChunkId>) {
+        while self.unused_for(chunks).iter().any(|time| *time < SOON) {
+            self.env.clock.sleep(STEP).await;
+        }
+    }
+
+    pub async fn until_copies(&self, chunks: &BTreeSet<ChunkId>, expected: usize, limit: Duration) {
         let start = self.env.clock.instant();
         while self.copies(chunks) != expected {
             let (waited, copies) = (self.env.clock.instant() - start, self.copies(chunks));

@@ -9,7 +9,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt};
 use reel_env::Connection;
-use reel_types::{LiveLists, Metadata, NodeChunks, StoreError};
+use reel_types::{Jobs, LiveLists, Metadata, NodeChunks, StoreError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::{
     Status,
@@ -20,10 +20,12 @@ use tracing::{debug, error};
 use crate::{
     CheckIns, KnownMap, Raft,
     chunks::ChunksService,
+    jobs::JobsService,
     link::{PING_AFTER, PING_TIME},
     metadata::MetadataService,
     proto::{
-        chunks_server::ChunksServer, metadata_server::MetadataServer, raft_server::RaftServer,
+        chunks_server::ChunksServer, jobs_server::JobsServer, metadata_server::MetadataServer,
+        raft_server::RaftServer,
     },
     raft::{MAX_MESSAGE_SIZE, RaftService},
 };
@@ -40,15 +42,17 @@ pub struct MetadataServices {
     pub metadata: Arc<dyn Metadata>,
     pub check_ins: Arc<dyn CheckIns>,
     pub live_lists: Arc<dyn LiveLists>,
+    pub jobs: Arc<dyn Jobs>,
     pub raft: Arc<dyn Raft>,
 }
 
 impl MetadataServices {
-    pub fn of(node: &Arc<impl Metadata + CheckIns + LiveLists + Raft + 'static>) -> Self {
+    pub fn of(node: &Arc<impl Metadata + CheckIns + LiveLists + Jobs + Raft + 'static>) -> Self {
         Self {
             metadata: Arc::clone(node) as Arc<_>,
             check_ins: Arc::clone(node) as Arc<_>,
             live_lists: Arc::clone(node) as Arc<_>,
+            jobs: Arc::clone(node) as Arc<_>,
             raft: Arc::clone(node) as Arc<_>,
         }
     }
@@ -61,6 +65,8 @@ pub async fn serve(
     services: Services,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), transport::Error> {
+    let jobs = services.metadata.as_ref();
+    let jobs = jobs.map(|metadata| JobsServer::new(JobsService(Arc::clone(&metadata.jobs))));
     let (raft, metadata) = services.metadata.map(serve_metadata).unzip();
     let chunks = ChunksService::new(services.chunks, services.map);
     // Without the pings, a caller that vanished would hold its half-sent chunk forever.
@@ -69,6 +75,7 @@ pub async fn serve(
         .http2_keepalive_timeout(Some(PING_TIME))
         .add_optional_service(raft)
         .add_optional_service(metadata)
+        .add_optional_service(jobs)
         .add_service(ChunksServer::new(chunks))
         .serve_with_incoming_shutdown(
             connections.map(|connection| Ok::<_, Infallible>(Accepted(connection))),

@@ -12,7 +12,7 @@ use crate::{
     proto::{self, job, processing},
 };
 
-fn job_id(id: &Bytes) -> Result<JobId, Malformed> {
+pub(super) fn job_id(id: &Bytes) -> Result<JobId, Malformed> {
     array(id).map(JobId::from_bytes)
 }
 

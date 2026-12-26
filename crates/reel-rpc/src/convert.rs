@@ -1,10 +1,11 @@
+mod jobs;
 mod processing;
 
 use bytes::Bytes;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
     FailureDomain, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId, NodeState,
-    Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId, WorkerId,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
 };
 
@@ -38,6 +39,10 @@ pub(crate) fn upload_id(id: &Bytes) -> Result<UploadId, Malformed> {
 
 pub(crate) fn video_id(id: &Bytes) -> Result<VideoId, Malformed> {
     array(id).map(VideoId::from_bytes)
+}
+
+pub(crate) fn worker_id(id: &Bytes) -> Result<WorkerId, Malformed> {
+    array(id).map(WorkerId::from_bytes)
 }
 
 pub(crate) fn instance_id(id: &Bytes) -> Result<InstanceId, Malformed> {

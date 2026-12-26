@@ -3,8 +3,9 @@ use std::{
     env,
     io::{self, IsTerminal},
     net::SocketAddr,
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
+    thread,
     time::Duration,
 };
 
@@ -12,7 +13,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, ValueEnum, builder::NonEmptyStringValueParser};
 use reel_env::Env;
 use reel_types::{FailureDomain, GarbageLimits, MAX_CHUNK_SIZE, NodeId};
-use reeld::{Config, Deletion, SilenceLimits, StorageConfig};
+use reeld::{Config, Deletion, SilenceLimits, StorageConfig, WorkerConfig};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::warn;
 use tracing_subscriber::EnvFilter;
@@ -20,6 +21,8 @@ use tracing_subscriber::EnvFilter;
 /// openraft describes every election in about 20 long lines.
 const LOG_LEVELS: &str = "info,openraft=warn";
 const SNAPSHOT_EVERY: u64 = 5_000;
+/// FFmpeg gets this many threads for each job.
+const CPUS_PER_JOB: usize = 2;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -35,6 +38,12 @@ struct Args {
         requires = "capacity"
     )]
     node_id: Option<u64>,
+
+    /// Only do jobs, such as encoding videos. A worker has no number, stores nothing and serves
+    /// nobody. Apart from this it needs only the list of metadata nodes, a data folder of its own
+    /// for the files of its jobs, and FFmpeg.
+    #[arg(long, env = "REEL_WORKER")]
+    worker: bool,
 
     /// The number and gRPC address of each node that keeps metadata, such as
     /// 1=reeld-1:9000,2=reeld-2:9000. The list must be the same on every node, and node 1 must be
@@ -180,6 +189,19 @@ async fn main() -> anyhow::Result<()> {
     start_logging();
 
     let shutdown = shutdown_signal().context("cannot listen for shutdown signals")?;
+    let metadata_nodes = all_different(args.metadata_nodes)?;
+    if args.worker {
+        if args.node_id.is_some() {
+            bail!("a worker has no number, because it runs beside a node and not as a part of it");
+        }
+        let folder = args.data_dir;
+        let config = WorkerConfig {
+            metadata_nodes,
+            folder: folder.context("a worker needs a data folder for the files of its jobs")?,
+            jobs_at_once: jobs_at_once().context("cannot count the CPUs")?,
+        };
+        return reeld::work(Env::real(), config, shutdown).await;
+    }
     let [suspect_after, down_after] =
         [args.suspect_after, args.down_after].map(Duration::from_secs);
     let silence = SilenceLimits::new(suspect_after, down_after)?;
@@ -206,13 +228,19 @@ async fn main() -> anyhow::Result<()> {
         garbage,
     });
     let config = Config {
-        metadata_nodes: all_different(args.metadata_nodes)?,
+        metadata_nodes,
         listen: args.listen,
         storage,
         web_dir: args.web_dir,
         part_size: MAX_CHUNK_SIZE,
     };
     reeld::run(Env::real(), config, shutdown).await
+}
+
+/// In a container, its CPU limit counts.
+fn jobs_at_once() -> io::Result<NonZeroUsize> {
+    let cpus = thread::available_parallelism()?;
+    Ok(NonZeroUsize::new(cpus.get() / CPUS_PER_JOB).unwrap_or(NonZeroUsize::MIN))
 }
 
 /// `RUST_LOG` comes last, so it can change the usual levels one by one.

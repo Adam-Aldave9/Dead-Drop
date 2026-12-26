@@ -956,3 +956,21 @@ fn a_record_names_the_chunks_of_every_finished_job() {
     }
     assert_eq!(made.len(), 10);
 }
+
+#[test]
+fn a_job_keeps_its_place_in_the_queue_until_it_is_given_up() {
+    let mut log = Log::default();
+    log.upload_and_plan(&plan(1, &[SMALL], true));
+    let sound = log.sound();
+    let since = |log: &Log| log.state.job(sound.id).unwrap().since;
+    let first = since(&log);
+    for reason in [RequeueReason::Lost, RequeueReason::Stopped] {
+        let token = log.grant(sound.id);
+        log.give_back(sound.id, token, reason);
+        assert_eq!(since(&log), first);
+    }
+    log.fail_for_good(sound.id, "no sound");
+    assert!(log.state.job(sound.id).is_none());
+    log.start(1);
+    assert!(since(&log) > first);
+}

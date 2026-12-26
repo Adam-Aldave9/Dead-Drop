@@ -1,0 +1,20 @@
+[package]
+name = "reel-events"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+reel-env.workspace = true
+reel-types.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+reel-env = { workspace = true, features = ["sim"] }
+reel-sim.workspace = true
+turmoil.workspace = true

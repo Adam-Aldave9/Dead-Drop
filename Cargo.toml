@@ -14,6 +14,7 @@ reel-gateway = { path = "crates/reel-gateway" }
 reel-meta = { path = "crates/reel-meta" }
 reel-placement = { path = "crates/reel-placement" }
 reel-rpc = { path = "crates/reel-rpc" }
+reel-sim = { path = "sim" }
 reel-storage = { path = "crates/reel-storage" }
 reel-types = { path = "crates/reel-types" }
 reel-worker = { path = "crates/reel-worker" }

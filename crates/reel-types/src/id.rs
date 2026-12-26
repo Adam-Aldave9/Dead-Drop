@@ -83,6 +83,18 @@ id!(
 );
 
 id!(
+    /// One viewer. Picked at random each time the page loads, and stored nowhere.
+    SessionId,
+    16
+);
+
+id!(
+    /// Picked at random each time the analytics node starts.
+    AnalyticsId,
+    16
+);
+
+id!(
     /// The BLAKE3 hash of a job's input, type, settings and tool version.
     JobId,
     32
@@ -165,6 +177,16 @@ number!(
     CommandSet
 );
 
+number!(
+    /// A part of a topic, counted from 0.
+    Partition
+);
+number!(
+    /// The place of an event in its partition, counted from 0.
+    #[derive(Default)]
+    Offset
+);
+
 macro_rules! next {
     ($($name:ident)*) => {
         $(impl $name {
@@ -175,7 +197,7 @@ macro_rules! next {
     };
 }
 
-next!(Epoch LeaseToken VersionNumber);
+next!(Epoch LeaseToken Offset VersionNumber);
 
 impl CommandSet {
     /// The commands for jobs, and the first job of a new video.

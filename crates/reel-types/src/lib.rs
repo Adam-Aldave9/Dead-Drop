@@ -2,6 +2,7 @@
 
 pub mod api;
 mod cluster;
+mod events;
 mod id;
 mod jobs;
 mod limits;
@@ -15,9 +16,14 @@ mod time;
 pub use cluster::{
     CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Missing, News, Node, NodeState,
 };
+pub use events::{
+    ClusterEvent, Event, EventLog, EventNumber, InvalidEvent, Logged, PlaybackEvent, Record,
+    Target, Topic, VideoEvent,
+};
 pub use id::{
-    ChunkId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition, NodeId,
-    ObjectId, RequestId, UploadId, VersionNumber, VideoId, WorkerId,
+    AnalyticsId, ChunkId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition,
+    NodeId, ObjectId, Offset, Partition, RequestId, SessionId, UploadId, VersionNumber, VideoId,
+    WorkerId,
 };
 pub use jobs::{JobReport, JobResult, Jobs, LeasedJob, ReportAnswer};
 pub use limits::{GarbageLimits, InvalidGarbageLimits};

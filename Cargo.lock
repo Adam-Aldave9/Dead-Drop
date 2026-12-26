@@ -1340,6 +1340,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "reel-events"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "reel-env",
+ "reel-sim",
+ "reel-types",
+ "thiserror",
+ "tokio",
+ "turmoil",
+]
+
+[[package]]
 name = "reel-gateway"
 version = "0.1.0"
 dependencies = [

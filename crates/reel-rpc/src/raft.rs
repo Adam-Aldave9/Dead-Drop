@@ -247,7 +247,6 @@ impl raft_server::Raft for RaftService {
         let Some(snapshot_part::Part::Header(header)) = first else {
             return Err(Malformed::Missing("header").into());
         };
-        self.check(&header.target)?;
         let size = usize::try_from(header.size)
             .ok()
             .filter(|_| header.size <= MAX_SNAPSHOT_SIZE)
@@ -259,7 +258,10 @@ impl raft_server::Raft for RaftService {
             Some(snapshot_part::Part::Data(data)) => Some(data),
             Some(snapshot_part::Part::Header(_)) | None => None,
         });
-        answer(self.0.install_snapshot(Json(header.json), data.await?)).await
+        // As in `put`, a refusal before the end of the call would make simulations unrepeatable.
+        let data = data.await?;
+        self.check(&header.target)?;
+        answer(self.0.install_snapshot(Json(header.json), data)).await
     }
 }
 

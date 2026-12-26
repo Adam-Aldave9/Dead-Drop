@@ -27,6 +27,7 @@ x-environment: &environment
   REEL_DOWN_AFTER: ${REEL_DOWN_AFTER:-20}
   # `report` only logs the chunks that a node no longer needs, and `off` keeps them silently.
   REEL_DELETION: ${REEL_DELETION:-delete}
+  REEL_KAFKA: kafka:9092
 
 services:
   reeld-1:

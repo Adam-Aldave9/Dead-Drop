@@ -81,6 +81,7 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
             garbage: GarbageLimits::default(),
         }),
         web_dir: None,
+        kafka: None,
         part_size,
     }
 }

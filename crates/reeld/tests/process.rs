@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+use broker::Broker;
+use futures_util::future;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -31,11 +33,13 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use reel_cli::Progress;
 use reel_env::{BoxFuture, Connection, Env, File, Listener, Network};
+use reel_events::KafkaLog;
 use reel_types::{
-    ChunkId, FFMPEG_VERSION, MAX_CHUNK_SIZE, NodeId,
+    ChunkId, Event, EventLog, FFMPEG_VERSION, MAX_CHUNK_SIZE, NodeId, Offset, PlaybackEvent,
+    SessionId, Topic,
     api::{
-        ClusterStatus, CommitUpload, Health, MissingParts, OpenedUpload, ProcessingState,
-        ProcessingStatus, StoredPart, VideoDetails, VideoInfo,
+        ClusterStatus, CommitUpload, Health, MissingParts, NODE_HEADER, OpenedUpload,
+        ProcessingState, ProcessingStatus, SESSION_HEADER, StoredPart, VideoDetails, VideoInfo,
     },
 };
 use tempfile::TempDir;
@@ -43,6 +47,10 @@ use tokio::{
     sync::{Mutex, watch},
     task::JoinHandle,
 };
+
+#[path = "../../reel-events/tests/contract/broker.rs"]
+#[allow(dead_code, reason = "the tests of reel-events also freeze their Kafka")]
+mod broker;
 
 const LIMIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
@@ -58,6 +66,8 @@ const BYTES_PER_SECOND: u32 = 5_000_000;
 const LONGEST_SILENCE: Duration = Duration::from_secs(3);
 /// The outline's player buffer. A video that gets no data for longer than this stops.
 const PLAYER_BUFFER: Duration = Duration::from_secs(12);
+/// What a node may need without open streams. Docker gives it 20 seconds.
+const TIME_TO_STOP: Duration = Duration::from_secs(8);
 const TIME_TO_ELECT: Duration = Duration::from_secs(3);
 /// How long a killed node stays away once the others have a leader.
 const TIME_AWAY: Duration = Duration::from_secs(3);
@@ -278,7 +288,6 @@ impl Node {
         path: &str,
         body: impl Into<Bytes>,
     ) -> (Response<Incoming>, JoinHandle<hyper::Result<()>>) {
-        let network = Env::real().network;
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -286,6 +295,14 @@ impl Node {
             .header("content-type", "application/json")
             .body(Full::new(body.into()))
             .unwrap();
+        self.exchange_request(request).await
+    }
+
+    async fn exchange_request(
+        &self,
+        request: Request<Full<Bytes>>,
+    ) -> (Response<Incoming>, JoinHandle<hyper::Result<()>>) {
+        let network = Env::real().network;
         let stream = network.connect("127.0.0.1", self.port).await.unwrap();
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let connection = tokio::spawn(connection);
@@ -542,6 +559,7 @@ fn settings_that_do_not_fit_together_are_refused() {
             "possible values: off, report, delete",
         ),
         (with(&["--failure-domain", ""]), "a value is required"),
+        (with(&["--kafka", ""]), "a value is required"),
         (
             with(&["--divide-garbage-limits", "0"]),
             "--divide-garbage-limits <NUMBER>",
@@ -828,6 +846,146 @@ async fn a_worker_that_is_told_to_stop_gives_its_job_to_the_next_one() {
     let problem = env.timeout(LIMIT, waiting).await.unwrap();
     assert!(problem.contains("Invalid data found"), "{problem}");
     assert_eq!(nodes[0].wait_for_cluster().await.nodes.len(), NODES);
+}
+
+#[tokio::test]
+async fn nodes_whose_kafka_is_away_start_work_and_stop_as_usual() {
+    let env = Env::real();
+    let cluster = Cluster::new().await;
+    let nobody = free_address().await.to_string();
+    let start = |node| cluster.start_with(node, &["--kafka", &nobody]);
+    let nodes: Vec<_> = (0..NODES).map(start).collect();
+    for node in &nodes {
+        node.wait_for_cluster().await;
+        let (ready, _) = node.send(Method::GET, "/readyz", "").await;
+        assert_eq!(ready, StatusCode::OK);
+        let (created, _) = node.send(Method::POST, "/v1/uploads", "").await;
+        assert_eq!(created, StatusCode::CREATED);
+    }
+    for node in nodes {
+        let start = env.clock.instant();
+        let (status, log) = node.stop();
+        let took = start.elapsed();
+        println!("stopped after {took:?}");
+        assert!(status.success(), "{log}");
+        assert!(log.contains("sending events to Kafka"), "{log}");
+        assert!(log.trim_end().ends_with("stopped"), "{log}");
+        assert!(took < TIME_TO_STOP, "{took:?}");
+    }
+}
+
+/// The FFmpeg of this computer, under the version that a worker insists on.
+fn any_ffmpeg() -> Tools {
+    let tools = Tools::new(
+        FFMPEG_VERSION,
+        &format!("exec {} \"$@\"", path_of("ffprobe")),
+    );
+    let ffmpeg = tools.0.path().join("ffmpeg");
+    Env::real().disk.remove_file(&ffmpeg).unwrap();
+    let version = format!("[ \"$1\" = -version ] && echo ffmpeg version {FFMPEG_VERSION} && exit");
+    let script = format!("{version}\nexec {} \"$@\"", path_of("ffmpeg"));
+    tools.add("ffmpeg", &script);
+    tools
+}
+
+fn path_of(program: &str) -> String {
+    let found = Command::new("sh")
+        .args(["-c", "command -v \"$1\"", "sh", program])
+        .output()
+        .unwrap();
+    assert!(found.status.success(), "{program} is not installed");
+    String::from_utf8(found.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and FFmpeg"]
+async fn a_segment_that_a_viewer_is_sent_arrives_in_kafka() {
+    let env = Env::real();
+    let broker = Broker::create(&env).await;
+    let cluster = Cluster::new().await;
+    let start = |node| cluster.start_with(node, &["--kafka", &broker.address]);
+    let nodes: Vec<_> = (0..NODES).map(start).collect();
+    for node in &nodes {
+        node.wait_for_cluster().await;
+    }
+    broker.start();
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("video.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi"])
+        .args(["-i", "testsrc=duration=8:size=640x360:rate=30"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status();
+    assert!(made.unwrap().success());
+    let tools = any_ffmpeg();
+    let mut worker = tools.worker(&cluster.metadata_nodes(), folder.path());
+    let _worker = KilledOnDrop(worker.stdout(Stdio::null()).spawn().unwrap());
+    let gateway = format!("http://127.0.0.1:{}", nodes[0].port);
+    let uploaded = reel_cli::put(env.clone(), gateway.parse().unwrap(), &path, |_| {}).await;
+    let video = uploaded.unwrap().video.id;
+    let processed = async {
+        loop {
+            let path = format!("/v1/videos/{video}");
+            let (_, body) = nodes[0].send(Method::GET, &path, "").await;
+            let details: VideoDetails = serde_json::from_slice(&body).unwrap();
+            let status = details.processing.unwrap();
+            assert_eq!(status.problem, None);
+            if status.state == ProcessingState::Done {
+                return status.newest_version.unwrap();
+            }
+            env.clock.sleep(POLL).await;
+        }
+    };
+    let version = env.timeout(LIMIT * 3, processed).await.unwrap();
+    let quality = *version.qualities.first().unwrap();
+
+    let session = SessionId::from_bytes([7; 16]);
+    let ask = async |segment: u32, session: Option<SessionId>| {
+        let path = format!(
+            "/v1/videos/{video}/hls/{}/{quality}/{segment}.m4s",
+            version.number
+        );
+        let mut request = Request::get(path).header("host", "node");
+        if let Some(session) = session {
+            request = request.header(SESSION_HEADER, session.to_string());
+        }
+        let request = request.body(Full::default()).unwrap();
+        let (response, _connection) = nodes[1].exchange_request(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let node = response.headers()[NODE_HEADER].to_str().unwrap();
+        NodeId::new(node.parse().unwrap())
+    };
+    ask(0, None).await;
+    let node = ask(1, Some(session)).await;
+
+    let log = Arc::new(KafkaLog::new(env.clone(), &broker.address).unwrap());
+    let arrived = async {
+        let partitions = loop {
+            if let Ok(partitions) = log.partitions(Topic::PlaybackEvents).await {
+                break partitions;
+            }
+            env.clock.sleep(POLL).await;
+        };
+        let read = |partition| log.read(Topic::PlaybackEvents, partition, Offset::default());
+        let (records, ..) = future::select_all(partitions.into_iter().map(read)).await;
+        records.unwrap()
+    };
+    let records = env.timeout(LIMIT * 3, arrived).await.unwrap();
+    log.close().await;
+    let events: Vec<_> = records
+        .iter()
+        .map(|record| PlaybackEvent::from_bytes(&record.event).unwrap())
+        .collect();
+    let sent = PlaybackEvent::SegmentSent {
+        video,
+        session,
+        segment: 1,
+        quality,
+        node,
+    };
+    assert_eq!(events, [sent]);
 }
 
 /// Leads to the nodes that run now, because each start gets a new port.

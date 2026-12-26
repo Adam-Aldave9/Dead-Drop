@@ -1,5 +1,6 @@
 //! A Reel node, built from the roles it runs.
 
+mod events;
 mod listener;
 mod role;
 mod worker;
@@ -19,6 +20,7 @@ use reel_types::{FailureDomain, GarbageLimits, NodeId};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
+use events::Events;
 use listener::NodeListener;
 use role::Role;
 pub use worker::{WorkerConfig, work};
@@ -39,6 +41,9 @@ pub struct Config {
     pub storage: Option<StorageConfig>,
     /// The folder with the built web page. Without it, the node serves only the API.
     pub web_dir: Option<PathBuf>,
+    /// The hosts and ports of Kafka, with commas between them. Without it, nobody hears what
+    /// happens in the cluster. All else works just the same.
+    pub kafka: Option<String>,
     /// The size of every part of an upload but the last.
     pub part_size: u32,
 }
@@ -112,6 +117,7 @@ pub async fn run(
             }
         }
     });
+    let events = Events::connect(&env, config.kafka);
     let (metadata, cluster) = role.metadata();
     let router = reel_gateway::router(
         env.clone(),
@@ -120,7 +126,7 @@ pub async fn run(
             metadata,
             cluster,
             map: Arc::clone(&map),
-            events: None,
+            events: events.log(),
         },
         web_page,
         config.part_size,
@@ -140,6 +146,7 @@ pub async fn run(
             return Err(anyhow!("the server for other nodes has stopped"));
         }
         error = role.work(&env, &map, &chunks) => return Err(error),
+        never = events.work() => match never {},
     }
 
     let _ = stop_grpc.send(());
@@ -148,6 +155,7 @@ pub async fn run(
         Err(_) => warn!("ending the calls of other nodes that still go on"),
     }
     role.shutdown().await;
+    events.shutdown().await;
     info!("stopped");
     Ok(())
 }

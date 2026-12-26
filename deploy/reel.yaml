@@ -71,6 +71,8 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: REEL_KAFKA
+              value: kafka:9092
             # 16 GiB. The rest of the volume is for the metadata.
             - name: REEL_CAPACITY
               value: "17179869184"
@@ -151,6 +153,8 @@ spec:
           env:
             - name: REEL_METADATA_NODES
               value: 1=reeld-1.reeld:9000,2=reeld-2.reeld:9000,3=reeld-3.reeld:9000
+            - name: REEL_KAFKA
+              value: kafka:9092
           ports:
             - name: http
               containerPort: 8080

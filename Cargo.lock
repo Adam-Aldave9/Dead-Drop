@@ -1578,6 +1578,7 @@ dependencies = [
  "hyper-util",
  "reel-cli",
  "reel-env",
+ "reel-events",
  "reel-gateway",
  "reel-meta",
  "reel-rpc",

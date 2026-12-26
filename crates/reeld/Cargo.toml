@@ -14,6 +14,7 @@ axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 reel-env.workspace = true
+reel-events.workspace = true
 reel-gateway.workspace = true
 reel-meta.workspace = true
 reel-rpc.workspace = true

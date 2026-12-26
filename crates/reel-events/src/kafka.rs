@@ -1,4 +1,5 @@
 use std::{
+    convert::Infallible,
     ops::Deref,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -104,7 +105,7 @@ impl KafkaLog {
     /// Creates the topics that are missing, as soon as Kafka can be reached and whenever they are
     /// lost. It also logs when Kafka goes away and when it is back. It never ends, so run it for as
     /// long as the log is in use.
-    pub async fn keep_topics(&self) {
+    pub async fn keep_topics(&self) -> Infallible {
         let mut works = true;
         loop {
             match self.create_topics().await {

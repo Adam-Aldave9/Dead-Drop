@@ -83,6 +83,16 @@ struct Args {
     #[arg(long, env = "REEL_WEB_DIR")]
     web_dir: Option<PathBuf>,
 
+    /// Where Kafka runs, such as kafka:9092. The node then reports there what is watched. It starts
+    /// and works without Kafka too.
+    #[arg(
+        long,
+        env = "REEL_KAFKA",
+        value_name = "HOST:PORT",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    kafka: Option<String>,
+
     /// Address to serve HTTP on. Reel has no user accounts, so keep it private.
     #[arg(long, env = "REEL_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
@@ -232,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
         listen: args.listen,
         storage,
         web_dir: args.web_dir,
+        kafka: args.kafka,
         part_size: MAX_CHUNK_SIZE,
     };
     reeld::run(Env::real(), config, shutdown).await

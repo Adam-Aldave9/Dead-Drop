@@ -1,8 +1,15 @@
+use std::time::Duration;
+
 use reel_types::{
-    Change, Command, CommandSet, Job, ObjectId, Outcome, RequestId, Timestamp, UploadId, VideoId,
+    Change, Command, CommandSet, Job, ObjectId, Outcome, RequestId, TimeWindow, Timestamp,
+    UploadId, VideoId,
 };
+use tracing::warn;
 
 use super::{RaftMetadata, RaftMetadataError};
+
+/// A decision for a later window than this would block all others about the video until then.
+const MOST_AHEAD: Duration = Duration::from_mins(5);
 
 impl RaftMetadata {
     /// Adds what a client must not choose: the deadline, the first job and any new IDs.
@@ -55,6 +62,10 @@ impl RaftMetadata {
                 if !self.all_know(CommandSet::HOT_VIDEOS) {
                     return Err(RaftMetadataError::OldNode);
                 }
+                if is_too_far_ahead(window, self.confirmed_time().await?) {
+                    warn!(video = %video_id, %window, "refused a decision from the future");
+                    return Ok(Outcome::WindowAhead);
+                }
                 let set = |_| Command::SetHot {
                     video_id,
                     heat,
@@ -80,5 +91,29 @@ impl RaftMetadata {
             first_job: Job::first(original, self.tool.clone()),
         };
         self.write(request_id, start).await
+    }
+}
+
+fn is_too_far_ahead(window: TimeWindow, now: Timestamp) -> bool {
+    window > TimeWindow::of(now.saturating_add(MOST_AHEAD))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_may_begin_five_minutes_from_now_and_no_later() {
+        let starts = 1_800_000_300_000;
+        let window = TimeWindow::of(Timestamp::from_millis(starts));
+        for (now, expected) in [
+            (starts - 300_001, true),
+            (starts - 300_000, false),
+            (starts, false),
+            (starts + 86_400_000, false),
+        ] {
+            let now = Timestamp::from_millis(now);
+            assert_eq!(is_too_far_ahead(window, now), expected, "{now:?}");
+        }
     }
 }

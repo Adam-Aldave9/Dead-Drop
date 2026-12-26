@@ -298,6 +298,9 @@ impl AnalyticsNode {
             match self.metadata.propose(request_id, change).await? {
                 Outcome::HeatSet => tracing::info!(%video, ?heat, "changed the hot list"),
                 Outcome::HotListFull => is_full = true,
+                Outcome::WindowAhead => {
+                    tracing::warn!(%video, ?heat, %window, "the leader's clock is far behind");
+                }
                 refused @ (Outcome::OutdatedWindow | Outcome::NoSuchVideo) => {
                     tracing::debug!(%video, ?heat, ?refused, "the hot list stays the same");
                 }

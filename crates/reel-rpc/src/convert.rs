@@ -541,6 +541,7 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::HeatSet => Self::HeatSet(proto::HeatSet {}),
             Outcome::OutdatedWindow => Self::OutdatedWindow(proto::OutdatedWindow {}),
             Outcome::HotListFull => Self::HotListFull(proto::HotListFull {}),
+            Outcome::WindowAhead => Self::WindowAhead(proto::WindowAhead {}),
         }
     }
 }
@@ -577,6 +578,7 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
                 Self::OutdatedWindow
             }
             propose_reply::Outcome::HotListFull(proto::HotListFull {}) => Self::HotListFull,
+            propose_reply::Outcome::WindowAhead(proto::WindowAhead {}) => Self::WindowAhead,
         })
     }
 }
@@ -612,6 +614,7 @@ mod tests {
             Outcome::HeatSet,
             Outcome::OutdatedWindow,
             Outcome::HotListFull,
+            Outcome::WindowAhead,
         ] {
             let sent = propose_reply::Outcome::from(outcome.clone());
             assert_eq!(Outcome::try_from(sent).unwrap(), outcome);

@@ -153,6 +153,9 @@ pub enum Outcome {
     OutdatedWindow,
     /// As many videos are hot as can be.
     HotListFull,
+    /// The leader's clock is too far behind the window. It wrote no entry, so the same request can
+    /// still count later.
+    WindowAhead,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

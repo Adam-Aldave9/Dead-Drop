@@ -157,6 +157,7 @@ message ProposeReply {
     HeatSet heat_set = 18;
     OutdatedWindow outdated_window = 19;
     HotListFull hot_list_full = 20;
+    WindowAhead window_ahead = 21;
   }
   uint64 position = 8;
 }
@@ -186,6 +187,8 @@ message HeatSet {}
 message OutdatedWindow {}
 
 message HotListFull {}
+
+message WindowAhead {}
 
 message GetVideoRequest {
   bytes id = 1;

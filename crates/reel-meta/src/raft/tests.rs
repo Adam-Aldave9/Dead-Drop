@@ -1125,3 +1125,30 @@ fn a_video_turns_hot_once_every_metadata_node_knows_the_command() {
     assert_eq!(cool.hot_videos().count(), 0);
     assert_eq!(news(&cluster).1.version, cool.version());
 }
+
+/// It would otherwise block every later decision until its time has come.
+#[test]
+fn a_decision_from_the_future_is_refused_without_an_entry() {
+    let cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let upload = cluster.open_upload(1);
+    let video_id = cluster.commit_video(2, &upload, 1);
+    let now = Env::real().clock.now();
+    let set = |heat, after| Change::SetHot {
+        video_id,
+        heat,
+        window: TimeWindow::of(now.saturating_add(after)),
+    };
+    let before = cluster.settle();
+    let in_an_hour = set(Heat::Hot, Duration::from_hours(1));
+    assert_eq!(cluster.propose(3, &in_an_hour), Outcome::WindowAhead);
+    assert_eq!(cluster.settle(), before);
+
+    let (now, in_a_minute) = (Duration::ZERO, Duration::from_mins(1));
+    // The refused request was not remembered.
+    assert_eq!(cluster.propose(3, &set(Heat::Hot, now)), Outcome::HeatSet);
+    assert_eq!(cluster.settle().hot_list().videos, [video_id].into());
+    let cool = set(Heat::Cool, in_a_minute);
+    assert_eq!(cluster.propose(4, &cool), Outcome::HeatSet);
+    assert_eq!(cluster.settle().hot_list().videos, BTreeSet::new());
+}

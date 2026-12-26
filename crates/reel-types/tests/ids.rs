@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use reel_types::{ChunkId, VideoId};
+use reel_types::{ChunkId, TimeWindow, Timestamp, VideoId};
 
 proptest! {
     #[test]
@@ -34,4 +34,11 @@ fn a_chunk_is_named_by_its_blake3_hash() {
         ChunkId::of(b"").to_string(),
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
     );
+}
+
+#[test]
+fn a_time_window_lasts_ten_seconds() {
+    let windows = [0, 9_999, 10_000, 1_800_000_360_000, 1_800_000_369_999];
+    let windows = windows.map(|millis| TimeWindow::of(Timestamp::from_millis(millis)).get());
+    assert_eq!(windows, [0, 0, 1, 180_000_036, 180_000_036]);
 }

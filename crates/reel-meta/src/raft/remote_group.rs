@@ -226,7 +226,8 @@ impl RemoteGroup {
             | Outcome::OutputRefused
             | Outcome::HeatSet
             | Outcome::OutdatedWindow
-            | Outcome::HotListFull => {}
+            | Outcome::HotListFull
+            | Outcome::WindowAhead => {}
         }
         Ok(answer.value)
     }

@@ -2,6 +2,8 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
+use crate::Timestamp;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("an ID must be {expected} lower-case hex digits")]
 pub struct InvalidId {
@@ -204,6 +206,15 @@ macro_rules! next {
 }
 
 next!(Epoch LeaseToken Offset VersionNumber);
+
+impl TimeWindow {
+    const MILLIS: u64 = 10_000;
+
+    /// The one that this time is in.
+    pub const fn of(time: Timestamp) -> Self {
+        Self(time.as_millis() / Self::MILLIS)
+    }
+}
 
 impl CommandSet {
     /// The commands for jobs, and the first job of a new video.

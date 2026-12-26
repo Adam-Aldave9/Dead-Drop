@@ -243,7 +243,8 @@ impl RaftMetadata {
             | Outcome::LeaseRefused
             | Outcome::HeatSet
             | Outcome::OutdatedWindow
-            | Outcome::HotListFull => Err(RaftMetadataError::OtherRequest),
+            | Outcome::HotListFull
+            | Outcome::WindowAhead => Err(RaftMetadataError::OtherRequest),
         }
     }
 }

@@ -105,7 +105,9 @@ fn is_long_ago(at: Instant, now: Instant) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use reel_types::{Counters, Epoch, FailureDomain, Node, NodeId, NodeState, Timestamp};
+    use reel_types::{
+        CommandSet, Counters, Epoch, FailureDomain, Node, NodeId, NodeState, Timestamp,
+    };
 
     use super::*;
 
@@ -131,6 +133,7 @@ mod tests {
                 capacity: 1,
                 failure_domain: FailureDomain::new("rack-1"),
                 state: NodeState::Up,
+                commands: CommandSet::NEWEST,
             },
             epoch: Epoch::default(),
             time: Timestamp::default(),

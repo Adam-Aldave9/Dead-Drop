@@ -15,8 +15,8 @@ use openraft::{
 use reel_env::{Env, TimedOut};
 use reel_rpc::{InvalidAddress, RemoteRaft};
 use reel_types::{
-    Change, Command, Entry, GarbageLimits, InstanceId, LiveList, Metadata, NodeId, Outcome, Reply,
-    RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    Change, Command, CommandSet, Entry, GarbageLimits, InstanceId, LiveList, Metadata, NodeId,
+    Outcome, Processing, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use tracing::info;
 
@@ -30,7 +30,7 @@ use super::{
     network::Network,
     sightings::Sightings,
 };
-use crate::{State, propose};
+use crate::State;
 
 /// Other nodes wait 10 s for an answer. A leader that has reached no majority for half of that
 /// has most likely been replaced, so its caller should look for the new one.
@@ -93,6 +93,8 @@ pub enum RaftMetadataError {
     ClockUnconfirmed,
     #[error("other changes to the cluster map came first each time")]
     MapKeepsChanging,
+    #[error("a metadata node still runs an older version of Reel, which does not know this change")]
+    OldNode,
     #[error("the metadata group refused the request")]
     Refused(#[source] Box<dyn Error + Send + Sync>),
     #[error("the change has no outcome")]
@@ -145,7 +147,8 @@ impl From<RaftMetadataError> for StoreError {
             | RaftMetadataError::TooSlow(_)
             | RaftMetadataError::NoMajority
             | RaftMetadataError::ClockUnconfirmed
-            | RaftMetadataError::MapKeepsChanging => Self::Unavailable(error.into()),
+            | RaftMetadataError::MapKeepsChanging
+            | RaftMetadataError::OldNode => Self::Unavailable(error.into()),
             RaftMetadataError::Storage(_)
             | RaftMetadataError::Settings(_)
             | RaftMetadataError::NoFounder
@@ -174,7 +177,7 @@ pub struct RaftMetadata {
     pub(super) sightings: Sightings,
     /// The list of live chunks that this node has built last.
     pub(super) last_list: Mutex<Option<LiveList>>,
-    upload_lifetime: Duration,
+    pub(super) upload_lifetime: Duration,
 }
 
 impl RaftMetadata {
@@ -259,17 +262,6 @@ impl RaftMetadata {
         let _ = self.raft.shutdown().await;
     }
 
-    pub(super) async fn propose(
-        &self,
-        request_id: RequestId,
-        change: Change,
-    ) -> Result<Outcome, RaftMetadataError> {
-        self.write(request_id, |now| {
-            propose::command(&self.env, self.upload_lifetime, now, change)
-        })
-        .await
-    }
-
     /// `command` is given the time of the entry.
     pub(super) async fn write(
         &self,
@@ -299,6 +291,22 @@ impl RaftMetadata {
         // By a wrong clock, every upload would have expired.
         let now = self.confirmed_time().await?;
         self.find(|state| state.upload(id, now)).await
+    }
+
+    pub(super) async fn processing(
+        &self,
+        id: VideoId,
+    ) -> Result<Option<Arc<Processing>>, RaftMetadataError> {
+        self.find(|state| state.processing(id)).await
+    }
+
+    /// Whether every metadata node can read these commands. One that cannot would stop.
+    pub(super) fn all_know(&self, commands: CommandSet) -> bool {
+        self.state.read(|state| {
+            let nodes = &state.cluster_map().nodes;
+            let mut known = self.nodes.keys().map(|node_id| nodes.get(node_id));
+            known.all(|node| node.is_some_and(|node| node.commands >= commands))
+        })
     }
 
     /// The term in which this node leads.
@@ -383,6 +391,10 @@ impl Metadata for RaftMetadata {
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
         Box::pin(async move { Ok(self.state.read(State::videos)) })
+    }
+
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        Box::pin(async move { Ok(self.processing(id).await?) })
     }
 
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {

@@ -1333,6 +1333,7 @@ version = "0.1.0"
 dependencies = [
  "rand 0.10.5",
  "reel-types",
+ "tempfile",
  "thiserror",
  "tokio",
  "turmoil",
@@ -1464,6 +1465,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "reel-worker"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reel-env",
+ "reel-rpc",
+ "reel-types",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

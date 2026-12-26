@@ -14,6 +14,8 @@ mod metadata;
 #[cfg(feature = "sim")]
 mod mistake;
 mod network;
+mod processing;
+mod propose;
 mod remote_group;
 mod replacement;
 mod server;

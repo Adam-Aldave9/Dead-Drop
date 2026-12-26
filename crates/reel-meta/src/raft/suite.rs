@@ -11,8 +11,9 @@ use openraft::{
 };
 use reel_env::Env;
 use reel_types::{
-    ChunkId, ClusterMap, Command, Entry, Epoch, FailureDomain, InstanceId, MapChange, Node, NodeId,
-    NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    ChunkId, ClusterMap, Command, CommandSet, Entry, Epoch, FailureDomain, InstanceId, MapChange,
+    Node, NodeId, NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video,
+    VideoId,
 };
 use tempfile::TempDir;
 
@@ -61,6 +62,7 @@ fn node() -> Node {
         capacity: 1_000,
         failure_domain: FailureDomain::new("rack-1"),
         state: NodeState::Up,
+        commands: CommandSet::NEWEST,
     }
 }
 
@@ -82,6 +84,7 @@ fn commit(upload_id: UploadId, video_id: VideoId) -> Command {
         title: "Talk".into(),
         media_type: "video/mp4".into(),
         object: object(),
+        first_job: None,
     }
 }
 

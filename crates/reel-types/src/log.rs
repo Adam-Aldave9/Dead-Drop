@@ -2,7 +2,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Epoch, Node, NodeId, Object, RequestId, Timestamp, UploadId, VideoId};
+use crate::{
+    Epoch, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object, ObjectId, RequestId, Timestamp,
+    UploadId, VideoId, WorkerId,
+};
 
 /// One line of the metadata log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,15 +36,57 @@ pub enum Command {
         title: String,
         media_type: String,
         object: Object,
+        /// Only used if the original is new. `None` while a metadata node does not know jobs yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_job: Option<Job>,
     },
     DeleteVideo {
         video_id: VideoId,
+    },
+    /// Answers with the token.
+    GrantLease {
+        job_id: JobId,
+        worker: WorkerId,
+        /// Even a worker that is still busy cannot report anything after this.
+        deadline: Timestamp,
+    },
+    CompleteJob {
+        job_id: JobId,
+        token: LeaseToken,
+        output: JobOutput,
+        /// Those of the plan, if the output is one.
+        next_jobs: Vec<Job>,
+    },
+    /// Ends a lease without a result.
+    RequeueJob {
+        job_id: JobId,
+        token: LeaseToken,
+        reason: RequeueReason,
+        /// When the next attempt may start.
+        not_before: Timestamp,
+    },
+    /// Creates the record of an original that has none, or sends its failed jobs back to the queue.
+    StartProcessing {
+        original: ObjectId,
+        first_job: Job,
     },
     UpdateClusterMap {
         /// The map that the change was based on. With any other, nothing changes.
         epoch: Epoch,
         change: MapChange,
     },
+}
+
+/// A job is given up after too many failures or too many lost workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequeueReason {
+    /// With what the tool said.
+    Failed(String),
+    /// The worker was silent for too long.
+    Lost,
+    /// The worker is shutting down. This does not count.
+    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

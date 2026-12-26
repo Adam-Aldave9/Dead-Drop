@@ -15,7 +15,10 @@ use turmoil::net::{TcpListener, TcpStream};
 
 pub use disk::{Fault, SimDisk};
 
-use crate::{Blocking, BoxFuture, Clock, Connection, Env, Listener, Network, Random};
+use crate::{
+    Blocking, BoxFuture, Clock, Connection, Ended, Env, Listener, Network, Program, Programs,
+    Random,
+};
 
 impl Env {
     /// Create this once per host and clone it for each start. A host that restarts
@@ -25,6 +28,7 @@ impl Env {
             clock: Arc::new(SimClock),
             network: Arc::new(SimNetwork),
             disk: Arc::new(disk),
+            programs: Arc::new(NoPrograms),
             random: Arc::new(SeededRandom(Mutex::new(StdRng::seed_from_u64(seed)))),
             blocking: Arc::new(InPlace),
         }
@@ -84,6 +88,15 @@ impl Listener for TcpListener {
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         TcpListener::local_addr(self)
+    }
+}
+
+/// A simulation cannot repeat what a real program does.
+struct NoPrograms;
+
+impl Programs for NoPrograms {
+    fn run(&self, _: Program) -> BoxFuture<'_, io::Result<Ended>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 }
 

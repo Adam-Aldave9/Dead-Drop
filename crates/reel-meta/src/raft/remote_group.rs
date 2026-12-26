@@ -10,7 +10,7 @@ use reel_env::Env;
 use reel_rpc::{AsOf, CheckIns, InvalidAddress, KnownMap, RemoteMetadata, RpcError};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, Cluster, Counters, LogPosition, Metadata, News, Node, NodeId,
-    NodeState, Outcome, Reply, RequestId, StoreError, Upload, UploadId, Video, VideoId,
+    NodeState, Outcome, Processing, Reply, RequestId, StoreError, Upload, UploadId, Video, VideoId,
     api::ClusterStatus,
 };
 use tracing::debug;
@@ -24,7 +24,8 @@ use super::{
 const PATIENCE: Duration = Duration::from_millis(150);
 /// After this long, what a node already knows has to do.
 const TIME_TO_REFRESH: Duration = Duration::from_secs(1);
-/// More than people watch at the same time. A video of 1 GiB takes about 8 KiB here.
+/// More than people watch at the same time. A video of 1 GiB takes about 8 KiB here, and the
+/// segments of an hour take about 80 KiB.
 const MOST_VIDEOS: usize = 1_000;
 
 /// The metadata group as a node sees it that keeps no metadata itself.
@@ -45,28 +46,31 @@ struct Known {
     leader: Option<NodeId>,
     /// What was read from an earlier position may be out of date.
     last_change: LogPosition,
-    /// A video that the leader did not find is kept as `None`. A metadata node that is behind could
-    /// otherwise bring it back.
-    videos: BTreeMap<VideoId, AsOf<Option<Arc<Video>>>>,
+    videos: Cache<Video>,
+    processing: Cache<Processing>,
     list: Option<AsOf<Vec<Arc<Video>>>>,
 }
 
-impl Known {
-    fn keep(&mut self, id: VideoId, read: AsOf<Option<Arc<Video>>>) {
-        let newest = self.videos.get(&id).map(|known| known.position);
-        if newest.is_some_and(|newest| newest > read.position) {
-            return;
-        }
-        if newest.is_none() && self.videos.len() >= MOST_VIDEOS {
-            let videos = self.videos.iter();
-            let oldest = videos.min_by_key(|(_, read)| (read.value.is_some(), read.position));
-            if let Some(oldest) = oldest.map(|(id, _)| *id) {
-                self.videos.remove(&oldest);
-            }
-        }
-        self.videos.insert(id, read);
-    }
+/// What the leader did not find is kept as `None`. A metadata node that is behind could otherwise
+/// bring it back.
+type Cache<T> = BTreeMap<VideoId, AsOf<Option<Arc<T>>>>;
 
+fn keep<T>(cache: &mut Cache<T>, id: VideoId, read: AsOf<Option<Arc<T>>>) {
+    let newest = cache.get(&id).map(|known| known.position);
+    if newest.is_some_and(|newest| newest > read.position) {
+        return;
+    }
+    if newest.is_none() && cache.len() >= MOST_VIDEOS {
+        let known = cache.iter();
+        let oldest = known.min_by_key(|(_, read)| (read.value.is_some(), read.position));
+        if let Some(oldest) = oldest.map(|(id, _)| *id) {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(id, read);
+}
+
+impl Known {
     fn change_at(&mut self, position: LogPosition) {
         self.last_change = self.last_change.max(position);
     }
@@ -204,21 +208,34 @@ impl RemoteGroup {
         let (_, answer) = asked.await?;
         match answer.value {
             // Whoever changes a video here should see that at once.
-            Outcome::VideoCommitted(_) | Outcome::VideoDeleted(_) | Outcome::NoSuchVideo => {
-                self.known().change_at(answer.position);
-            }
+            Outcome::VideoCommitted(_)
+            | Outcome::VideoDeleted(_)
+            | Outcome::NoSuchVideo
+            | Outcome::ProcessingStarted => self.known().change_at(answer.position),
             Outcome::UploadOpened(_)
             | Outcome::NoSuchUpload
             | Outcome::ClusterMapUpdated(_)
-            | Outcome::WrongEpoch(_) => {}
+            | Outcome::WrongEpoch(_)
+            | Outcome::LeaseGranted(_)
+            | Outcome::LeaseRefused
+            | Outcome::JobCompleted
+            | Outcome::JobRequeued
+            | Outcome::JobFailed
+            | Outcome::LeaseOver
+            | Outcome::OutputRefused => {}
         }
         Ok(answer.value)
     }
 
-    async fn video(&self, id: VideoId) -> Result<Option<Arc<Video>>, StoreError> {
+    async fn look_up<'a, T, F: Future<Output = Result<AsOf<Option<Arc<T>>>, RpcError>>>(
+        &'a self,
+        id: VideoId,
+        cache: impl Fn(&mut Known) -> &mut Cache<T>,
+        ask: impl Fn(&'a RemoteMetadata) -> F,
+    ) -> Result<Option<Arc<T>>, StoreError> {
         let (mut needed, known) = {
-            let known = self.known();
-            (known.last_change, known.videos.get(&id).cloned())
+            let mut known = self.known();
+            (known.last_change, cache(&mut known).get(&id).cloned())
         };
         if let Some(AsOf { position, value }) = &known {
             if value.is_some() && *position >= needed {
@@ -226,13 +243,13 @@ impl RemoteGroup {
             }
             needed = needed.max(*position);
         }
-        match self.read(known, needed, |node| node.video_as_of(id)).await {
+        match self.read(known, needed, ask).await {
             Ok(read) => {
-                self.known().keep(id, read.clone());
+                keep(cache(&mut self.known()), id, read.clone());
                 Ok(read.value)
             }
             Err((error, old)) => match old.and_then(|old| old.value) {
-                Some(video) => Ok(Some(video)),
+                Some(old) => Ok(Some(old)),
                 None => Err(error),
             },
         }
@@ -322,7 +339,19 @@ impl Metadata for RemoteGroup {
     }
 
     fn video(&self, id: VideoId) -> Reply<'_, Option<Arc<Video>>> {
-        Box::pin(self.video(id))
+        Box::pin(self.look_up(
+            id,
+            |known| &mut known.videos,
+            move |node| node.video_as_of(id),
+        ))
+    }
+
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        Box::pin(self.look_up(
+            id,
+            |known| &mut known.processing,
+            move |node| node.processing_as_of(id),
+        ))
     }
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {

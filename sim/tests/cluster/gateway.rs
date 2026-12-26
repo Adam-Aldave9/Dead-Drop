@@ -21,7 +21,8 @@ use reel_gateway::WebPage;
 use reel_rpc::{ClusterChunks, KnownMap};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
-    Change, ChunkId, Metadata, Object, Outcome, Reply, RequestId, Upload, UploadId, Video, VideoId,
+    Change, ChunkId, Metadata, Object, Outcome, Processing, Reply, RequestId, Upload, UploadId,
+    Video, VideoId,
 };
 
 use crate::nodes::Group;
@@ -190,6 +191,10 @@ impl Metadata for Watched {
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
         self.metadata.videos()
+    }
+
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        self.metadata.processing(id)
     }
 
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {

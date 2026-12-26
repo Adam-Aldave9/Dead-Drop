@@ -3,7 +3,9 @@
 
 mod cluster;
 mod error;
+mod hls;
 mod playback;
+mod playlists;
 mod range;
 mod readiness;
 mod uploads;
@@ -26,6 +28,8 @@ pub use web_page::{WebPage, WebPageError};
 
 /// More uploads than this wait for their turn.
 const PARTS_IN_MEMORY: usize = 32;
+/// For caches, if an address always stands for the same bytes.
+const FOR_GOOD: &str = "public, max-age=31536000, immutable";
 
 #[derive(Clone)]
 struct Gateway {
@@ -56,6 +60,13 @@ pub fn router(
         .route("/v1/videos", get(videos::list))
         .route("/v1/videos/{id}", get(videos::show).delete(videos::delete))
         .route("/v1/videos/{id}/original", get(videos::original))
+        .route("/v1/videos/{id}/process", post(videos::process))
+        .route("/v1/videos/{id}/master.m3u8", get(hls::master))
+        .route("/v1/videos/{id}/hls/{version}/{track}", get(hls::track))
+        .route(
+            "/v1/videos/{id}/hls/{version}/{track}/{file}",
+            get(hls::file),
+        )
         .route("/v1/cluster", get(cluster::show))
         .route("/readyz", get(readiness::show))
         .fallback(web_page::show)

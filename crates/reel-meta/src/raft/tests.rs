@@ -6,6 +6,7 @@ use std::{
     fs,
     future::pending,
     net::{Ipv4Addr, SocketAddr},
+    num::NonZeroU32,
     process,
     sync::{
         Arc,
@@ -24,9 +25,11 @@ use openraft::{
 use reel_env::{Connection, Env, Listener};
 use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Counters, Epoch, FailureDomain,
-    GarbageLimits, InstanceId, MAX_CHUNKS, Metadata, Node as MapNode, NodeChunks, NodeId, Object,
-    Outcome, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Command, CommandSet, Counters,
+    Encoded, Epoch, FailureDomain, FrameRate, GarbageLimits, InstanceId, Job, JobOutput, LiveLists,
+    MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks, NodeId, Object, Outcome, Plan,
+    Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing, Upload,
+    UploadId, VideoId, WorkerId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -136,6 +139,8 @@ impl Node {
             tokio::spawn(reel_rpc::serve(accept(listener), services, pending()));
             let creator = Arc::clone(&metadata);
             tokio::spawn(async move { creator.create_group().await.unwrap() });
+            let leader = Arc::clone(&metadata);
+            tokio::spawn(async move { leader.process_older_videos().await });
             let group = Arc::new(GroupMetadata::new(Arc::clone(&metadata)).unwrap());
             let (member, profile) = (Arc::clone(&group), profile(number, listen));
             tokio::spawn(async move {
@@ -345,6 +350,25 @@ impl Cluster {
             Outcome::VideoCommitted(id) => id,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Waits until the leader may use every command that this version of Reel knows.
+    fn all_know_jobs(&self) {
+        self.wait("every node is on the map", |cluster| {
+            let leader = &cluster.running[&cluster.leader()];
+            leader.metadata.all_know(CommandSet::JOBS).then_some(())
+        });
+    }
+
+    /// Has the leader write an entry that no client can ask for.
+    fn write(&self, request: u8, command: &Command) -> Outcome {
+        self.wait("the leader writes an entry", |cluster| {
+            let leader = &cluster.running[&cluster.leader()];
+            let written = leader
+                .metadata
+                .write(request_id(request), |_| command.clone());
+            leader.runtime.block_on(written).ok()
+        })
     }
 
     /// Waits until every running node has the state of the leader.
@@ -798,4 +822,175 @@ fn lose_the_leader_after(delay: Duration) {
     }
     let state = serde_json::to_value(cluster.settle()).unwrap();
     assert_eq!(state["uploads"].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn an_upload_ends_12_hours_after_it_was_opened() {
+    let cluster = Cluster::started(RARELY);
+    let lifetime = GarbageLimits::default().upload();
+    let clock = &cluster.env.clock;
+    let earliest = clock.now().saturating_add(lifetime);
+    let deadline = cluster.open_upload(1).deadline;
+    let latest = clock.now().saturating_add(lifetime);
+    assert!((earliest..=latest).contains(&deadline));
+}
+
+/// During an update, a node that cannot read a new entry would stop. Once it is updated as well, the
+/// videos from in between are processed.
+#[test]
+fn jobs_wait_until_every_metadata_node_knows_them() {
+    let mut cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let old = cluster.follower();
+    let old_id = NodeId::new(old);
+    cluster.kill(old);
+    let map = cluster.running[&cluster.leader()].map();
+    let node = MapNode {
+        commands: CommandSet::default(),
+        ..map.nodes[&old_id].clone()
+    };
+    let set_node = Command::UpdateClusterMap {
+        epoch: map.epoch,
+        change: MapChange::SetNode {
+            node_id: old_id,
+            node,
+        },
+    };
+    let updated = Outcome::ClusterMapUpdated(map.epoch.next());
+    assert_eq!(cluster.write(1, &set_node), updated);
+
+    let upload = cluster.open_upload(2);
+    let video_id = cluster.commit_video(3, &upload, 1);
+    // Long enough for the leader to look for older videos.
+    cluster.pause(Duration::from_secs(3));
+    let start = Change::StartProcessing { video_id };
+    let refused = cluster.running[&cluster.leader()].propose(4, start.clone());
+    // On a busy machine, another node may lead by now.
+    assert!(
+        matches!(
+            refused,
+            Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
+        ),
+        "{refused:?}"
+    );
+    let state = cluster.settle();
+    assert_eq!(state.jobs().count(), 0);
+    assert_eq!(state.processing(video_id), None);
+
+    cluster.start([old]);
+    cluster.wait("the older video is processed", |cluster| {
+        cluster.settle().processing(video_id)
+    });
+    assert_eq!(cluster.settle().jobs().count(), 1);
+    assert_eq!(cluster.propose(5, &start), Outcome::ProcessingStarted);
+
+    let upload = cluster.open_upload(6);
+    let next = cluster.commit_video(7, &upload, 2);
+    let state = cluster.settle();
+    assert!(state.processing(next).is_some());
+    assert_eq!(state.jobs().count(), 2);
+}
+
+#[test]
+fn any_node_starts_the_processing_of_a_video_and_shows_how_far_it_is() {
+    let cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let upload = cluster.open_upload(1);
+    let video_id = cluster.commit_video(2, &upload, 1);
+    let unknown = VideoId::from_bytes([9; 16]);
+    for (number, request) in NODES.into_iter().zip([10, 20, 30]) {
+        let shown = cluster.ask(number, |node| node.processing(video_id));
+        assert_eq!(shown.unwrap().progress, Progress::Unplanned);
+        assert_eq!(cluster.ask(number, |node| node.processing(unknown)), None);
+        let start = |video_id, request| {
+            cluster.ask(number, |node| {
+                node.propose(request_id(request), Change::StartProcessing { video_id })
+            })
+        };
+        assert_eq!(start(video_id, request), Outcome::ProcessingStarted);
+        assert_eq!(start(unknown, request + 1), Outcome::NoSuchVideo);
+    }
+}
+
+/// Otherwise repair would not keep three copies of it, and the sweep would delete it a day later.
+#[test]
+fn the_live_list_names_the_output_of_a_job_before_it_is_published() {
+    let cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let upload = cluster.open_upload(1);
+    let video = cluster.commit_video(2, &upload, 1);
+    let original = ChunkId::of(b"chunk");
+    let list = || {
+        let list = cluster.ask(cluster.leader(), |node| node.live_list(None));
+        let list = list.unwrap();
+        (list.version(), list.chunks().collect::<BTreeSet<_>>())
+    };
+    let (before, chunks) = list();
+    assert_eq!(chunks, [original].into());
+
+    let run = |request: u8, job: &Job, output, next_jobs| {
+        let granted = cluster.write(
+            request,
+            &Command::GrantLease {
+                job_id: job.id,
+                worker: WorkerId::from_bytes([1; 16]),
+                deadline: Timestamp::from_millis(u64::MAX),
+            },
+        );
+        let Outcome::LeaseGranted(token) = granted else {
+            panic!("{granted:?}");
+        };
+        let complete = Command::CompleteJob {
+            job_id: job.id,
+            token,
+            output,
+            next_jobs,
+        };
+        assert_eq!(cluster.write(request + 1, &complete), Outcome::JobCompleted);
+    };
+    let number = |number| NonZeroU32::new(number).unwrap();
+    let plan = Plan {
+        timing: Timing {
+            origin_micros: 0,
+            frame_rate: FrameRate::Fps30,
+            frames_per_keyframe: number(60),
+            keyframes_per_segment: number(3),
+        },
+        frames: number(1),
+        segments_per_part: number(5),
+        renditions: BTreeMap::from([(
+            Quality::new(360),
+            Rendition {
+                width: 640,
+                height: 360,
+                max_bitrate: 700_000,
+            },
+        )]),
+        sound_bitrate: Some(128_000),
+    };
+    let state = cluster.settle();
+    let first = state.jobs().next().unwrap().job.clone();
+    let jobs = plan.jobs(first.original, &first.tool);
+    let sound = jobs[0].clone();
+    run(10, &first, JobOutput::Planned(plan), jobs);
+    let [init, segment] = [&b"init"[..], b"segment"].map(ChunkId::of);
+    let encoded = Encoded {
+        init,
+        codec: "mp4a.40.2".into(),
+        segments: vec![Segment {
+            chunk: segment,
+            size: 7,
+            duration_micros: 1,
+        }],
+    };
+    run(20, &sound, JobOutput::Encoded(encoded), Vec::new());
+
+    let (after, chunks) = list();
+    assert!(after > before);
+    assert_eq!(chunks, [original, init, segment].into());
+    let record = cluster.settle().processing(video).unwrap();
+    let Progress::Planned(planned) = &record.progress else {
+        panic!("{record:?}");
+    };
+    assert!(planned.versions.is_empty());
 }

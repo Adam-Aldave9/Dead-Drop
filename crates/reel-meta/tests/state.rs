@@ -8,8 +8,10 @@ use std::time::Duration;
 use proptest::prelude::*;
 use reel_meta::State;
 use reel_types::{
-    ChunkId, Command, Entry, Epoch, FailureDomain, InstanceId, LogPosition, MapChange, Node,
-    NodeId, NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId, VideoId,
+    ChunkId, Command, CommandSet, Encoded, Entry, Epoch, FailureDomain, InstanceId, Job, JobId,
+    JobOutput, LeaseToken, LogPosition, MapChange, Node, NodeId, NodeState, Object, ObjectId,
+    Outcome, RequestId, RequeueReason, Segment, Task, Timestamp, ToolVersion, Upload, UploadId,
+    VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -44,6 +46,15 @@ fn open(id: u8, deadline: Timestamp) -> Command {
     }
 }
 
+/// Every video has the same original as nine others.
+fn original(video: u8) -> Object {
+    Object::new(1, 1, vec![ChunkId::of(&[video % 10])]).unwrap()
+}
+
+fn first_job(video: u8) -> Job {
+    Job::first(original(video).id())
+}
+
 fn commit(upload: u8, video: u8) -> Command {
     Command::CommitVideo {
         upload_id: upload_id(upload),
@@ -51,7 +62,8 @@ fn commit(upload: u8, video: u8) -> Command {
         // Two uploads never make the same video.
         title: format!("Video {video} of upload {upload}"),
         media_type: "video/mp4".into(),
-        object: Object::new(1, 1, vec![ChunkId::of(&[video])]).unwrap(),
+        object: original(video),
+        first_job: Some(first_job(video)),
     }
 }
 
@@ -78,6 +90,7 @@ fn node(instance: u64) -> Node {
         capacity: 1_000,
         failure_domain: FailureDomain::new("rack-1"),
         state: NodeState::Up,
+        commands: CommandSet::NEWEST,
     }
 }
 
@@ -86,6 +99,39 @@ fn opened(id: u8, deadline: Timestamp) -> Outcome {
         id: upload_id(id),
         deadline,
     })
+}
+
+fn start(video: u8) -> Command {
+    Command::StartProcessing {
+        original: original(video).id(),
+        first_job: first_job(video),
+    }
+}
+
+fn grant(video: u8, deadline: Timestamp) -> Command {
+    Command::GrantLease {
+        job_id: first_job(video).id,
+        worker: WorkerId::from_bytes([video; 16]),
+        deadline,
+    }
+}
+
+fn complete(video: u8, token: u64) -> Command {
+    Command::CompleteJob {
+        job_id: first_job(video).id,
+        token: LeaseToken::new(token),
+        output: JobOutput::Refused("no index".into()),
+        next_jobs: Vec::new(),
+    }
+}
+
+fn requeue(video: u8, token: u64, reason: RequeueReason) -> Command {
+    Command::RequeueJob {
+        job_id: first_job(video).id,
+        token: LeaseToken::new(token),
+        reason,
+        not_before: at(1),
+    }
 }
 
 fn times() -> impl Strategy<Value = Timestamp> {
@@ -102,6 +148,10 @@ fn logs() -> impl Strategy<Value = Vec<Entry>> {
         (0..6_u8, times()).prop_map(|(id, deadline)| open(id, deadline)),
         (0..6_u8, 0..20_u8).prop_map(|(upload, video)| commit(upload, video)),
         (0..20_u8).prop_map(delete),
+        (0..10_u8).prop_map(start),
+        (0..10_u8, times()).prop_map(|(video, deadline)| grant(video, deadline)),
+        (0..10_u8, 0..10_u64).prop_map(|(video, token)| complete(video, token)),
+        (0..10_u8, 0..10_u64).prop_map(|(video, token)| requeue(video, token, RequeueReason::Lost)),
         (0..6_u64, 0..4_u64, 0..4_u64)
             .prop_map(|(epoch, number, instance)| set_node(epoch, number, instance)),
     ];
@@ -150,9 +200,9 @@ proptest! {
     fn the_state_knows_where_a_video_last_changed(log in logs()) {
         let (mut state, mut last_change) = (State::default(), LogPosition::default());
         for (position, entry) in positions(&log) {
-            let before = state.videos();
+            let before = (state.videos(), state.all_processing());
             reel_meta::apply(&mut state, position, entry);
-            if state.videos() != before {
+            if (state.videos(), state.all_processing()) != before {
                 last_change = position;
             }
             prop_assert_eq!(state.last_video_change(), last_change);
@@ -326,6 +376,57 @@ fn entries_are_still_written_and_read_as_before() {
                 title: "Größe \"1\"".into(),
                 media_type: "video/mp4".into(),
                 object: Object::new(5, 4, vec![ChunkId::of(b"reel"), ChunkId::of(b"s")]).unwrap(),
+                first_job: None,
+            },
+        ),
+        entry(
+            3,
+            Timestamp::from_millis(1_800_000_120_000),
+            Command::GrantLease {
+                job_id: JobId::from_bytes([0xc3; 32]),
+                worker: WorkerId::from_bytes([0xd4; 16]),
+                deadline: Timestamp::from_millis(1_800_043_320_000),
+            },
+        ),
+        entry(
+            4,
+            Timestamp::from_millis(1_800_000_180_000),
+            Command::CompleteJob {
+                job_id: JobId::from_bytes([0xc3; 32]),
+                token: LeaseToken::new(7),
+                output: JobOutput::Encoded(Encoded {
+                    init: ChunkId::of(b"init"),
+                    codec: "avc1.4d401e".into(),
+                    segments: vec![Segment {
+                        chunk: ChunkId::of(b"segment"),
+                        size: 7,
+                        duration_micros: 6_006_000,
+                    }],
+                }),
+                next_jobs: Vec::new(),
+            },
+        ),
+        entry(
+            5,
+            Timestamp::from_millis(1_800_000_240_000),
+            Command::RequeueJob {
+                job_id: JobId::from_bytes([0xc3; 32]),
+                token: LeaseToken::new(7),
+                reason: RequeueReason::Failed("no \"index\"".into()),
+                not_before: Timestamp::from_millis(1_800_000_250_000),
+            },
+        ),
+        entry(
+            6,
+            Timestamp::from_millis(1_800_000_300_000),
+            Command::StartProcessing {
+                original: ObjectId::from_bytes([0xe5; 32]),
+                first_job: Job {
+                    id: JobId::from_bytes([0xc3; 32]),
+                    original: ObjectId::from_bytes([0xe5; 32]),
+                    tool: ToolVersion::new("ffmpeg 7.1.6, recipe 1"),
+                    task: Task::Probe,
+                },
             },
         ),
     ];
@@ -336,4 +437,33 @@ fn entries_are_still_written_and_read_as_before() {
     assert_eq!(written, STORED);
     let read = STORED.lines().map(serde_json::from_str::<Entry>);
     assert_eq!(read.map(Result::unwrap).collect::<Vec<_>>(), entries);
+}
+
+/// What milestone 3 left on the disks of its nodes.
+#[test]
+fn a_log_and_a_snapshot_from_milestone_3_still_load() {
+    let log = include_str!("milestone-3/entries.jsonl").lines();
+    let log: Vec<Entry> = log
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let snapshot = include_str!("milestone-3/snapshot.json");
+    let mut state = serde_json::from_str::<State>(snapshot).unwrap();
+    assert_eq!(replay(&log).0, state);
+
+    let videos = state.videos();
+    let [first, second] = videos.as_slice() else {
+        panic!("{videos:?}");
+    };
+    let shared = first.original.id();
+    assert_eq!(second.original.id(), shared);
+    assert_eq!(state.unprocessed(), Some(shared));
+    let start = Command::StartProcessing {
+        original: shared,
+        first_job: Job::first(shared),
+    };
+    let entry = entry(99, state.now(), start);
+    assert_eq!(apply(&mut state, entry), Outcome::ProcessingStarted);
+    assert_eq!(state.unprocessed(), None);
+    assert!(state.processing(first.id).is_some());
+    assert_eq!(state.processing(first.id), state.processing(second.id));
 }

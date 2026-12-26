@@ -1,10 +1,15 @@
+mod work;
+
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use reel_types::{
-    ClusterMap, Command, Entry, Epoch, LogPosition, MapChange, Outcome, RequestId, Timestamp,
-    Upload, UploadId, Video, VideoId,
+    ClusterMap, Command, Entry, Epoch, Job, LogPosition, MapChange, ObjectId, Outcome, Processing,
+    RequestId, Timestamp, Upload, UploadId, Video, VideoId,
 };
 use serde::{Deserialize, Serialize};
+
+use work::Work;
+pub use work::{JobState, Lease, QueuedJob};
 
 const REQUEST_MEMORY: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -17,9 +22,13 @@ pub struct State {
     videos: BTreeMap<VideoId, Arc<Video>>,
     answers: BTreeMap<RequestId, Answer>,
     cluster_map: ClusterMap,
-    /// The last commit or delete. Snapshots from before milestone 3 do not have it.
+    /// The last change to a video or to what was made of it. Snapshots from before milestone 3 do
+    /// not have it.
     #[serde(default)]
     last_video_change: LogPosition,
+    /// Snapshots from before milestone 4 do not have it.
+    #[serde(default)]
+    work: Work,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +61,7 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             title,
             media_type,
             object,
+            first_job,
         } => {
             let video = Video {
                 id: video_id,
@@ -60,9 +70,43 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
                 created_at: state.now,
                 original: object,
             };
-            state.commit_video(position, upload_id, video)
+            state.commit_video(position, upload_id, video, first_job)
         }
         Command::DeleteVideo { video_id } => state.delete_video(position, video_id),
+        Command::GrantLease {
+            job_id,
+            worker,
+            deadline,
+        } => state.work.grant(state.now, job_id, worker, deadline),
+        Command::CompleteJob {
+            job_id,
+            token,
+            output,
+            next_jobs,
+        } => {
+            let now = state.now;
+            let outcome = state.work.complete(now, job_id, token, output, next_jobs);
+            if outcome == Outcome::JobCompleted {
+                state.last_video_change = position;
+            }
+            outcome
+        }
+        Command::RequeueJob {
+            job_id,
+            token,
+            reason,
+            not_before,
+        } => {
+            let outcome = state.work.requeue(job_id, token, reason, not_before);
+            if outcome == Outcome::JobFailed {
+                state.last_video_change = position;
+            }
+            outcome
+        }
+        Command::StartProcessing {
+            original,
+            first_job,
+        } => state.start_processing(position, original, first_job),
         Command::UpdateClusterMap { epoch, change } => state.update_cluster_map(epoch, change),
     };
     let answer = Answer {
@@ -94,6 +138,28 @@ impl State {
 
     pub fn cluster_map(&self) -> &ClusterMap {
         &self.cluster_map
+    }
+
+    /// `None` if there is no such video, or if its processing has not started.
+    pub fn processing(&self, id: VideoId) -> Option<Arc<Processing>> {
+        let original = self.videos.get(&id)?.original.id();
+        self.work.record(original).cloned()
+    }
+
+    /// One for each original, however many videos share it.
+    pub fn all_processing(&self) -> Vec<Arc<Processing>> {
+        self.work.records().cloned().collect()
+    }
+
+    /// An original whose processing has not started. Videos from before milestone 4 have one.
+    pub fn unprocessed(&self) -> Option<ObjectId> {
+        let mut originals = self.videos.values().map(|video| video.original.id());
+        originals.find(|original| self.work.record(*original).is_none())
+    }
+
+    /// The jobs that are waiting or running.
+    pub fn jobs(&self) -> impl Iterator<Item = &QueuedJob> {
+        self.work.queue()
     }
 
     pub fn last_video_change(&self) -> LogPosition {
@@ -128,6 +194,7 @@ impl State {
         position: LogPosition,
         upload_id: UploadId,
         video: Video,
+        first_job: Option<Job>,
     ) -> Outcome {
         let Some(upload) = self.uploads.get_mut(&upload_id) else {
             return Outcome::NoSuchUpload;
@@ -137,20 +204,45 @@ impl State {
         }
         let id = video.id;
         upload.video = Some(id);
+        let original = video.original.id();
         self.videos.insert(id, Arc::new(video));
+        if let Some(first_job) = first_job.filter(|_| self.work.record(original).is_none()) {
+            self.work.start(original, first_job);
+        }
         self.last_video_change = position;
         Outcome::VideoCommitted(id)
     }
 
     /// The upload still remembers the video, so repeating its commit does not bring it back.
     fn delete_video(&mut self, position: LogPosition, id: VideoId) -> Outcome {
-        match self.videos.remove(&id) {
-            Some(_) => {
-                self.last_video_change = position;
-                Outcome::VideoDeleted(id)
-            }
-            None => Outcome::NoSuchVideo,
+        let Some(video) = self.videos.remove(&id) else {
+            return Outcome::NoSuchVideo;
+        };
+        if !self.is_used(video.original.id()) {
+            self.work.forget(video.original.id());
         }
+        self.last_video_change = position;
+        Outcome::VideoDeleted(id)
+    }
+
+    fn start_processing(
+        &mut self,
+        position: LogPosition,
+        original: ObjectId,
+        first_job: Job,
+    ) -> Outcome {
+        if !self.is_used(original) {
+            return Outcome::NoSuchVideo;
+        }
+        if self.work.start(original, first_job) {
+            self.last_video_change = position;
+        }
+        Outcome::ProcessingStarted
+    }
+
+    fn is_used(&self, original: ObjectId) -> bool {
+        let mut videos = self.videos.values();
+        videos.any(|video| video.original.id() == original)
     }
 
     fn update_cluster_map(&mut self, based_on: Epoch, change: MapChange) -> Outcome {

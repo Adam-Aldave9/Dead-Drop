@@ -37,6 +37,8 @@ pub enum Malformed {
     WrongSize(usize),
     #[error("the list of live chunks is damaged")]
     LiveList,
+    #[error("{0} is outside its range")]
+    OutOfRange(&'static str),
     #[error(transparent)]
     Object(#[from] InvalidObject),
 }

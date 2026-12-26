@@ -7,14 +7,14 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::Stream;
-use reel_types::{ChunkSlice, Chunks, StoreError, Video};
+use reel_types::{ChunkSlice, Chunks, Object, StoreError};
 use tokio::task::JoinSet;
 
-/// Reads a range of a video, one piece per chunk. While its caller deals with a piece it already
+/// Reads a range of an object, one piece per chunk. While its caller deals with a piece it already
 /// reads the next one, so a slow read stays hidden. It ends after the first failure.
 pub struct RangeReader {
     chunks: Arc<dyn Chunks>,
-    video: Arc<Video>,
+    object: Arc<dyn AsRef<Object> + Send + Sync>,
     /// What it has not begun to read.
     rest: Range<u64>,
     /// At most one. It is a task because hyper asks for nothing while it sends a piece.
@@ -22,18 +22,23 @@ pub struct RangeReader {
 }
 
 impl RangeReader {
-    /// `bytes` must be inside the video.
-    pub fn new(chunks: Arc<dyn Chunks>, video: Arc<Video>, bytes: Range<u64>) -> Self {
+    /// Takes a video as well as a bare object. `bytes` must be inside it.
+    pub fn new(
+        chunks: Arc<dyn Chunks>,
+        object: Arc<dyn AsRef<Object> + Send + Sync>,
+        bytes: Range<u64>,
+    ) -> Self {
         Self {
             chunks,
-            video,
+            object,
             rest: bytes,
             reading: JoinSet::new(),
         }
     }
 
     fn next_slice(&self) -> Option<ChunkSlice> {
-        self.video.original.slices(self.rest.clone()).ok()?.next()
+        let object = (*self.object).as_ref();
+        object.slices(self.rest.clone()).ok()?.next()
     }
 
     fn read_next(&mut self) {
@@ -83,7 +88,7 @@ mod tests {
     };
 
     use futures_util::{FutureExt, StreamExt};
-    use reel_types::{ChunkId, Object, Reply, Timestamp, VideoId};
+    use reel_types::{ChunkId, Reply, Timestamp, Video, VideoId};
     use tokio::sync::Semaphore;
 
     use super::*;
@@ -146,14 +151,17 @@ mod tests {
         }
     }
 
+    fn object() -> Object {
+        Object::new(14, 4, PIECES.map(ChunkId::of).to_vec()).unwrap()
+    }
+
     fn reader(chunks: &Arc<Slow>, bytes: Range<u64>) -> RangeReader {
-        let ids = PIECES.map(ChunkId::of).to_vec();
         let video = Video {
             id: VideoId::from_bytes([1; 16]),
             title: "Video".into(),
             media_type: "video/mp4".into(),
             created_at: Timestamp::from_millis(0),
-            original: Object::new(14, 4, ids).unwrap(),
+            original: object(),
         };
         RangeReader::new(Arc::clone(chunks) as Arc<_>, Arc::new(video), bytes)
     }
@@ -193,6 +201,18 @@ mod tests {
             assert_eq!(pieces, expected);
             assert_eq!(chunks.asked(), asked);
         }
+    }
+
+    #[tokio::test]
+    async fn an_object_reads_like_the_video_that_has_it() {
+        let chunks = Slow::new(8, None);
+        let bare = RangeReader::new(Arc::clone(&chunks) as Arc<_>, Arc::new(object()), 3..13);
+        let read = async |reader: RangeReader| {
+            let pieces: Vec<_> = reader.map(Result::unwrap).collect().await;
+            pieces.concat()
+        };
+        assert_eq!(read(bare).await, b"3456789abc");
+        assert_eq!(read(reader(&chunks, 3..13)).await, b"3456789abc");
     }
 
     #[tokio::test]

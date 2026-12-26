@@ -21,6 +21,8 @@ service Metadata {
   // The first message is the position. One follows for each video, because all of them can be too
   // large for one.
   rpc ListVideos(ListVideosRequest) returns (stream ListVideosPart);
+  // What the jobs have made of a video so far.
+  rpc GetProcessing(GetProcessingRequest) returns (GetProcessingReply);
   rpc GetUpload(GetUploadRequest) returns (GetUploadReply);
   // Every node sends this to the leader once a second.
   rpc CheckIn(CheckInRequest) returns (CheckInReply);
@@ -28,8 +30,9 @@ service Metadata {
   rpc GetNews(NewsRequest) returns (News);
   // What the check-ins have told the leader. Any other node refuses.
   rpc GetClusterStatus(ClusterStatusRequest) returns (ClusterStatus);
-  // Every chunk that a video uses. Any other node than the leader refuses. The first message is the
-  // header, and the others carry the list. If the caller has the newest one, that is all it hears.
+  // Every chunk that a video or its renditions use. Any other node than the leader refuses. The
+  // first message is the header, and the others carry the list. If the caller has the newest one,
+  // that is all it hears.
   rpc GetLiveList(LiveListRequest) returns (stream LiveListPart);
 }
 
@@ -88,6 +91,7 @@ message ProposeRequest {
     OpenUpload open_upload = 2;
     CommitVideo commit_video = 3;
     DeleteVideo delete_video = 4;
+    StartProcessing start_processing = 5;
   }
 }
 
@@ -104,6 +108,10 @@ message DeleteVideo {
   bytes id = 1;
 }
 
+message StartProcessing {
+  bytes video_id = 1;
+}
+
 message ProposeReply {
   oneof outcome {
     Upload upload_opened = 1;
@@ -115,6 +123,15 @@ message ProposeReply {
     uint64 cluster_map_updated = 6;
     // The epoch of the current map.
     uint64 wrong_epoch = 7;
+    ProcessingStarted processing_started = 9;
+    // The token.
+    uint64 lease_granted = 10;
+    LeaseRefused lease_refused = 11;
+    JobCompleted job_completed = 12;
+    JobRequeued job_requeued = 13;
+    JobFailed job_failed = 14;
+    LeaseOver lease_over = 15;
+    OutputRefused output_refused = 16;
   }
   uint64 position = 8;
 }
@@ -122,6 +139,20 @@ message ProposeReply {
 message NoSuchUpload {}
 
 message NoSuchVideo {}
+
+message ProcessingStarted {}
+
+message LeaseRefused {}
+
+message JobCompleted {}
+
+message JobRequeued {}
+
+message JobFailed {}
+
+message LeaseOver {}
+
+message OutputRefused {}
 
 message GetVideoRequest {
   bytes id = 1;
@@ -139,6 +170,125 @@ message ListVideosPart {
     uint64 position = 1;
     Video video = 2;
   }
+}
+
+message GetProcessingRequest {
+  bytes video_id = 1;
+}
+
+message GetProcessingReply {
+  // Empty if there is no such video, or if its processing has not started.
+  optional Processing processing = 1;
+  uint64 position = 2;
+}
+
+message Processing {
+  oneof progress {
+    Unplanned unplanned = 1;
+    // The reason.
+    string refused = 2;
+    Planned planned = 3;
+  }
+  repeated FailedJob failed = 4;
+}
+
+message Unplanned {}
+
+message Planned {
+  Plan plan = 1;
+  Encoded sound = 2;
+  repeated FinishedPart parts = 3;
+  repeated Version versions = 4;
+}
+
+message Plan {
+  Timing timing = 1;
+  uint32 frames = 2;
+  uint32 segments_per_part = 3;
+  repeated Rendition renditions = 4;
+  // In bits per second. Empty if the original is silent.
+  optional uint32 sound_bitrate = 5;
+}
+
+message Timing {
+  sint64 origin_micros = 1;
+  FrameRate frame_rate = 2;
+  uint32 frames_per_keyframe = 3;
+  uint32 keyframes_per_segment = 4;
+}
+
+enum FrameRate {
+  FRAME_RATE_UNSPECIFIED = 0;
+  FRAME_RATE_23_976 = 1;
+  FRAME_RATE_24 = 2;
+  FRAME_RATE_25 = 3;
+  FRAME_RATE_29_97 = 4;
+  FRAME_RATE_30 = 5;
+}
+
+message Rendition {
+  // The pixels on the short side.
+  uint32 quality = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  // In bits per second.
+  uint32 max_bitrate = 4;
+}
+
+message FinishedPart {
+  uint32 quality = 1;
+  uint32 number = 2;
+  Encoded encoded = 3;
+}
+
+message Encoded {
+  bytes init = 1;
+  string codec = 2;
+  repeated Segment segments = 3;
+}
+
+message Segment {
+  bytes chunk = 1;
+  uint32 size = 2;
+  uint32 duration_micros = 3;
+}
+
+message Version {
+  uint64 number = 1;
+  repeated uint32 qualities = 2;
+  bool has_sound = 3;
+}
+
+message FailedJob {
+  Job job = 1;
+  string reason = 2;
+}
+
+message Job {
+  bytes id = 1;
+  bytes original = 2;
+  string tool = 3;
+  oneof task {
+    Probe probe = 4;
+    SoundTask sound = 5;
+    PartTask part = 6;
+  }
+}
+
+message Probe {}
+
+message SoundTask {
+  Timing timing = 1;
+  uint32 bitrate = 2;
+}
+
+message PartTask {
+  Rendition rendition = 1;
+  Timing timing = 2;
+  uint32 number = 3;
+  uint32 first_frame = 4;
+  uint32 frames = 5;
+  bool is_last = 6;
 }
 
 message GetUploadRequest {
@@ -188,7 +338,7 @@ message News {
   // Empty if the node has the newest map already.
   optional ClusterMap newer_map = 1;
   repeated uint64 suspects = 2;
-  // The position of the last commit or delete.
+  // The position of the last change to a video or to what was made of it.
   uint64 last_video_change = 3;
 }
 
@@ -231,7 +381,7 @@ message LiveListPart {
 }
 
 message LiveListHeader {
-  // The position of the last commit or delete.
+  // The position of the last change to a video or to what was made of it.
   uint64 version = 1;
   // In bytes.
   uint64 size = 2;
@@ -260,6 +410,8 @@ message Node {
   uint64 capacity = 4;
   string failure_domain = 5;
   NodeState state = 6;
+  // The newest set of commands of the metadata log that it knows.
+  uint64 commands = 7;
 }
 
 enum NodeState {

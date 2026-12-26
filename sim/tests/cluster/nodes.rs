@@ -30,8 +30,8 @@ use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
-    ChunkId, Chunks, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists, Metadata,
-    Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
+    ChunkId, Chunks, CommandSet, Counters, FailureDomain, GarbageLimits, InstanceId, LiveLists,
+    Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError, Timestamp,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -427,6 +427,7 @@ impl Node {
                 capacity: CAPACITY,
                 failure_domain: FailureDomain::new(&*self.host),
                 state: NodeState::Up,
+                commands: CommandSet::NEWEST,
             };
             drop(storage);
             let running = Rc::new(Running {
@@ -468,6 +469,7 @@ impl Node {
             error = create_group => Err(error.into()),
             never = metadata.watch_nodes() => never,
             never = metadata.replace_lost_disks() => never,
+            never = metadata.process_older_videos() => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
             never = self.look_after_chunks(&running) => never,
             failed = self.answer(&running) => failed,

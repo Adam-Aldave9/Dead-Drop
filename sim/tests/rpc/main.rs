@@ -40,7 +40,7 @@ use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, LiveList,
     LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata, News, NodeChunks, NodeId, Object,
-    Outcome, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    Outcome, Processing, Reply, RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
     api::ClusterStatus,
 };
 use tokio::sync::Notify;
@@ -209,6 +209,10 @@ impl Metadata for Silent {
     }
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
+        Box::pin(pending())
+    }
+
+    fn processing(&self, _: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
         Box::pin(pending())
     }
 
@@ -1126,6 +1130,10 @@ impl Metadata for LosesAnAnswer {
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
         self.metadata.videos()
+    }
+
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        self.metadata.processing(id)
     }
 
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {

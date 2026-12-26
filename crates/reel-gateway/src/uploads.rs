@@ -35,7 +35,15 @@ pub(crate) async fn open(
         | Outcome::VideoDeleted(_)
         | Outcome::NoSuchVideo
         | Outcome::ClusterMapUpdated(_)
-        | Outcome::WrongEpoch(_) => return Err(ApiError::ReusedKey),
+        | Outcome::WrongEpoch(_)
+        | Outcome::ProcessingStarted
+        | Outcome::LeaseGranted(_)
+        | Outcome::LeaseRefused
+        | Outcome::JobCompleted
+        | Outcome::JobRequeued
+        | Outcome::JobFailed
+        | Outcome::LeaseOver
+        | Outcome::OutputRefused => return Err(ApiError::ReusedKey),
     };
     info!(upload = %upload.id, "upload opened");
     let opened = OpenedUpload {
@@ -94,7 +102,15 @@ pub(crate) async fn commit(
         | Outcome::VideoDeleted(_)
         | Outcome::NoSuchVideo
         | Outcome::ClusterMapUpdated(_)
-        | Outcome::WrongEpoch(_) => return Err(ApiError::ReusedKey),
+        | Outcome::WrongEpoch(_)
+        | Outcome::ProcessingStarted
+        | Outcome::LeaseGranted(_)
+        | Outcome::LeaseRefused
+        | Outcome::JobCompleted
+        | Outcome::JobRequeued
+        | Outcome::JobFailed
+        | Outcome::LeaseOver
+        | Outcome::OutputRefused => return Err(ApiError::ReusedKey),
     };
     info!(upload = %upload_id, video = %id, "video committed");
     match gateway.metadata.video(id).await? {

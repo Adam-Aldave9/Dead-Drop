@@ -8,6 +8,7 @@ import { Problem } from "./Problem";
 
 export function App() {
   const [list, setList] = useState<Answer<{ videos: Video[] }>>();
+  const [buffer, setBuffer] = useState<number>();
   const selectedId = useSyncExternalStore(onHashChange, idInUrl);
 
   async function load() {
@@ -20,7 +21,7 @@ export function App() {
     <>
       <h1>Reel</h1>
       <main>{content()}</main>
-      <Cluster />
+      <Cluster buffer={buffer} />
     </>
   );
 
@@ -35,7 +36,7 @@ export function App() {
     const selected = videos.find((video) => video.id === selectedId);
     return (
       <>
-        {selected && <Player key={selected.id} video={selected} />}
+        {selected && <Player key={selected.id} video={selected} onBuffer={setBuffer} />}
         {!selected && selectedId && (
           <p className="message">The video in this address is not in the library.</p>
         )}

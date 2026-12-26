@@ -4,8 +4,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, Epoch, LiveList, LogPosition, Object, RequestId, Timestamp, UploadId, VideoId,
-    api::ClusterStatus,
+    ChunkId, Epoch, LeaseToken, LiveList, LogPosition, Object, Processing, RequestId, Timestamp,
+    UploadId, VideoId, api::ClusterStatus,
 };
 
 /// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
@@ -37,11 +37,15 @@ pub trait Metadata: Send + Sync {
 
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>>;
 
+    /// What has become of the video's original. It may be slightly out of date, too. `None` if there
+    /// is no such video, or if its processing has not started.
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>>;
+
     /// `None` if the upload is unknown or has expired.
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>>;
 }
 
-/// Says which chunks the videos use. Only the leader of the metadata group can.
+/// Says which chunks the videos and their renditions use. Only the leader of the metadata group can.
 pub trait LiveLists: Send + Sync {
     /// The newest list, or `None` if it is still the one with the version that the caller has.
     fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>>;
@@ -64,6 +68,10 @@ pub enum Change {
     DeleteVideo {
         video_id: VideoId,
     },
+    /// Starts the processing of a video that has none yet, or repeats the jobs that failed.
+    StartProcessing {
+        video_id: VideoId,
+    },
 }
 
 /// The answer to a change. A repeated request gets the same one again.
@@ -80,6 +88,18 @@ pub enum Outcome {
     ClusterMapUpdated(Epoch),
     /// The change was based on another map than the current one, which has this epoch.
     WrongEpoch(Epoch),
+    ProcessingStarted,
+    LeaseGranted(LeaseToken),
+    /// The job has left the queue or has two leases, or the new lease would be over already.
+    LeaseRefused,
+    JobCompleted,
+    JobRequeued,
+    /// The job was given up and has left the queue.
+    JobFailed,
+    /// The token is not, or no longer, a live one of this job.
+    LeaseOver,
+    /// The output does not fit the job, or the plan has too many jobs. The lease goes on.
+    OutputRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +115,12 @@ pub struct Video {
     pub media_type: String,
     pub created_at: Timestamp,
     pub original: Object,
+}
+
+impl AsRef<Object> for Video {
+    fn as_ref(&self) -> &Object {
+        &self.original
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

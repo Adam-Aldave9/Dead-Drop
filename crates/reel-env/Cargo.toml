@@ -15,5 +15,8 @@ sim = ["dep:turmoil"]
 rand.workspace = true
 reel-types.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 turmoil = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

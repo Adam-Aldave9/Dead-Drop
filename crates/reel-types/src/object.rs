@@ -14,6 +14,15 @@ pub struct Object {
     size: u64,
     chunk_size: u32,
     chunks: Vec<ChunkId>,
+    /// Kept, because hashing a long list takes a while.
+    #[serde(skip_serializing)]
+    id: ObjectId,
+}
+
+impl AsRef<Object> for Object {
+    fn as_ref(&self) -> &Object {
+        self
+    }
 }
 
 /// The part of one chunk that a byte range covers.
@@ -65,19 +74,20 @@ impl Object {
                 chunks: chunks.len(),
             });
         }
+        let mut hasher = blake3::Hasher::new();
+        for chunk in &chunks {
+            hasher.update(chunk.as_bytes());
+        }
         Ok(Self {
             size,
             chunk_size,
             chunks,
+            id: ObjectId::from_bytes(hasher.finalize().into()),
         })
     }
 
     pub fn id(&self) -> ObjectId {
-        let mut hasher = blake3::Hasher::new();
-        for chunk in &self.chunks {
-            hasher.update(chunk.as_bytes());
-        }
-        ObjectId::from_bytes(hasher.finalize().into())
+        self.id
     }
 
     pub fn size(&self) -> u64 {

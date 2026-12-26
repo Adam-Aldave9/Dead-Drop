@@ -1,8 +1,13 @@
 //! JSON bodies of the HTTP API.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, Epoch, Missing, NodeId, Timestamp, UploadId, Video, VideoId};
+use crate::{
+    ChunkId, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality, Timestamp, UploadId,
+    VersionNumber, Video, VideoId,
+};
 
 /// Answers `POST /v1/uploads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +38,7 @@ pub struct MissingParts {
     pub missing: Vec<ChunkId>,
 }
 
-/// Answers a commit and `GET /v1/videos/{id}`.
+/// Answers a commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoInfo {
     pub id: VideoId,
@@ -41,6 +46,48 @@ pub struct VideoInfo {
     pub media_type: String,
     pub size: u64,
     pub created_at: Timestamp,
+}
+
+/// Answers `GET /v1/videos/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoDetails {
+    #[serde(flatten)]
+    pub video: VideoInfo,
+    /// Empty if the gateway cannot find out right now.
+    pub processing: Option<ProcessingStatus>,
+}
+
+/// How far a video is on its way to being streamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessingStatus {
+    pub state: ProcessingState,
+    /// What the master playlist shows. Empty until there is something to stream.
+    pub newest_version: Option<PublishedVersion>,
+    pub jobs_done: u64,
+    /// Empty until the first job is done, which plans all of these.
+    pub jobs: Option<u64>,
+    /// Why the file cannot be processed, or why a job was given up. Others may still be running.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessingState {
+    /// It starts by itself once every metadata node knows how.
+    NotStarted,
+    Running,
+    Done,
+    /// Only jobs that were given up are left. `POST /v1/videos/{id}/process` repeats them.
+    Failed,
+    /// The file cannot be processed, and trying again does not help.
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedVersion {
+    pub number: VersionNumber,
+    pub qualities: BTreeSet<Quality>,
+    pub has_sound: bool,
 }
 
 /// Answers `GET /v1/videos`, newest first.
@@ -130,11 +177,134 @@ impl From<&Video> for VideoInfo {
     }
 }
 
+impl ProcessingStatus {
+    pub fn new(record: Option<&Processing>) -> Self {
+        let not_started = Self {
+            state: ProcessingState::NotStarted,
+            newest_version: None,
+            jobs_done: 0,
+            jobs: None,
+            problem: None,
+        };
+        let Some(record) = record else {
+            return not_started;
+        };
+        let given_up = record.failed.values().next();
+        let problem = given_up.map(|failed| failed.reason.clone());
+        match &record.progress {
+            Progress::Unplanned => Self {
+                state: match problem {
+                    Some(_) => ProcessingState::Failed,
+                    None => ProcessingState::Running,
+                },
+                problem,
+                ..not_started
+            },
+            Progress::Refused(reason) => Self {
+                state: ProcessingState::Refused,
+                problem: Some(reason.clone()),
+                ..not_started
+            },
+            Progress::Planned(planned) => {
+                let (done, all) = (planned.jobs_done(), planned.plan.job_count());
+                let left = all.saturating_sub(done);
+                Self {
+                    state: if left == 0 {
+                        ProcessingState::Done
+                    } else if record.failed.len() as u64 >= left {
+                        ProcessingState::Failed
+                    } else {
+                        ProcessingState::Running
+                    },
+                    newest_version: PublishedVersion::newest(planned),
+                    jobs_done: done,
+                    jobs: Some(all),
+                    problem,
+                }
+            }
+        }
+    }
+}
+
+impl PublishedVersion {
+    fn newest(planned: &Planned) -> Option<Self> {
+        let (&number, version) = planned.versions.last_key_value()?;
+        Some(Self {
+            number,
+            qualities: version.qualities.clone(),
+            has_sound: version.has_sound,
+        })
+    }
+}
+
+impl Planned {
+    fn jobs_done(&self) -> u64 {
+        let parts = self.parts.values().map(BTreeMap::len);
+        let sound = usize::from(self.sound.is_some());
+        parts.sum::<usize>().saturating_add(sound) as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// `web/src/api.ts` uses the same names, and no compiler compares the two.
+    #[test]
+    fn the_details_of_a_video_have_the_names_that_the_web_page_expects() {
+        let id = VideoId::from_bytes([1; 16]);
+        let details = VideoDetails {
+            video: VideoInfo {
+                id,
+                title: "Talk".into(),
+                media_type: "video/mp4".into(),
+                size: 2,
+                created_at: Timestamp::from_millis(3),
+            },
+            processing: Some(ProcessingStatus {
+                state: ProcessingState::Failed,
+                newest_version: Some(PublishedVersion {
+                    number: VersionNumber::new(4),
+                    qualities: BTreeSet::from([Quality::new(360)]),
+                    has_sound: false,
+                }),
+                jobs_done: 5,
+                jobs: Some(6),
+                problem: Some("no sound".into()),
+            }),
+        };
+        let expected = json!({
+            "id": id,
+            "title": "Talk",
+            "media_type": "video/mp4",
+            "size": 2,
+            "created_at": 3,
+            "processing": {
+                "state": "failed",
+                "newest_version": {"number": 4, "qualities": [360], "has_sound": false},
+                "jobs_done": 5,
+                "jobs": 6,
+                "problem": "no sound",
+            },
+        });
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!(json, expected);
+        assert_eq!(
+            serde_json::from_value::<VideoDetails>(json).unwrap(),
+            details
+        );
+        let states = [
+            (ProcessingState::NotStarted, "not_started"),
+            (ProcessingState::Running, "running"),
+            (ProcessingState::Done, "done"),
+            (ProcessingState::Refused, "refused"),
+        ];
+        for (state, name) in states {
+            assert_eq!(serde_json::to_value(state).unwrap(), name);
+        }
+    }
 
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.
     #[test]

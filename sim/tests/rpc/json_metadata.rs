@@ -7,8 +7,8 @@ use std::{
 use reel_env::Env;
 use reel_meta::{State, apply};
 use reel_types::{
-    Change, Command, Entry, GarbageLimits, LogPosition, Metadata, Outcome, Reply, RequestId,
-    StoreError, Upload, UploadId, Video, VideoId,
+    Change, Command, Entry, GarbageLimits, Job, LogPosition, Metadata, Outcome, Processing, Reply,
+    RequestId, StoreError, Upload, UploadId, Video, VideoId,
 };
 
 const PATH: &str = "/data/metadata.json";
@@ -62,9 +62,20 @@ impl Metadata for JsonMetadata {
                 video_id: VideoId::from_bytes(self.env.random_bytes()),
                 title,
                 media_type,
+                first_job: Some(Job::first(object.id())),
                 object,
             },
             Change::DeleteVideo { video_id } => Command::DeleteVideo { video_id },
+            Change::StartProcessing { video_id } => {
+                let Some(video) = self.state.lock().unwrap().video(video_id) else {
+                    return Box::pin(async { Ok(Outcome::NoSuchVideo) });
+                };
+                let original = video.original.id();
+                Command::StartProcessing {
+                    original,
+                    first_job: Job::first(original),
+                }
+            }
         };
         let entry = Entry {
             request_id,
@@ -90,6 +101,11 @@ impl Metadata for JsonMetadata {
     fn videos(&self) -> Reply<'_, Vec<Arc<Video>>> {
         let videos = self.state.lock().unwrap().videos();
         Box::pin(async { Ok(videos) })
+    }
+
+    fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
+        let processing = self.state.lock().unwrap().processing(id);
+        Box::pin(async { Ok(processing) })
     }
 
     fn upload(&self, id: UploadId) -> Reply<'_, Option<Upload>> {

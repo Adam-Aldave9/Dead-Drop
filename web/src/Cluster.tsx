@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
-
 import { type ClusterStatus, type NodeStatus, showCluster } from "./api";
 import { formatNumber, formatSize, formatTime } from "./format";
+import { usePolling } from "./usePolling";
 
 const PERIOD = 1_000;
 /** Nodes check in once a second, so a younger check-in says nothing. */
@@ -14,37 +13,19 @@ const HEALTH = {
   unknown: { mark: "○", text: "Unknown" },
 } as const;
 
-export function Cluster() {
-  const [status, setStatus] = useState<ClusterStatus>();
-  const [problem, setProblem] = useState<string>();
+type Props = {
+  /** For how many seconds the player can go on without the cluster. */
+  buffer: number | undefined;
+};
 
-  useEffect(() => {
-    let stopped = false;
-    let timer: number | undefined;
-    async function ask() {
-      const start = performance.now();
-      const answer = await showCluster();
-      if (stopped) {
-        return;
-      }
-      if (answer.ok) {
-        setStatus(answer.body);
-      }
-      setProblem(answer.ok ? undefined : answer.reason);
-      const passed = performance.now() - start;
-      timer = window.setTimeout(() => void ask(), Math.max(0, PERIOD - passed));
-    }
-    void ask();
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-    };
-  }, []);
+export function Cluster({ buffer }: Props) {
+  const { last: status, problem } = usePolling(showCluster, PERIOD);
 
   return (
     <aside aria-labelledby="cluster">
       <h2 id="cluster">Cluster</h2>
       <p role="status">{summary(status, problem)}</p>
+      {buffer !== undefined && <p>Seconds loaded ahead in the player: {formatNumber(buffer)}</p>}
       {status && status.missing.lost > 0 && (
         <p role="alert" className="alert">
           <span aria-hidden="true">✕</span> Some videos cannot be played in full. Missing copies that

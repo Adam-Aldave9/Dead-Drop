@@ -1,4 +1,5 @@
-//! The list of the chunks that videos use. The leader builds it once after each change to a video.
+//! The list of the chunks that videos and their renditions use. The leader builds it once after each
+//! change to one of them.
 
 use std::sync::{MutexGuard, PoisonError};
 
@@ -14,8 +15,8 @@ use super::{
 use crate::State;
 
 impl RaftMetadata {
-    /// A node may delete what is not on the list, so no video that has committed or still can may be
-    /// missing. This therefore does not rely on a lease.
+    /// A node may delete what is not on the list, so no video or result of a job that has committed or
+    /// still can may be missing. This therefore does not rely on a lease.
     async fn live_list(
         &self,
         known: Option<LogPosition>,
@@ -32,12 +33,14 @@ impl RaftMetadata {
         if is_exact && ready.as_ref().map(LiveList::version) == Some(version) {
             return Ok(ready);
         }
-        let (version, videos) = self
-            .state
-            .read(|state| (state.last_video_change(), state.videos()));
+        let (version, videos, made) = self.state.read(|state| {
+            let version = state.last_video_change();
+            (version, state.videos(), state.all_processing())
+        });
         let building = self.env.blocking(move || {
-            let chunks = videos.iter().flat_map(|video| video.original.chunks());
-            LiveList::new(version, chunks.copied().collect())
+            let originals = videos.iter().flat_map(|video| video.original.chunks());
+            let made = made.iter().flat_map(|processing| processing.chunks());
+            LiveList::new(version, originals.copied().chain(made).collect())
         });
         let list = building.await.map_err(RaftStorageError::from)?;
         *self.last_list() = Some(list.clone());

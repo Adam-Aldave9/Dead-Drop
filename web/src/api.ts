@@ -11,6 +11,20 @@ export type Video = {
   created_at: number;
 };
 
+/** `VideoDetails` in the same file. The rest is `null` if the gateway cannot find out right now. */
+export type VideoDetails = Video & { processing: ProcessingStatus | null };
+
+export type ProcessingStatus = {
+  state: "not_started" | "running" | "done" | "failed" | "refused";
+  newest_version: Version | null;
+  jobs_done: number;
+  jobs: number | null;
+  problem: string | null;
+};
+
+/** Each quality is the number of pixels on the short side. */
+export type Version = { number: number; qualities: number[]; has_sound: boolean };
+
 /** `ClusterStatus` in the same file. */
 export type ClusterStatus = {
   epoch: number;
@@ -43,25 +57,42 @@ export function listVideos() {
 }
 
 export function showVideo(id: string) {
-  return get<Video>(`/v1/videos/${id}`);
+  return get<VideoDetails>(`/v1/videos/${id}`);
+}
+
+export function startProcessing(id: string) {
+  return ask(`/v1/videos/${id}/process`, { method: "POST" }, async () => undefined);
 }
 
 export function showCluster() {
   return get<ClusterStatus>("/v1/cluster", CLUSTER_TIME_LIMIT);
 }
 
+export function masterUrl(id: string) {
+  return `/v1/videos/${id}/master.m3u8`;
+}
+
 export function originalUrl(id: string) {
   return `/v1/videos/${id}/original`;
 }
 
-async function get<T>(path: string, limit = TIME_LIMIT): Promise<Answer<T>> {
+function get<T>(path: string, limit = TIME_LIMIT) {
+  return ask<T>(path, {}, (response) => response.json(), limit);
+}
+
+async function ask<T>(
+  path: string,
+  request: RequestInit,
+  read: (response: Response) => Promise<T>,
+  limit = TIME_LIMIT,
+): Promise<Answer<T>> {
   try {
-    const signal = AbortSignal.timeout(limit);
-    const response = await fetch(path, { signal });
-    const body = await response.json();
-    return response.ok
-      ? { ok: true, body }
-      : { ok: false, reason: `The server reported a problem: ${body.error}.` };
+    const response = await fetch(path, { ...request, signal: AbortSignal.timeout(limit) });
+    if (response.ok) {
+      return { ok: true, body: await read(response) };
+    }
+    const { error } = await response.json();
+    return { ok: false, reason: `The server reported a problem: ${error}.` };
   } catch {
     // The server answers in JSON even when it fails, so this answer is not from it.
     return { ok: false, reason: "The server cannot be reached." };

@@ -243,6 +243,15 @@ impl Disk for SimDisk {
         fs::remove_file(path)
     }
 
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.call()?;
+        fs::remove_dir_all(path)?;
+        self.state()
+            .unsaved
+            .retain(|folder| !folder.starts_with(path));
+        Ok(())
+    }
+
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.call()?;
         require(path)?;

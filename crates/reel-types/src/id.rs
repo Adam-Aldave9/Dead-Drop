@@ -77,6 +77,18 @@ id!(
 );
 
 id!(
+    /// Picked at random each time a worker starts.
+    WorkerId,
+    16
+);
+
+id!(
+    /// The BLAKE3 hash of a job's input, type, settings and tool version.
+    JobId,
+    32
+);
+
+id!(
     /// Names one disk's copy of the metadata, and is the node's ID in Raft. A node that loses
     /// its disk returns with a new one.
     InstanceId,
@@ -134,10 +146,41 @@ number!(
     LogPosition
 );
 
-impl Epoch {
-    pub const fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
+number!(
+    /// Proves that a worker may report a job. All jobs share one counter, so that no number is ever
+    /// used twice.
+    #[derive(Default)]
+    LeaseToken
+);
+number!(
+    /// Counts what has been published of one original, from 1.
+    #[derive(Default)]
+    VersionNumber
+);
+
+number!(
+    /// Which commands and fields of the metadata log a version of Reel knows. It goes up whenever
+    /// there are new ones, because an older node stops at an entry that it cannot read.
+    #[derive(Default)]
+    CommandSet
+);
+
+macro_rules! next {
+    ($($name:ident)*) => {
+        $(impl $name {
+            pub const fn next(self) -> Self {
+                Self(self.0.saturating_add(1))
+            }
+        })*
+    };
+}
+
+next!(Epoch LeaseToken VersionNumber);
+
+impl CommandSet {
+    /// The commands for jobs, and the first job of a new video.
+    pub const JOBS: Self = Self(1);
+    pub const NEWEST: Self = Self::JOBS;
 }
 
 impl ChunkId {

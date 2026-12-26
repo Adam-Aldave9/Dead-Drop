@@ -19,10 +19,11 @@ use crate::{
     },
 };
 
-/// Enough for 32 entries that each commit the longest possible video.
+/// Enough for 32 entries that each commit the largest possible file, or all the jobs of a plan.
 pub(crate) const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
 
-/// The receiver holds a whole snapshot in memory. This is enough for 60,000 GiB of video.
+/// The receiver holds a whole snapshot in memory. This is enough for 60,000 GiB of originals, or for
+/// the renditions of 4,000 hours.
 const MAX_SNAPSHOT_SIZE: u64 = 1024 * 1024 * 1024;
 
 /// A Raft message or its answer. This crate only carries them, so it need not know their types.

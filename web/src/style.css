@@ -34,6 +34,10 @@ video {
   background: black;
 }
 
+video[hidden] {
+  display: none;
+}
+
 nav ul {
   margin: 0;
   padding: 0;
@@ -53,6 +57,19 @@ nav a {
 nav a:hover,
 nav a[aria-current="true"] {
   background: var(--line);
+}
+
+progress {
+  width: 100%;
+  accent-color: var(--reads);
+}
+
+.notice {
+  margin: 0 0 0.75rem;
+}
+
+.notice button {
+  margin-inline-start: 0.5rem;
 }
 
 .message {

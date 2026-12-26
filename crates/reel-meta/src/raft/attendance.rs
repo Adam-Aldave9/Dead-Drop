@@ -263,7 +263,7 @@ pub(super) fn without_leader(map: &ClusterMap) -> ClusterStatus {
 
 #[cfg(test)]
 mod tests {
-    use reel_types::{Epoch, FailureDomain, InstanceId, Missing, Node};
+    use reel_types::{CommandSet, Epoch, FailureDomain, InstanceId, Missing, Node};
 
     use super::*;
 
@@ -302,6 +302,7 @@ mod tests {
             capacity: 1,
             failure_domain: FailureDomain::new("rack-1"),
             state: NodeState::Up,
+            commands: CommandSet::NEWEST,
         }
     }
 

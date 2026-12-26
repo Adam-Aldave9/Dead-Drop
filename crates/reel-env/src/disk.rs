@@ -19,12 +19,15 @@ pub trait Disk: Send + Sync {
 
     fn create_dir(&self, path: &Path) -> io::Result<()>;
 
-    /// The entries of a folder, sorted by path.
+    /// The entries of a folder, sorted by path. Leaves out what goes away meanwhile.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+
+    /// Removes a folder and everything in it.
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
 
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
 
@@ -100,7 +103,10 @@ impl Disk for LocalDisk {
         let mut entries = fs::read_dir(path)?
             .map(|entry| {
                 let entry = entry?;
-                let metadata = entry.metadata()?;
+                let metadata = match entry.metadata() {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    metadata => metadata?,
+                };
                 let kind = if metadata.is_file() {
                     EntryKind::File {
                         size: metadata.len(),
@@ -110,11 +116,12 @@ impl Disk for LocalDisk {
                 } else {
                     EntryKind::Other
                 };
-                Ok(DirEntry {
+                Ok(Some(DirEntry {
                     path: entry.path(),
                     kind,
-                })
+                }))
             })
+            .filter_map(io::Result::transpose)
             .collect::<io::Result<Vec<_>>>()?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
@@ -126,6 +133,10 @@ impl Disk for LocalDisk {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir_all(path)
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {

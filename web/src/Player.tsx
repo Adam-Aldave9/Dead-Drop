@@ -1,110 +1,85 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { originalUrl, showVideo, type Video } from "./api";
-import { Problem } from "./Problem";
+import { masterUrl, showVideo, type Version, type Video } from "./api";
+import { HlsVideo } from "./HlsVideo";
+import { Original } from "./Original";
+import type { Position } from "./position";
+import { Processing } from "./Processing";
+import { usePolling } from "./usePolling";
 
-/** Together about as long as the cluster needs to replace a node that died. */
-const MOST_RETRIES = 10;
-const RETRY_PAUSE = 1_000;
-/** A gateway that is missing for a moment looks like an unknown format. */
-const MOST_RETRIES_OF_A_FORMAT = 2;
+const PERIOD = 2_000;
 
-export function Player({ video }: { video: Video }) {
-  const [problem, setProblem] = useState<string>();
-  const [isRetrying, setIsRetrying] = useState(false);
-  const [hasPicture, setHasPicture] = useState(true);
-  const player = useRef<HTMLVideoElement>(null);
-  const retries = useRef(0);
-  const isSilent = useRef(false);
-  const stopped = useRef({ at: 0, wasPlaying: false, hadLoaded: false });
+type Props = {
+  video: Video;
+  /** In whole seconds, or `undefined` once nobody can say. */
+  onBuffer: (secondsAhead: number | undefined) => void;
+};
 
-  async function recover({ error, readyState, currentTime, paused }: HTMLVideoElement) {
-    if (readyState > HTMLMediaElement.HAVE_NOTHING) {
-      if (currentTime > stopped.current.at) {
-        retries.current = 0;
-      }
-      stopped.current = { at: currentTime, wasPlaying: !paused, hadLoaded: true };
-    }
-    const answer = await showVideo(video.id);
-    const isCut =
-      !error ||
-      error.code === MediaError.MEDIA_ERR_NETWORK ||
-      (error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
-        stopped.current.hadLoaded);
+export function Player({ video, onBuffer }: Props) {
+  const ask = useCallback(() => showVideo(video.id), [video.id]);
+  const { last, problem } = usePolling(ask, PERIOD);
+  const [playing, setPlaying] = useState<Version | "original">();
+  const [originalProblem, setOriginalProblem] = useState<string>();
+  const position = useRef<Position>({ at: 0, wasPlaying: false });
+  useEffect(() => () => onBuffer(undefined), [onBuffer]);
 
-    let reason = "This browser cannot play the format of this video.";
-    let most = MOST_RETRIES_OF_A_FORMAT;
-    if (!answer.ok) {
-      reason = answer.reason;
-      most = MOST_RETRIES;
-    } else if (isCut) {
-      reason = "The server stopped sending this video.";
-      most = MOST_RETRIES;
-    } else if (error?.code === MediaError.MEDIA_ERR_DECODE) {
-      most = 0;
-    }
-    if (retries.current >= most) {
-      retries.current = 0;
-      setIsRetrying(false);
-      setProblem(reason);
-      return;
-    }
-    retries.current += 1;
-    setIsRetrying(true);
-    setTimeout(() => player.current?.load(), error ? RETRY_PAUSE : 0);
+  const newest = last?.processing?.newest_version ?? undefined;
+  if (last && !playing) {
+    setPlaying(newest ?? "original");
   }
-
-  /** A gateway can vanish without closing its connections. The browser would wait for it forever. */
-  function recoverFromSilence(player: HTMLVideoElement) {
-    if (isSilent.current && player.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
-      isSilent.current = false;
-      void recover(player);
-    }
-  }
-
-  function resume(player: HTMLVideoElement) {
-    setIsRetrying(false);
-    setHasPicture(player.videoWidth > 0);
-    const { at, wasPlaying } = stopped.current;
-    if (at > 0) {
-      player.currentTime = at;
-    }
-    if (wasPlaying) {
-      // The browser may refuse. The person can then press play.
-      player.play().catch(() => undefined);
-    }
+  if (playing === "original" && originalProblem && newest) {
+    setPlaying(newest);
   }
 
   return (
     <section>
-      {problem ? (
-        <Problem reason={problem} onRetry={() => setProblem(undefined)} />
-      ) : (
-        <video
-          ref={player}
-          src={originalUrl(video.id)}
-          controls
-          onLoadedMetadata={(event) => resume(event.currentTarget)}
-          onError={(event) => void recover(event.currentTarget)}
-          onProgress={() => {
-            isSilent.current = false;
-          }}
-          onStalled={(event) => {
-            isSilent.current = true;
-            recoverFromSilence(event.currentTarget);
-          }}
-          onWaiting={(event) => recoverFromSilence(event.currentTarget)}
+      {!playing && <p className="message">{problem ?? "Loading…"}</p>}
+      {playing === "original" && (
+        <Original
+          id={video.id}
+          position={position}
+          problem={originalProblem}
+          onProblem={setOriginalProblem}
         />
       )}
-      {isRetrying && (
-        <p className="message" role="status">
-          The video stopped. Trying again…
+      {playing && playing !== "original" && (
+        <HlsVideo
+          source={masterUrl(video.id)}
+          version={playing.number}
+          position={position}
+          onBuffer={(secondsAhead) => onBuffer(Math.floor(secondsAhead))}
+        />
+      )}
+      {playing && newest && isNewer(newest, playing) && (
+        <p className="notice" role="status">
+          {whatIsNew(newest, playing)}
+          <button type="button" onClick={() => setPlaying(newest)}>
+            Switch
+          </button>
         </p>
       )}
-      {!hasPicture && (
-        <p className="message">This browser can play only the sound of this video.</p>
-      )}
       <h2>{video.title}</h2>
+      {last?.processing && <Processing id={video.id} status={last.processing} />}
     </section>
   );
+}
+
+function isNewer(newest: Version, playing: Version | "original") {
+  return playing === "original" || newest.number > playing.number;
+}
+
+function whatIsNew({ qualities, has_sound }: Version, playing: Version | "original") {
+  if (playing === "original") {
+    return `This video can now be streamed in ${names(qualities)}.`;
+  }
+  const added = qualities.filter((quality) => !playing.qualities.includes(quality));
+  const news = [
+    ...(added.length > 0 ? [`in ${names(added)}`] : []),
+    ...(has_sound && !playing.has_sound ? ["with its sound"] : []),
+  ];
+  return `This video is now available ${news.join(" and ")}.`;
+}
+
+function names(qualities: number[]) {
+  return qualities.map((quality) => `${quality}p`).join(" and ");
 }

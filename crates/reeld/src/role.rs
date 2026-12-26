@@ -6,7 +6,7 @@ use reel_meta::{GroupMetadata, Profile, RaftMetadata, RaftSettings, RaftStorage,
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_storage::{ChunkStore, DataDir, DiskCheck, Repair};
 use reel_types::{
-    Cluster, FailureDomain, GarbageLimits, LiveLists, Metadata, Node, NodeId, NodeState,
+    Cluster, CommandSet, FailureDomain, GarbageLimits, LiveLists, Metadata, Node, NodeId, NodeState,
 };
 use tracing::warn;
 
@@ -72,6 +72,7 @@ impl Role {
                 capacity: config.capacity,
                 failure_domain,
                 state: NodeState::Up,
+                commands: CommandSet::NEWEST,
             };
             return Ok(Self::Storage {
                 store,
@@ -199,6 +200,7 @@ impl Role {
                     }
                     never = metadata.watch_nodes() => never,
                     never = metadata.replace_lost_disks() => never,
+                    never = metadata.process_older_videos() => never,
                     never = repair.keep_repairing() => never,
                     never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,

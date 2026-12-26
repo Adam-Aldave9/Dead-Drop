@@ -21,7 +21,7 @@ export function App() {
     <>
       <h1>Reel</h1>
       <main>{content()}</main>
-      <Cluster buffer={buffer} />
+      <Cluster buffer={buffer} library={list && (list.ok ? list.body.videos : [])} />
     </>
   );
 

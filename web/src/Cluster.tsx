@@ -1,6 +1,7 @@
-import { type ClusterStatus, type NodeStatus, showCluster } from "./api";
+import { type ClusterStatus, type NodeStatus, showCluster, type Video } from "./api";
 import { formatAge, formatNumber, formatSize, formatTime } from "./format";
 import { HealthCell } from "./HealthCell";
+import { HotVideos } from "./HotVideos";
 import { usePolling } from "./usePolling";
 import { Workers } from "./Workers";
 
@@ -9,9 +10,11 @@ const PERIOD = 1_000;
 type Props = {
   /** For how many seconds the player can go on without the cluster. */
   buffer: number | undefined;
+  /** `undefined` while it loads. */
+  library: Video[] | undefined;
 };
 
-export function Cluster({ buffer }: Props) {
+export function Cluster({ buffer, library }: Props) {
   const { last: status, problem } = usePolling(showCluster, PERIOD);
 
   return (
@@ -48,6 +51,13 @@ export function Cluster({ buffer }: Props) {
             </tbody>
           </table>
         </div>
+      )}
+      {status?.hot_videos && status.leader !== null && (
+        <HotVideos
+          hotVideos={status.hot_videos}
+          library={library}
+          areOutdated={problem !== undefined}
+        />
       )}
       {status?.workers && status.leader !== null && (
         <Workers workers={status.workers} areOutdated={problem !== undefined} />

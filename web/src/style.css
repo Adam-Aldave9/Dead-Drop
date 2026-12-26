@@ -105,7 +105,8 @@ aside .alert {
   overflow-x: auto;
 }
 
-.table + .table {
+.table + .table,
+.table + p {
   margin-top: 1rem;
 }
 
@@ -117,6 +118,14 @@ aside .alert {
 
 .jobs li {
   max-width: 50ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Gets the room that the other columns leave. */
+.title {
+  width: 100%;
+  max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

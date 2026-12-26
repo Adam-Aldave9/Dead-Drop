@@ -43,6 +43,11 @@ export type ClusterStatus = {
   leader: number | null;
   nodes: NodeStatus[];
   missing: Missing;
+  /**
+   * How many extra copies of each hot video are missing, by its ID. It is `null` while a node has
+   * not looked yet. A gateway that runs an older version leaves all of it out.
+   */
+  hot_videos?: Record<string, number | null>;
   /** A gateway that runs an older version leaves it out. */
   workers?: WorkerStatus[];
 };

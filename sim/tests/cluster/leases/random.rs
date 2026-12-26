@@ -5,6 +5,7 @@ use std::{
     cell::Cell,
     collections::BTreeSet,
     ops::Add,
+    panic::{self, AssertUnwindSafe},
     rc::Rc,
     sync::{Mutex, PoisonError},
     time::Duration,
@@ -36,6 +37,7 @@ use super::{
     workers::{Number, Tools, Trouble, Workers},
 };
 use crate::{
+    clients::Clients,
     faults::{self, Crash, Event, Fault, LAST},
     gateway::{HTTP_PORT, PART},
     nodes::{Cluster, FIVE, NODES, Node, Running, SIX, Sweeping, host},
@@ -476,7 +478,7 @@ async fn check_the_videos(
     uploaded: &[(VideoInfo, u64)],
 ) {
     let start = env.clock.instant();
-    let state = loop {
+    loop {
         let mut leaders = nodes.iter().filter(|node| node.leads());
         if let Some((now, state)) = leaders.find_map(|node| Some((node.now(), node.state()?))) {
             if let Some(video) = unfairly_failed(&state, fates) {
@@ -487,7 +489,7 @@ async fn check_the_videos(
                 continue;
             }
             if state.jobs().next().is_none() && state.unprocessed().is_none() {
-                break state;
+                break;
             }
             let waits = |queued: &QueuedJob| match queued.state {
                 JobState::Waiting { not_before } => Some(not_before > now),
@@ -505,7 +507,9 @@ async fn check_the_videos(
             "some jobs are left after {waited:?}"
         );
         env.clock.sleep(SOON / 5).await;
-    };
+    }
+    // A viewer may ask a node that has not heard of the last version yet.
+    let state = Clients::new(nodes.to_vec()).settle().await;
     for video in state.videos() {
         let original = video.original.id();
         let record = state.processing(video.id).unwrap();
@@ -570,19 +574,23 @@ fn check_what_was_made(made: &Made, planned: &Planned) {
 fn every_video_is_made_whoever_fails() {
     let planted = Planted::from_env();
     let all = Mutex::new(Report::default());
-    let runs = runs::check("leases", 0..40, draw, |drawn| {
-        let report = run(drawn, planted);
-        let mut all = all.lock().unwrap();
-        *all = *all + report;
-    });
+    let check = || {
+        runs::check("leases", 0..40, draw, |drawn| {
+            let report = run(drawn, planted);
+            let mut all = all.lock().unwrap();
+            *all = *all + report;
+        })
+    };
+    let runs = panic::catch_unwind(AssertUnwindSafe(check));
     let Report {
         jobs: counts,
         watched,
         answers,
         extra,
     } = all.into_inner().unwrap();
-    println!("{runs} runs, between the faults: {counts:?}, and {watched} videos were watched");
+    println!("Between the faults: {counts:?}, and {watched} videos were watched");
     println!("{answers:?}, {extra:?}");
+    let runs = runs.unwrap_or_else(|failed| panic::resume_unwind(failed));
     let limit = runs as u32 / 8;
     assert!(runs < 40 || counts.are_all_above(limit), "{counts:?}");
     assert!(runs < 40 || answers.are_all_above(limit), "{answers:?}");

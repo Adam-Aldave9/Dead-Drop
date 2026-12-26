@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { masterUrl, showVideo, type Version, type Video } from "./api";
+import { showVideo, type Version, type Video } from "./api";
 import { HlsVideo } from "./HlsVideo";
 import { Original } from "./Original";
 import type { Position } from "./position";
@@ -44,7 +44,7 @@ export function Player({ video, onBuffer }: Props) {
       )}
       {playing && playing !== "original" && (
         <HlsVideo
-          source={masterUrl(video.id)}
+          id={video.id}
           version={playing.number}
           position={position}
           onBuffer={(secondsAhead) => onBuffer(Math.floor(secondsAhead))}

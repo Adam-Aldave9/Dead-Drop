@@ -8,14 +8,16 @@ mod playback;
 mod playlists;
 mod range;
 mod readiness;
+mod reports;
 mod uploads;
 mod videos;
 mod web_page;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{get, post, put},
 };
 use reel_env::Env;
@@ -28,6 +30,7 @@ pub use web_page::{WebPage, WebPageError};
 
 /// More uploads than this wait for their turn.
 const PARTS_IN_MEMORY: usize = 32;
+const BODY_TIME: Duration = Duration::from_secs(60);
 /// For caches, if an address always stands for the same bytes.
 const FOR_GOOD: &str = "public, max-age=31536000, immutable";
 
@@ -66,6 +69,10 @@ pub fn router(
         .route(
             "/v1/videos/{id}/hls/{version}/{track}/{file}",
             get(hls::file),
+        )
+        .route(
+            "/v1/videos/{id}/events",
+            post(reports::check).layer(DefaultBodyLimit::max(reports::MOST_BYTES)),
         )
         .route("/v1/cluster", get(cluster::show))
         .route("/readyz", get(readiness::show))

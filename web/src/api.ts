@@ -2,6 +2,12 @@ const TIME_LIMIT = 10_000;
 /** A node answers in one second, even if it finds no leader. */
 const CLUSTER_TIME_LIMIT = 2_000;
 
+export const SESSION_HEADER = "Reel-Session";
+/** Stands for one viewer, and is stored nowhere. The server counts no request without it. */
+export const SESSION = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+  byte.toString(16).padStart(2, "0"),
+).join("");
+
 /** `VideoInfo` in `crates/reel-types/src/api.rs`. */
 export type Video = {
   id: string;
@@ -24,6 +30,12 @@ export type ProcessingStatus = {
 
 /** Each quality is the number of pixels on the short side. */
 export type Version = { number: number; qualities: number[]; has_sound: boolean };
+
+/** `PlayerEvent` in the same file. Segments count from 0 through the whole video. */
+export type PlayerEvent =
+  | { kind: "play"; segment: number }
+  | { kind: "stall"; segment: number; millis: number }
+  | { kind: "seek"; from: number; to: number };
 
 /** `ClusterStatus` in the same file. */
 export type ClusterStatus = {
@@ -83,6 +95,18 @@ export function showVideo(id: string) {
 
 export function startProcessing(id: string) {
   return ask(`/v1/videos/${id}/process`, { method: "POST" }, async () => undefined);
+}
+
+/** Nobody sends a lost report again, because the server may have counted it. */
+export function sendReport(id: string, events: PlayerEvent[]) {
+  const request = {
+    method: "POST",
+    headers: { "Content-Type": "application/json", [SESSION_HEADER]: SESSION },
+    body: JSON.stringify({ events }),
+    // Lets the last report leave a page that is being closed.
+    keepalive: true,
+  };
+  return ask(`/v1/videos/${id}/events`, request, async () => undefined);
 }
 
 export function showCluster() {

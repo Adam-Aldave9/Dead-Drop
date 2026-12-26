@@ -114,6 +114,17 @@ pub(crate) fn chunk(
     }
 }
 
+/// The segments of the picture, which are the same ones in every size. `None` before the first
+/// version.
+pub(crate) fn segment_count(planned: &Planned) -> Option<usize> {
+    let (&version, published) = planned.versions.last_key_value()?;
+    let counts = published.qualities.iter().filter_map(|&quality| {
+        let parts = parts(planned, version, Track::Picture(quality))?;
+        Some(parts.iter().map(|(_, part)| part.segments.len()).sum())
+    });
+    counts.max()
+}
+
 /// The sound is one part, because a single job makes all of it.
 fn parts(planned: &Planned, version: VersionNumber, track: Track) -> Option<Vec<(u32, &Encoded)>> {
     let published = planned.versions.get(&version)?;
@@ -373,6 +384,14 @@ mod tests {
         for file in [File::Segment { number: 7 }, File::Init { part: 2 }] {
             assert_eq!(chunk(&planned, SECOND, small, file), None);
         }
+    }
+
+    #[test]
+    fn only_the_picture_of_a_published_version_has_segments_to_count() {
+        let mut planned = planned();
+        assert_eq!(segment_count(&planned), Some(7));
+        planned.versions.clear();
+        assert_eq!(segment_count(&planned), None);
     }
 
     #[test]

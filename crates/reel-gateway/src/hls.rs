@@ -68,7 +68,7 @@ fn answer(media_type: &str, lifetime: &str, body: impl IntoResponse) -> Response
     (headers, body).into_response()
 }
 
-fn planned(record: &Processing) -> Option<&Planned> {
+pub(crate) fn planned(record: &Processing) -> Option<&Planned> {
     match &record.progress {
         Progress::Planned(planned) => Some(planned),
         Progress::Unplanned | Progress::Refused(_) => None,
@@ -76,7 +76,7 @@ fn planned(record: &Processing) -> Option<&Planned> {
 }
 
 impl Gateway {
-    async fn processing(&self, id: VideoId) -> Result<Arc<Processing>, ApiError> {
+    pub(crate) async fn processing(&self, id: VideoId) -> Result<Arc<Processing>, ApiError> {
         if let Some(record) = self.metadata.processing(id).await? {
             return Ok(record);
         }

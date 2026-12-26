@@ -9,6 +9,11 @@ use crate::{
     ToolVersion, UploadId, VersionNumber, Video, VideoId, WorkerId,
 };
 
+/// Names the [`SessionId`](crate::SessionId) of a viewer. Without it, a request is not counted.
+pub const SESSION_HEADER: &str = "reel-session";
+/// A [`PlaybackReport`] with more events is refused.
+pub const MOST_REPORTED_EVENTS: usize = 100;
+
 /// Answers `POST /v1/uploads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenedUpload {
@@ -88,6 +93,32 @@ pub struct PublishedVersion {
     pub number: VersionNumber,
     pub qualities: BTreeSet<Quality>,
     pub has_sound: bool,
+}
+
+/// Sent to `POST /v1/videos/{id}/events` by a player, with its session in the header. It is sent
+/// only once, because a repeated one would count every play twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackReport {
+    pub events: Vec<PlayerEvent>,
+}
+
+/// Segments count from 0 through the whole video, and every quality has the same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlayerEvent {
+    /// The segment began to play, also if the player still had it from before.
+    Play {
+        segment: u32,
+    },
+    /// The video stood still in this segment, because what comes next had not arrived.
+    Stall {
+        segment: u32,
+        millis: u32,
+    },
+    Seek {
+        from: u32,
+        to: u32,
+    },
 }
 
 /// Answers `GET /v1/videos`, newest first.
@@ -341,6 +372,31 @@ mod tests {
         for (state, name) in states {
             assert_eq!(serde_json::to_value(state).unwrap(), name);
         }
+    }
+
+    /// `web/src/api.ts` uses the same names, and no compiler compares the two.
+    #[test]
+    fn a_playback_report_has_the_names_that_the_web_page_sends() {
+        let sent = json!({"events": [
+            {"kind": "play", "segment": 1},
+            {"kind": "stall", "segment": 2, "millis": 3},
+            {"kind": "seek", "from": 4, "to": 5},
+        ]});
+        let report = PlaybackReport {
+            events: vec![
+                PlayerEvent::Play { segment: 1 },
+                PlayerEvent::Stall {
+                    segment: 2,
+                    millis: 3,
+                },
+                PlayerEvent::Seek { from: 4, to: 5 },
+            ],
+        };
+        assert_eq!(serde_json::to_value(&report).unwrap(), sent);
+        assert_eq!(
+            serde_json::from_value::<PlaybackReport>(sent).unwrap(),
+            report
+        );
     }
 
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.

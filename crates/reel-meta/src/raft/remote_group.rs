@@ -216,6 +216,7 @@ impl RemoteGroup {
             | Outcome::NoSuchUpload
             | Outcome::ClusterMapUpdated(_)
             | Outcome::WrongEpoch(_)
+            | Outcome::JobsRenewed
             | Outcome::LeaseGranted(_)
             | Outcome::LeaseRefused
             | Outcome::JobCompleted

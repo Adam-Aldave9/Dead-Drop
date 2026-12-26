@@ -107,6 +107,7 @@ impl RaftMetadata {
     async fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Result<BTreeSet<LeaseToken>, RaftMetadataError> {
         let term = self.catch_up().await?;
@@ -116,7 +117,8 @@ impl RaftMetadata {
                 queued.is_some_and(|(_, lease)| lease.worker == worker)
             })
         });
-        self.leases.named(term, &live, &*self.env.clock);
+        self.leases
+            .heard(term, worker, tool, &live, &*self.env.clock);
         Ok(over)
     }
 
@@ -236,6 +238,7 @@ impl RaftMetadata {
             | Outcome::ClusterMapUpdated(_)
             | Outcome::WrongEpoch(_)
             | Outcome::ProcessingStarted
+            | Outcome::JobsRenewed
             | Outcome::LeaseGranted(_)
             | Outcome::LeaseRefused => Err(RaftMetadataError::OtherRequest),
         }
@@ -246,9 +249,10 @@ impl Jobs for RaftMetadata {
     fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Reply<'_, BTreeSet<LeaseToken>> {
-        Box::pin(async move { Ok(self.keep_leases(worker, tokens).await?) })
+        Box::pin(async move { Ok(self.keep_leases(worker, tool, tokens).await?) })
     }
 
     fn ask(
@@ -270,10 +274,11 @@ impl Jobs for RemoteGroup {
     fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Reply<'_, BTreeSet<LeaseToken>> {
         Box::pin(async move {
-            let ask = |node| Jobs::keep_leases(node, worker, tokens.clone());
+            let ask = |node| Jobs::keep_leases(node, worker, tool.clone(), tokens.clone());
             let (_, over) = self.ask(self.leader_first(), ask, |_| true).await?;
             Ok(over)
         })

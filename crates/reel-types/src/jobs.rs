@@ -4,11 +4,12 @@ use crate::{Job, JobId, JobOutput, LeaseToken, Object, Reply, RequestId, ToolVer
 
 /// Hands out jobs to workers. Only the leader of the metadata group can.
 pub trait Jobs: Send + Sync {
-    /// Keeps these leases alive. A worker that does not repeat this for a while loses them. Returns
-    /// those that are over, whose jobs it should stop.
+    /// Keeps these leases alive, and the worker on the list of workers. One that does not repeat
+    /// this for a while loses both. Returns the leases that are over, whose jobs it should stop.
     fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Reply<'_, BTreeSet<LeaseToken>>;
 

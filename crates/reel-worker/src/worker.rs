@@ -206,7 +206,8 @@ impl Worker {
     async fn keep_leases(&self) -> ! {
         loop {
             let tokens: BTreeSet<_> = self.held().keys().copied().collect();
-            let named = self.jobs.keep_leases(self.id, tokens);
+            let tool = self.tools.version().clone();
+            let named = self.jobs.keep_leases(self.id, tool, tokens);
             match self.env.timeout(ANSWER_TIME, named).await {
                 Ok(Ok(over)) => self.held().retain(|token, _| !over.contains(token)),
                 Ok(Err(error)) => {
@@ -261,6 +262,7 @@ mod tests {
         fn keep_leases(
             &self,
             _: WorkerId,
+            _: ToolVersion,
             _: BTreeSet<LeaseToken>,
         ) -> Reply<'_, BTreeSet<LeaseToken>> {
             Box::pin(async { Ok(BTreeSet::new()) })
@@ -334,7 +336,7 @@ mod tests {
         };
         let original = Object::new(1, 1, vec![ChunkId::of(b"1")]).unwrap();
         let leased = LeasedJob {
-            job: Job::first(original.id()),
+            job: Job::first(original.id(), ToolVersion::current()),
             token: LeaseToken::new(1),
             original,
             lasts: Duration::from_secs(60),

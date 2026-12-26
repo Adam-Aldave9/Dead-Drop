@@ -4,7 +4,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     rc::Rc,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -13,11 +16,13 @@ use reel_sim::runs::on_every_core;
 use reel_storage::Deletion;
 use reel_types::{
     ChunkId, JobId, JobOutput, JobReport, JobResult, Jobs, LeaseToken, NodeId, Quality,
-    ReportAnswer, RequestId, Task,
+    ReportAnswer, RequestId, Task, ToolVersion, WorkerId,
+    api::{ClusterStatus, Health, WorkerStatus},
 };
+use tokio::time::Instant;
 
 use super::{
-    fake_tools::Fates,
+    fake_tools::{Fates, older},
     ledger::Ledger,
     random::{all_chunks, object_of, watch},
     workers::{Number, Tools, Trouble, WorkerHost, Workers},
@@ -25,7 +30,7 @@ use super::{
 use crate::{
     lost_nodes::{DOWN, SUSPECT},
     membership::{Act, FOREVER, Script, play_with},
-    nodes::{Cluster, FIVE, Running, Sweeping},
+    nodes::{Cluster, FIVE, NODES, Running, Sweeping},
     repair::{EVERY, Library, SIZE, SOON},
     sweep::{HOUR, random::Planted},
     uploads::file,
@@ -35,6 +40,8 @@ const STEP: Duration = Duration::from_millis(20);
 /// A lease is over after 30 seconds, and the leader looks once a second.
 const RUNS_AGAIN: Duration = Duration::from_secs(35);
 const VIDEOS: u64 = 3;
+/// Longer than an entry takes to get to the other nodes and back.
+const LEAD: Duration = Duration::from_millis(240);
 
 struct Stage {
     library: Library,
@@ -44,7 +51,13 @@ struct Stage {
 }
 
 /// Each job takes between these two numbers of milliseconds.
-fn play(
+fn play(seed: u64, workers: Number, takes: (u64, u64), test: impl AsyncFnOnce(Stage) + 'static) {
+    play_with_tools(&ToolVersion::current(), seed, workers, takes, test);
+}
+
+/// The nodes and the workers are built for `tool` until the test updates them.
+fn play_with_tools(
+    tool: &ToolVersion,
     seed: u64,
     workers: Number,
     (fastest, slowest): (u64, u64),
@@ -65,10 +78,17 @@ fn play(
             mistake_with_list: Planted::from_env().in_list,
             ..Sweeping::default()
         };
-        let chunks = all_chunks((0..VIDEOS).map(|number| file(number, SIZE)));
+        let files = (0..VIDEOS).map(|number| file(number, SIZE));
+        let chunks = all_chunks(files, &[older(), ToolVersion::current()]);
         let mut cluster = Cluster::start_sweeping(sim, seed, FIVE, silence, sweeping, chunks);
         let workers = Workers::start(sim, seed, workers, tools);
         output.set(Some((workers.hosts.clone(), Rc::clone(&workers.ledger))));
+        for node in &cluster.nodes {
+            node.tool.replace(tool.clone());
+        }
+        for worker in &workers.hosts {
+            worker.tool.replace(tool.clone());
+        }
         cluster.workers = Some(workers);
         cluster
     };
@@ -147,6 +167,37 @@ impl Stage {
         }
     }
 
+    /// Asks a node that keeps no metadata, as the web page may do. Returns how long it took.
+    async fn until_shown(
+        &self,
+        goal: &str,
+        limit: Duration,
+        done: impl Fn(&ClusterStatus) -> bool,
+    ) -> Duration {
+        let clock = &self.script.env.clock;
+        let start = clock.instant();
+        loop {
+            let status = self.script.status(FIVE[4]).await;
+            let waited = clock.instant() - start;
+            if done(&status) {
+                return waited;
+            }
+            assert!(waited < limit, "not {goal} after {waited:?}: {status:?}");
+            clock.sleep(STEP).await;
+        }
+    }
+
+    /// Whether the page shows these workers and no others, each with the jobs that it has.
+    fn shows(&self, status: &ClusterStatus, workers: &[Number]) -> bool {
+        let shown = status.workers.iter();
+        let shown: BTreeSet<_> = shown.map(|worker| (worker.id, worker.jobs.len())).collect();
+        let expected = workers.iter().map(|&number| {
+            let id = self.workers[number].id.get().unwrap();
+            (id, self.leases_of(number).len())
+        });
+        shown == expected.collect()
+    }
+
     async fn until_planned(&self) {
         let is_planned = |state: &State| state.jobs().count() > 1;
         self.until("planned", RUNS_AGAIN, is_planned).await;
@@ -162,6 +213,51 @@ impl Stage {
                 .unwrap()
         };
         self.script.node(leader).ask(send).await.unwrap()
+    }
+
+    /// Starts the metadata nodes again with these tools, one after another.
+    async fn update_nodes(&self, tool: &ToolVersion) {
+        for node in NODES {
+            self.script.node(node).tool.replace(tool.clone());
+            self.script.act(Act::Start(node));
+            self.sleep(SOON).await;
+        }
+    }
+
+    fn update_worker(&self, worker: Number, tool: &ToolVersion) {
+        self.workers[worker].tool.replace(tool.clone());
+        let restart = Trouble::Kill(Duration::ZERO);
+        self.script.act(Act::Worker(worker, restart));
+    }
+
+    /// Uploads a video, and freezes the old worker once it has planned it. Then updates everything
+    /// else, so that nobody can do the jobs of the plan.
+    async fn leave_old_jobs(&mut self, old: Number, new: Number) {
+        self.workers[new].freeze();
+        self.library.upload(FIVE[3]).await;
+        self.until_planned().await;
+        self.workers[old].freeze();
+        self.update_worker(new, &ToolVersion::current());
+        self.update_nodes(&ToolVersion::current()).await;
+        self.script.leader().await;
+    }
+
+    fn renewed(&self) -> u32 {
+        self.ledger.borrow().counts().renewed
+    }
+
+    /// Returns when a leader first renewed a job.
+    async fn until_renewed(&self) -> Instant {
+        let clock = &self.script.env.clock;
+        let start = clock.instant();
+        while self.renewed() == 0 {
+            assert!(
+                clock.instant() - start < RUNS_AGAIN * 2,
+                "nothing is renewed"
+            );
+            clock.sleep(Duration::from_millis(1)).await;
+        }
+        clock.instant()
     }
 
     async fn watch_all(&self) {
@@ -269,6 +365,83 @@ fn a_worker_that_was_away_for_longer_than_its_lease_goes_on_with_other_jobs() {
             stage.until_all_done(RUNS_AGAIN).await;
             assert_eq!(stage.ledger.borrow().counts().lost, lost);
             stage.watch_all().await;
+        });
+    });
+}
+
+fn find(status: &ClusterStatus, id: WorkerId) -> Option<&WorkerStatus> {
+    status.workers.iter().find(|worker| worker.id == id)
+}
+
+/// To the leader, a worker that starts again is a new one.
+#[test]
+fn the_page_shows_a_worker_until_it_was_silent_for_30_seconds() {
+    on_every_core(&[1, 2, 3, 4, 5, 6], |&seed| {
+        play(seed, 2, (8_000, 12_000), async move |mut stage| {
+            stage.library.upload(FIVE[0]).await;
+            stage.until_planned().await;
+            let are_busy = |status: &ClusterStatus| {
+                let mut workers = status.workers.iter();
+                workers.all(|worker| worker.jobs.len() == 2) && stage.shows(status, &[0, 1])
+            };
+            stage.until_shown("busy", SOON, are_busy).await;
+
+            let old = stage.workers[0].id.get().unwrap();
+            let down = Duration::from_secs(10);
+            let clock = &stage.script.env.clock;
+            let killed = clock.instant();
+            stage.script.act(Act::Worker(0, Trouble::Kill(down)));
+            let is_suspected = |status: &ClusterStatus| {
+                let old = find(status, old).unwrap();
+                old.health == Health::NotResponding && old.jobs.len() == 2
+            };
+            stage.until_shown("suspected", down, is_suspected).await;
+            let suspected = clock.instant() - killed;
+            let word = Duration::from_secs(1)..Duration::from_secs(2);
+            assert!(suspected > SUSPECT - word.end && suspected < SUSPECT + word.start);
+
+            let is_back = |status: &ClusterStatus| {
+                let new = stage.workers[0].id.get().filter(|new| *new != old);
+                new.is_some_and(|new| find(status, new).is_some())
+            };
+            let both = |status: &ClusterStatus| is_back(status) && find(status, old).is_some();
+            stage
+                .until_shown("back beside the old one", down, both)
+                .await;
+            let is_gone = |status: &ClusterStatus| find(status, old).is_none();
+            stage.until_shown("gone", RUNS_AGAIN, is_gone).await;
+            let gone = clock.instant() - killed;
+            let limit = Duration::from_secs(30);
+            assert!(
+                gone > limit - word.end && gone < limit + word.start,
+                "{gone:?}"
+            );
+            let has_no_lease = |state: &State| {
+                let mut leases = state.jobs().flat_map(|queued| queued.state.leases());
+                leases.all(|lease| lease.worker != old)
+            };
+            stage.until("without a lease", word.end, has_no_lease).await;
+
+            stage.library.upload(FIVE[3]).await;
+            let leader = stage.script.leader().await;
+            stage.script.act(Act::Kill(leader));
+            let has_changed =
+                |status: &ClusterStatus| status.leader.is_some_and(|new| new != leader);
+            stage
+                .until_shown("led by another", RUNS_AGAIN, has_changed)
+                .await;
+            let shows_both = |status: &ClusterStatus| {
+                assert!(find(status, old).is_none());
+                stage.shows(status, &[0, 1])
+            };
+            let took = stage.until_shown("complete again", SOON, shows_both).await;
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            stage.until_all_done(RUNS_AGAIN * 4).await;
+            let are_idle = |status: &ClusterStatus| {
+                let mut workers = status.workers.iter();
+                workers.all(|worker| worker.jobs.is_empty()) && stage.shows(status, &[0, 1])
+            };
+            stage.until_shown("idle", SOON, are_idle).await;
         });
     });
 }
@@ -403,6 +576,146 @@ fn a_result_that_comes_a_day_late_does_not_count() {
             stage.until_all_done(RUNS_AGAIN).await;
             let counts = stage.ledger.borrow().counts();
             assert!(counts.failed > 0 && counts.late > 0, "{counts:?}");
+            stage.watch_all().await;
+        });
+    });
+}
+
+/// When a leader first renews a job after [`Stage::leave_old_jobs`], if nothing disturbs it. A run
+/// with the same seed gets there at the same moment.
+fn first_renewal(seed: u64) -> Duration {
+    let first = Rc::new(Cell::new(Duration::ZERO));
+    let output = Rc::clone(&first);
+    play_with_tools(&older(), seed, 2, (300, 900), async move |mut stage| {
+        let start = stage.script.env.clock.instant();
+        stage.leave_old_jobs(0, 1).await;
+        output.set(stage.until_renewed().await - start);
+        stage.until_all_done(RUNS_AGAIN * 2).await;
+        stage.watch_all().await;
+    });
+    first.get()
+}
+
+/// Around the first renewal: before it is written, on its way to the others, committed or done.
+#[test]
+fn a_leader_that_dies_as_it_renews_jobs_leaves_none_behind() {
+    let runs = Mutex::new(Vec::new());
+    on_every_core(&[1, 2, 3, 4], |&seed| {
+        let first = first_renewal(seed);
+        let moments = (0..12).map(|step| first + LEAD * step / 8 - LEAD);
+        let mut runs = runs.lock().unwrap();
+        runs.extend(moments.map(|moment| (seed, moment)));
+    });
+    let (before, after) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    on_every_core(&runs.into_inner().unwrap(), |&(seed, moment)| {
+        let was_renewed = Rc::new(Cell::new(false));
+        let output = Rc::clone(&was_renewed);
+        play_with_tools(&older(), seed, 2, (300, 900), async move |mut stage| {
+            let start = stage.script.env.clock.instant();
+            stage.leave_old_jobs(0, 1).await;
+            let leader = stage.script.leader().await;
+            let passed = stage.script.env.clock.instant() - start;
+            stage.sleep(moment - passed).await;
+            stage.script.act(Act::Kill(leader));
+            stage.sleep(STEP).await;
+            output.set(stage.renewed() > 0);
+            stage.until_all_done(RUNS_AGAIN * 3).await;
+            stage.script.act(Act::Start(leader));
+            stage.watch_all().await;
+        });
+        let count = if was_renewed.get() { &after } else { &before };
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let (before, after) = (before.into_inner(), after.into_inner());
+    println!("the leader died {before} times before and {after} times after the first renewal");
+    assert!(before > 0 && after > 0);
+}
+
+/// It still holds leases, and asks for more jobs, just as the leader renews those that wait.
+#[test]
+fn an_old_worker_that_wakes_up_as_jobs_are_renewed_does_no_harm() {
+    let runs = Mutex::new(Vec::new());
+    on_every_core(&[1, 2], |&seed| {
+        let first = first_renewal(seed).as_millis() as i64;
+        let seconds = (-15..=15).map(|step| step * 100);
+        let moments = seconds.chain((-10..=10).map(|step| step * 4));
+        let moments = moments.map(|after| Duration::from_millis((first + after) as u64));
+        runs.lock()
+            .unwrap()
+            .extend(moments.map(|moment| (seed, moment)));
+    });
+    let (in_time, late) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    on_every_core(&runs.into_inner().unwrap(), |&(seed, moment)| {
+        let was_renewed = Rc::new(Cell::new(false));
+        let output = Rc::clone(&was_renewed);
+        play_with_tools(&older(), seed, 2, (300, 900), async move |mut stage| {
+            let start = stage.script.env.clock.instant();
+            stage.leave_old_jobs(0, 1).await;
+            let passed = stage.script.env.clock.instant() - start;
+            stage.sleep(moment - passed).await;
+            stage.workers[0].thaw();
+            stage.until_all_done(RUNS_AGAIN * 2).await;
+            stage.watch_all().await;
+            output.set(stage.renewed() > 0);
+        });
+        let count = if was_renewed.get() { &late } else { &in_time };
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let (in_time, late) = (in_time.into_inner(), late.into_inner());
+    println!("the old worker did all jobs in {in_time} runs, and jobs were renewed in {late}");
+    assert!(in_time > 0 && late > 0);
+}
+
+/// Its result creates jobs for the old tools, although nobody else has them any more.
+#[test]
+fn a_plan_that_an_old_worker_makes_after_the_update_is_carried_out() {
+    on_every_core(&[1, 2, 3, 4], |&seed| {
+        play_with_tools(&older(), seed, 2, (300, 900), async move |mut stage| {
+            let old = Rc::clone(&stage.workers[0]);
+            stage.workers[1].freeze();
+            old.reports.hold(true);
+            stage.library.upload(FIVE[3]).await;
+            stage.sleep(SOON).await;
+            stage.update_worker(1, &ToolVersion::current());
+            stage.update_nodes(&ToolVersion::current()).await;
+            stage.sleep(RUNS_AGAIN).await;
+            assert_eq!(stage.renewed(), 0, "the old worker is still there");
+            old.reports.hold(false);
+            stage.until_planned().await;
+            stage.script.act(Act::Worker(0, Trouble::Kill(FOREVER)));
+            stage.until_all_done(RUNS_AGAIN * 2).await;
+            assert!(stage.renewed() > 0);
+            stage.watch_all().await;
+        });
+    });
+}
+
+/// The jobs get their old IDs back, so only the token tells a late result from a new one.
+#[test]
+fn a_result_from_before_an_update_that_was_taken_back_does_not_count() {
+    on_every_core(&[1, 2, 3, 4], |&seed| {
+        play_with_tools(&older(), seed, 2, (50, 400), async move |mut stage| {
+            let [first, second] = [0, 1].map(|number| Rc::clone(&stage.workers[number]));
+            second.freeze();
+            stage.library.upload(FIVE[3]).await;
+            stage.until_planned().await;
+            first.reports.hold(true);
+            let (report, _) = stage.until_held(0).await;
+            stage.script.act(Act::Worker(0, Trouble::Kill(FOREVER)));
+
+            second.reports.hold(true);
+            stage.update_worker(1, &ToolVersion::current());
+            stage.update_nodes(&ToolVersion::current()).await;
+            let is_renewed = |state: &State| state.job(report.job_id).is_none();
+            stage.until("renewed", RUNS_AGAIN * 2, is_renewed).await;
+            stage.update_worker(1, &older());
+            stage.update_nodes(&older()).await;
+            let is_back = |state: &State| state.job(report.job_id).is_some();
+            stage.until("back", RUNS_AGAIN * 2, is_back).await;
+
+            assert_eq!(stage.report(report).await, ReportAnswer::LeaseOver);
+            second.reports.hold(false);
+            stage.until_all_done(RUNS_AGAIN * 2).await;
             stage.watch_all().await;
         });
     });

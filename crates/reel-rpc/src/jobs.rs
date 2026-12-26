@@ -19,11 +19,13 @@ impl RemoteMetadata {
     async fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Result<BTreeSet<LeaseToken>, RpcError> {
         let request = KeepLeasesRequest {
             worker: bytes(worker.as_bytes()),
             tokens: tokens.into_iter().map(LeaseToken::get).collect(),
+            tool: tool.as_str().into(),
         };
         self.link
             .call(request, |channel, request| async move {
@@ -76,9 +78,10 @@ impl Jobs for RemoteMetadata {
     fn keep_leases(
         &self,
         worker: WorkerId,
+        tool: ToolVersion,
         tokens: BTreeSet<LeaseToken>,
     ) -> Reply<'_, BTreeSet<LeaseToken>> {
-        Box::pin(async move { Ok(self.keep_leases(worker, tokens).await?) })
+        Box::pin(async move { Ok(self.keep_leases(worker, tool, tokens).await?) })
     }
 
     fn ask(
@@ -103,10 +106,15 @@ impl jobs_server::Jobs for JobsService {
         &self,
         request: Request<KeepLeasesRequest>,
     ) -> Result<Response<KeepLeasesReply>, Status> {
-        let KeepLeasesRequest { worker, tokens } = request.into_inner();
+        let KeepLeasesRequest {
+            worker,
+            tokens,
+            tool,
+        } = request.into_inner();
         let tokens = tokens.into_iter().map(LeaseToken::new).collect();
-        let over = self.0.keep_leases(worker_id(&worker)?, tokens).await;
-        let over = over.map_err(|error| failure(&error))?;
+        let tool = ToolVersion::new(tool);
+        let over = self.0.keep_leases(worker_id(&worker)?, tool, tokens);
+        let over = over.await.map_err(|error| failure(&error))?;
         Ok(Response::new(KeepLeasesReply {
             over: over.into_iter().map(LeaseToken::get).collect(),
         }))

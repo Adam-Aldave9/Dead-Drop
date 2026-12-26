@@ -31,8 +31,8 @@ use reel_rpc::KnownMap;
 use reel_types::{
     Change, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Job, JobOutput,
     LeaseToken, LogPosition, Metadata, Object, Outcome, Plan, Processing, Quality, Rendition,
-    Reply, RequestId, RequeueReason, Segment, StoreError, Task, Timing, Upload, UploadId,
-    VersionNumber, Video, VideoId, WorkerId,
+    Reply, RequestId, RequeueReason, Segment, StoreError, Task, Timing, ToolVersion, Upload,
+    UploadId, VersionNumber, Video, VideoId, WorkerId,
     api::{ClusterStatus, Failure, ProcessingState, PublishedVersion, VideoDetails},
 };
 
@@ -145,7 +145,7 @@ impl Library {
             video_id,
             title: original.into(),
             media_type: "video/mp4".into(),
-            first_job: has_first_job.then(|| Job::first(object.id())),
+            first_job: has_first_job.then(|| Job::first(object.id(), ToolVersion::current())),
             object,
         });
         assert_eq!(committed, Outcome::VideoCommitted(video_id));
@@ -254,7 +254,7 @@ impl Metadata for Library {
                 let original = video.map(|video| video.original.id());
                 let start = |original| Command::StartProcessing {
                     original,
-                    first_job: Job::first(original),
+                    first_job: Job::first(original, ToolVersion::current()),
                 };
                 (original.map(start), Outcome::NoSuchVideo)
             }

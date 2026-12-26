@@ -1,12 +1,13 @@
 mod jobs;
 mod processing;
+mod workers;
 
 use bytes::Bytes;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
     FailureDomain, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId, NodeState,
     Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId, WorkerId,
-    api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
+    api::{CheckInStatus, ClusterStatus, Health, NodeStatus, WorkerStatus},
 };
 
 use crate::{
@@ -236,6 +237,7 @@ impl From<ClusterStatus> for proto::ClusterStatus {
             epoch: status.epoch.get(),
             leader: status.leader.map(NodeId::get),
             nodes: status.nodes.into_iter().map(Into::into).collect(),
+            workers: status.workers.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -245,26 +247,49 @@ impl TryFrom<proto::ClusterStatus> for ClusterStatus {
 
     fn try_from(status: proto::ClusterStatus) -> Result<Self, Malformed> {
         let nodes = status.nodes.into_iter().map(NodeStatus::try_from);
-        Ok(Self::new(
-            Epoch::new(status.epoch),
-            status.leader.map(NodeId::new),
-            nodes.collect::<Result<_, _>>()?,
-        ))
+        let workers = status.workers.into_iter().map(WorkerStatus::try_from);
+        Ok(Self {
+            workers: workers.collect::<Result<_, _>>()?,
+            ..Self::new(
+                Epoch::new(status.epoch),
+                status.leader.map(NodeId::new),
+                nodes.collect::<Result<_, _>>()?,
+            )
+        })
+    }
+}
+
+impl From<Health> for proto::Health {
+    fn from(health: Health) -> Self {
+        match health {
+            Health::Responding => Self::Responding,
+            Health::NotResponding => Self::NotResponding,
+            Health::Unknown => Self::Unknown,
+            Health::Down => Self::Down,
+        }
+    }
+}
+
+impl TryFrom<proto::Health> for Health {
+    type Error = Malformed;
+
+    fn try_from(health: proto::Health) -> Result<Self, Malformed> {
+        Ok(match health {
+            proto::Health::Responding => Self::Responding,
+            proto::Health::NotResponding => Self::NotResponding,
+            proto::Health::Unknown => Self::Unknown,
+            proto::Health::Down => Self::Down,
+            proto::Health::Unspecified => return Err(Malformed::Missing("health")),
+        })
     }
 }
 
 impl From<NodeStatus> for proto::NodeStatus {
     fn from(node: NodeStatus) -> Self {
-        let health = match node.health {
-            Health::Responding => proto::Health::Responding,
-            Health::NotResponding => proto::Health::NotResponding,
-            Health::Unknown => proto::Health::Unknown,
-            Health::Down => proto::Health::Down,
-        };
         Self {
             id: node.id.get(),
             address: node.address,
-            health: health.into(),
+            health: proto::Health::from(node.health).into(),
             last_check_in: node.last_check_in.map(|last| proto::CheckInStatus {
                 millis_ago: last.millis_ago,
                 chunks: last.chunks,
@@ -281,17 +306,10 @@ impl TryFrom<proto::NodeStatus> for NodeStatus {
     type Error = Malformed;
 
     fn try_from(node: proto::NodeStatus) -> Result<Self, Malformed> {
-        let health = match node.health() {
-            proto::Health::Responding => Health::Responding,
-            proto::Health::NotResponding => Health::NotResponding,
-            proto::Health::Unknown => Health::Unknown,
-            proto::Health::Down => Health::Down,
-            proto::Health::Unspecified => return Err(Malformed::Missing("health")),
-        };
         Ok(Self {
             id: NodeId::new(node.id),
+            health: node.health().try_into()?,
             address: node.address,
-            health,
             last_check_in: node.last_check_in.map(|last| CheckInStatus {
                 millis_ago: last.millis_ago,
                 chunks: last.chunks,
@@ -439,6 +457,7 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::ClusterMapUpdated(epoch) => Self::ClusterMapUpdated(epoch.get()),
             Outcome::WrongEpoch(epoch) => Self::WrongEpoch(epoch.get()),
             Outcome::ProcessingStarted => Self::ProcessingStarted(proto::ProcessingStarted {}),
+            Outcome::JobsRenewed => Self::JobsRenewed(proto::JobsRenewed {}),
             Outcome::LeaseGranted(token) => Self::LeaseGranted(token.get()),
             Outcome::LeaseRefused => Self::LeaseRefused(proto::LeaseRefused {}),
             Outcome::JobCompleted => Self::JobCompleted(proto::JobCompleted {}),
@@ -467,6 +486,7 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
             propose_reply::Outcome::ProcessingStarted(proto::ProcessingStarted {}) => {
                 Self::ProcessingStarted
             }
+            propose_reply::Outcome::JobsRenewed(proto::JobsRenewed {}) => Self::JobsRenewed,
             propose_reply::Outcome::LeaseGranted(token) => {
                 Self::LeaseGranted(LeaseToken::new(token))
             }
@@ -500,6 +520,7 @@ mod tests {
             Outcome::ClusterMapUpdated(Epoch::new(4)),
             Outcome::WrongEpoch(Epoch::new(5)),
             Outcome::ProcessingStarted,
+            Outcome::JobsRenewed,
             Outcome::LeaseGranted(LeaseToken::new(6)),
             Outcome::LeaseRefused,
             Outcome::JobCompleted,

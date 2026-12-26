@@ -52,7 +52,7 @@ fn original(video: u8) -> Object {
 }
 
 fn first_job(video: u8) -> Job {
-    Job::first(original(video).id())
+    Job::first(original(video).id(), ToolVersion::current())
 }
 
 fn commit(upload: u8, video: u8) -> Command {
@@ -459,7 +459,7 @@ fn a_log_and_a_snapshot_from_milestone_3_still_load() {
     assert_eq!(state.unprocessed(), Some(shared));
     let start = Command::StartProcessing {
         original: shared,
-        first_job: Job::first(shared),
+        first_job: Job::first(shared, ToolVersion::current()),
     };
     let entry = entry(99, state.now(), start);
     assert_eq!(apply(&mut state, entry), Outcome::ProcessingStarted);

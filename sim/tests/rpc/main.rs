@@ -203,7 +203,12 @@ impl LiveLists for Silent {
 }
 
 impl Jobs for Silent {
-    fn keep_leases(&self, _: WorkerId, _: BTreeSet<LeaseToken>) -> Reply<'_, BTreeSet<LeaseToken>> {
+    fn keep_leases(
+        &self,
+        _: WorkerId,
+        _: ToolVersion,
+        _: BTreeSet<LeaseToken>,
+    ) -> Reply<'_, BTreeSet<LeaseToken>> {
         Box::pin(pending())
     }
 

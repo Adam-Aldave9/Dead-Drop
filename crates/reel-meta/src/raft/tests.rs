@@ -110,7 +110,14 @@ struct Node {
 }
 
 impl Node {
-    fn start(number: u64, folder: &TempDir, listen: &str, nodes: Addresses, every: u64) -> Self {
+    fn start(
+        number: u64,
+        folder: &TempDir,
+        listen: &str,
+        nodes: Addresses,
+        every: u64,
+        silence: SilenceLimits,
+    ) -> Self {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -120,7 +127,7 @@ impl Node {
             node_id: NodeId::new(number),
             nodes,
             snapshot_every: every,
-            silence: SilenceLimits::default(),
+            silence,
             garbage: GarbageLimits::default(),
         };
         let listen: SocketAddr = listen.parse().unwrap();
@@ -141,6 +148,8 @@ impl Node {
             tokio::spawn(async move { creator.create_group().await.unwrap() });
             let leader = Arc::clone(&metadata);
             tokio::spawn(async move { leader.process_older_videos().await });
+            let leader = Arc::clone(&metadata);
+            tokio::spawn(async move { leader.end_lost_leases().await });
             let group = Arc::new(GroupMetadata::new(Arc::clone(&metadata)).unwrap());
             let (member, profile) = (Arc::clone(&group), profile(number, listen));
             tokio::spawn(async move {
@@ -216,6 +225,7 @@ struct Cluster {
     folders: BTreeMap<u64, TempDir>,
     running: BTreeMap<u64, Node>,
     snapshot_every: u64,
+    silence: SilenceLimits,
 }
 
 impl Cluster {
@@ -233,6 +243,7 @@ impl Cluster {
                 .into(),
             running: BTreeMap::new(),
             snapshot_every,
+            silence: SilenceLimits::default(),
             env,
             runtime,
         }
@@ -264,7 +275,8 @@ impl Cluster {
             let folder = &self.folders[&number];
             let addresses = self.addresses.clone();
             let listen = self.address(number);
-            let node = Node::start(number, folder, listen, addresses, self.snapshot_every);
+            let every = self.snapshot_every;
+            let node = Node::start(number, folder, listen, addresses, every, self.silence);
             assert!(self.running.insert(number, node).is_none());
         }
     }
@@ -356,7 +368,7 @@ impl Cluster {
     fn all_know_jobs(&self) {
         self.wait("every node is on the map", |cluster| {
             let leader = &cluster.running[&cluster.leader()];
-            leader.metadata.all_know(CommandSet::JOBS).then_some(())
+            leader.metadata.all_know(CommandSet::NEWEST).then_some(())
         });
     }
 
@@ -535,7 +547,8 @@ fn no_group_is_created_with_an_address_that_leads_elsewhere() {
     cluster.start([1, 3]);
     let (folder, nodes) = (tempfile::tempdir().unwrap(), cluster.addresses.clone());
     let elsewhere = cluster.free_address();
-    let twin = Node::start(1, &folder, &elsewhere, nodes, RARELY);
+    let silence = SilenceLimits::default();
+    let twin = Node::start(1, &folder, &elsewhere, nodes, RARELY, silence);
     let reason = "the address of node 1 leads to another node";
     assert_eq!(twin.obstacle(), reason);
 }
@@ -750,8 +763,9 @@ fn a_node_that_does_not_lead_refuses_what_other_nodes_ask() {
             let follower = RemoteMetadata::new(cluster.env.clone(), address).unwrap();
             let change = Metadata::propose(&follower, request_id(1), Change::OpenUpload);
             let worker = WorkerId::from_bytes([1; 16]);
-            let job = Jobs::ask(&follower, request_id(2), worker, ToolVersion::current());
-            let leases = Jobs::keep_leases(&follower, worker, BTreeSet::new());
+            let tool = ToolVersion::current();
+            let job = Jobs::ask(&follower, request_id(2), worker, tool.clone());
+            let leases = Jobs::keep_leases(&follower, worker, tool, BTreeSet::new());
             (change.await.err(), job.await.err(), leases.await.err())
         });
         let refused = <[_; 3]>::from(refused);
@@ -895,6 +909,62 @@ fn jobs_wait_until_every_metadata_node_knows_them() {
     let state = cluster.settle();
     assert!(state.processing(next).is_some());
     assert_eq!(state.jobs().count(), 2);
+}
+
+/// The same goes for the command that renews jobs.
+#[test]
+fn jobs_are_renewed_once_every_metadata_node_knows_the_command() {
+    let mut cluster = Cluster::new(RARELY);
+    let lease_over = Duration::from_secs(1);
+    cluster.silence = SilenceLimits::default().with_leases_over_after(lease_over);
+    cluster.start(NODES);
+    cluster.all_know_jobs();
+    let old = cluster.follower();
+    let old_id = NodeId::new(old);
+    cluster.kill(old);
+    let map = cluster.running[&cluster.leader()].map();
+    let node = MapNode {
+        commands: CommandSet::JOBS,
+        ..map.nodes[&old_id].clone()
+    };
+    let set_node = Command::UpdateClusterMap {
+        epoch: map.epoch,
+        change: MapChange::SetNode {
+            node_id: old_id,
+            node,
+        },
+    };
+    let updated = Outcome::ClusterMapUpdated(map.epoch.next());
+    assert_eq!(cluster.write(1, &set_node), updated);
+
+    let upload = cluster.open_upload(2);
+    cluster.commit_video(3, &upload, 1);
+    let first = |state: &State| state.jobs().next().unwrap().job.clone();
+    let job = first(&cluster.settle());
+    let older = Job::first(job.original, ToolVersion::new("older tools"));
+    let make_older = Command::RenewJobs {
+        tool: older.tool.clone(),
+        jobs: [(job.id, older.id)].into(),
+    };
+    assert_eq!(cluster.write(4, &make_older), Outcome::JobsRenewed);
+
+    // A worker with the tools of the nodes stays in touch.
+    let look = |cluster: &Cluster| {
+        let leader = &cluster.running[&cluster.leader()];
+        let worker = WorkerId::from_bytes([1; 16]);
+        let word = Jobs::keep_leases(&*leader.metadata, worker, job.tool.clone(), BTreeSet::new());
+        let _ = leader.runtime.block_on(word);
+        cluster.pause(Duration::from_millis(100));
+        first(&leader.state())
+    };
+    for _ in 0..40 {
+        assert_eq!(look(&cluster), older);
+    }
+    cluster.start([old]);
+    cluster.wait("the job is renewed", |cluster| {
+        (look(cluster) == job).then_some(())
+    });
+    assert_eq!(first(&cluster.settle()), job);
 }
 
 #[test]

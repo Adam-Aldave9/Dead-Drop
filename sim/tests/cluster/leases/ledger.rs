@@ -44,6 +44,8 @@ pub struct Counts {
     pub helped: u32,
     /// Results that came with a token that was over.
     pub late: u32,
+    /// Waiting jobs that newer tools got.
+    pub renewed: u32,
 }
 
 impl Ledger {
@@ -150,13 +152,26 @@ impl Ledger {
             } => {
                 let lease = self.live.remove(&token);
                 let was_live = lease.is_some_and(|lease| lease.job == job_id);
-                assert_eq!(was_live, outcome != Outcome::LeaseOver, "{token}");
+                let is_over = outcome == Outcome::LeaseOver;
+                assert!(
+                    was_live != is_over,
+                    "rule 3: the token {token} of {job_id} is live: {was_live}, but got {outcome:?}"
+                );
                 if was_live {
                     *match reason {
                         RequeueReason::Failed(_) => &mut self.counts.failed,
                         RequeueReason::Lost => &mut self.counts.lost,
                         RequeueReason::Stopped => &mut self.counts.stopped,
                     } += 1;
+                }
+            }
+            Command::RenewJobs { jobs, .. } => {
+                for (old, new) in jobs {
+                    if let Some(original) = self.originals.get(&old) {
+                        self.originals.insert(new, *original);
+                    }
+                    let is_leased = self.live.values().any(|lease| lease.job == old);
+                    self.counts.renewed += u32::from(!is_leased);
                 }
             }
             Command::OpenUpload { .. } | Command::UpdateClusterMap { .. } => {}
@@ -194,6 +209,7 @@ impl Add for Counts {
             failed: self.failed + other.failed,
             helped: self.helped + other.helped,
             late: self.late + other.late,
+            renewed: self.renewed + other.renewed,
         }
     }
 }
@@ -207,8 +223,9 @@ impl Counts {
             failed,
             helped,
             late,
+            renewed,
         } = self;
-        let mut counts = [done, lost, stopped, failed, helped, late].into_iter();
+        let mut counts = [done, lost, stopped, failed, helped, late, renewed].into_iter();
         counts.all(|count| count > limit)
     }
 }

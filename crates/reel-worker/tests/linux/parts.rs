@@ -3,7 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use reel_env::Env;
-use reel_types::{Job, Object, Part, Plan, Task, Timing};
+use reel_types::{Job, Object, Part, Plan, Task, Timing, ToolVersion};
 use reel_worker::{EncodedFiles, Ffmpeg, MediaTools, ToolOutput};
 use tokio::task::JoinSet;
 
@@ -32,7 +32,13 @@ fn read(path: &Path) -> Vec<u8> {
 async fn process(file: &[u8]) -> (Plan, Vec<Encoded>) {
     let (stored, original) = Stored::with(file);
     let ffmpeg = Ffmpeg::open(Env::real(), Arc::new(stored)).await.unwrap();
-    let ToolOutput::Planned(plan) = run(&ffmpeg, &Job::first(original.id()), &original).await.0
+    let ToolOutput::Planned(plan) = run(
+        &ffmpeg,
+        &Job::first(original.id(), ToolVersion::current()),
+        &original,
+    )
+    .await
+    .0
     else {
         panic!("not planned");
     };
@@ -257,7 +263,12 @@ async fn a_file_that_ends_too_early_fails() {
     // The index is at the start, so the probe notices nothing.
     let (stored, original) = Stored::with(&file[..file.len() * 2 / 3]);
     let ffmpeg = Ffmpeg::open(Env::real(), Arc::new(stored)).await.unwrap();
-    let (output, _) = run(&ffmpeg, &Job::first(original.id()), &original).await;
+    let (output, _) = run(
+        &ffmpeg,
+        &Job::first(original.id(), ToolVersion::current()),
+        &original,
+    )
+    .await;
     let ToolOutput::Planned(plan) = output else {
         panic!("{output:?}");
     };

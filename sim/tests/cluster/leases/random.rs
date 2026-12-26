@@ -12,8 +12,9 @@ use std::{
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode, body::Bytes};
 use reel_env::{Env, sim::SimDisk};
-use reel_meta::State;
+use reel_meta::{JobState, QueuedJob, State};
 use reel_sim::{
+    CrashKind,
     dice::Dice,
     millis,
     runs::{self, Run},
@@ -21,20 +22,21 @@ use reel_sim::{
 };
 use reel_storage::Deletion;
 use reel_types::{
-    Change, ChunkId, Object, ObjectId, Planned, Progress, Quality, RequestId, VideoId,
+    Change, ChunkId, NodeId, Object, ObjectId, Planned, Progress, Quality, RequestId, ToolVersion,
+    VideoId,
     api::{VideoDetails, VideoInfo},
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    fake_tools::{Expected, Fate, Fates, Made, bytes_at, chunks_made_from, encoded},
+    fake_tools::{Expected, Fate, Fates, Made, bytes_at, chunks_made_from, is_made_from, older},
     ledger::Counts,
     workers::{Number, Tools, Trouble, Workers},
 };
 use crate::{
-    faults::{self, Event, Fault, LAST},
+    faults::{self, Crash, Event, Fault, LAST},
     gateway::{HTTP_PORT, PART},
-    nodes::{Cluster, FIVE, Node, Running, Sweeping, host},
+    nodes::{Cluster, FIVE, NODES, Node, Running, Sweeping, host},
     repair::{SOON, chunks_of},
     sweep::{
         HOUR,
@@ -47,6 +49,8 @@ pub const MAIN_TEST: &str = "leases::random::every_video_is_made_whoever_fails";
 
 /// Few, so that the same one often comes back after its video was deleted.
 const FILES: u64 = 5;
+/// Fewer, because each tool makes chunks of its own from them.
+const FILES_WITH_UPDATES: u64 = 3;
 const WORKERS: Number = 3;
 /// Short enough for a worker to be away for longer.
 pub const LEASE_OVER: Duration = Duration::from_secs(6);
@@ -64,13 +68,28 @@ enum Happening {
         worker: Number,
         trouble: Trouble,
     },
+    /// It starts again after this long, and is then built for the newest tools.
+    Update {
+        #[serde(with = "millis")]
+        at: Duration,
+        update: Updated,
+        #[serde(with = "millis")]
+        down: Duration,
+    },
     Node(Fault),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Updated {
+    Node(NodeId),
+    Worker(Number),
 }
 
 impl Happening {
     fn at(&self) -> Duration {
         match self {
-            Self::Worker { at, .. } => *at,
+            Self::Worker { at, .. } | Self::Update { at, .. } => *at,
             Self::Node(fault) => fault.at,
         }
     }
@@ -78,13 +97,14 @@ impl Happening {
     fn end(&self) -> Duration {
         match self {
             Self::Worker { at, trouble, .. } => *at + trouble.lasts(),
+            Self::Update { at, down, .. } => *at + *down,
             Self::Node(fault) => fault.end(),
         }
     }
 }
 
 /// What can happen to five nodes, and to the workers on top of it. In half of the runs hours go by,
-/// which ends every lease.
+/// which ends every lease, and half of them begin with older tools and update everything one by one.
 fn draw(seed: u64) -> Vec<Happening> {
     let dice = Dice::new(seed.rotate_left(12));
     let mut faults = if dice.percent(66) {
@@ -110,6 +130,25 @@ fn draw(seed: u64) -> Vec<Happening> {
         });
         at += dice.millis(200..5_000);
     }
+    let dice = Dice::new(seed.rotate_left(28));
+    if dice.percent(50) {
+        // Often one node still has the older tools while the others renew jobs.
+        let last = dice.percent(50).then(|| Updated::Node(*dice.pick(&NODES)));
+        let nodes = NODES.into_iter().map(Updated::Node);
+        let updates = nodes.chain((0..WORKERS).map(Updated::Worker));
+        all.extend(updates.map(|update| {
+            let at = match last {
+                Some(last) if last == update => 10_000..20_000,
+                Some(_) => 1_000..4_000,
+                None => 1_000..20_000,
+            };
+            Happening::Update {
+                at: dice.millis(at),
+                update,
+                down: dice.millis(0..2_000),
+            }
+        }));
+    }
     all.sort_by_key(Happening::at);
     all
 }
@@ -131,11 +170,14 @@ pub fn object_of(data: &[u8]) -> Object {
     Object::new(data.len() as u64, PART, chunks_of(data).collect()).unwrap()
 }
 
-/// Of these files and of everything that can be made of them.
-pub fn all_chunks(files: impl IntoIterator<Item = Vec<u8>>) -> BTreeSet<ChunkId> {
+/// Of these files and of everything that these tools can make of them.
+pub fn all_chunks(
+    files: impl IntoIterator<Item = Vec<u8>>,
+    tools: &[ToolVersion],
+) -> BTreeSet<ChunkId> {
     let chunks = files.into_iter().flat_map(|data| {
         let object = object_of(&data);
-        let made = chunks_made_from(object.id());
+        let made = chunks_made_from(object.id(), tools);
         made.into_iter().chain(object.chunks().to_vec())
     });
     chunks.collect()
@@ -204,7 +246,7 @@ pub async fn watch(env: &Env, video: VideoId, original: ObjectId, quality: Quali
     let gateways = gateways.join(",").parse().unwrap();
     let wrong = Mutex::new(Vec::new());
     let received = |path: &str, data: &Bytes| {
-        if *data != bytes_at(original, path) {
+        if !bytes_at(original, path).contains(data) {
             let mut wrong = wrong.lock().unwrap_or_else(PoisonError::into_inner);
             wrong.push(path.to_owned());
         }
@@ -228,7 +270,14 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
         longest_wait: Duration::from_millis(*dice.pick(&[0, 4, 40])),
         ..Sweeping::default()
     };
-    let all = all_chunks((0..FILES).map(data_of));
+    let is_update = |happening: &Happening| matches!(happening, Happening::Update { .. });
+    let is_updated = run.faults.iter().any(is_update);
+    let (files, tools) = if is_updated {
+        (FILES_WITH_UPDATES, vec![older(), ToolVersion::current()])
+    } else {
+        (FILES, vec![ToolVersion::current()])
+    };
+    let all = all_chunks((0..files).map(data_of), &tools);
     let silence = crate::short_silence().with_leases_over_after(LEASE_OVER);
     let mut cluster =
         Cluster::start_sweeping(&mut sim, run.seed, FIVE, silence, sweeping, all.clone());
@@ -242,11 +291,19 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
         failures: *dice.pick(&[0, 10, 30]),
     };
     cluster.workers = Some(Workers::start(&mut sim, run.seed, WORKERS, tools));
+    if is_updated {
+        for node in &cluster.nodes {
+            node.tool.replace(older());
+        }
+        for worker in &cluster.workers.as_ref().unwrap().hosts {
+            worker.tool.replace(older());
+        }
+    }
     let fewest = cluster.copies.as_ref().unwrap().fewest();
 
     let loses_a_disk = run.faults.iter().any(|happening| match happening {
         Happening::Node(fault) => matches!(fault.event, Event::ChangeDisk { .. }),
-        Happening::Worker { .. } => false,
+        Happening::Worker { .. } | Happening::Update { .. } => false,
     });
     let safe = if loses_a_disk { 1 } else { 2 };
     let end = run.faults.iter().map(Happening::end).max();
@@ -262,7 +319,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
                     gateway: FIVE[0],
                 },
                 nodes: cluster.nodes.clone(),
-                files: FILES,
+                files,
                 uploaded: Rc::clone(&uploaded),
             },
             watched: Rc::clone(&watched),
@@ -298,6 +355,22 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
                     let workers = cluster.workers.as_mut().unwrap();
                     workers.inject(&mut sim, &cluster.nodes, *worker, *trouble);
                 }
+                Happening::Update { update, down, .. } => match *update {
+                    Updated::Node(node) => {
+                        cluster.node(node).tool.replace(ToolVersion::current());
+                        let crash = Crash {
+                            kind: CrashKind::Kill,
+                            down: *down,
+                        };
+                        cluster.crash(&mut sim, &cluster.node(node), crash);
+                    }
+                    Updated::Worker(number) => {
+                        let workers = cluster.workers.as_mut().unwrap();
+                        workers.hosts[number].tool.replace(ToolVersion::current());
+                        let restart = Trouble::Kill(*down);
+                        workers.inject(&mut sim, &cluster.nodes, number, restart);
+                    }
+                },
                 Happening::Node(fault) => drop(cluster.inject(&mut sim, fault)),
             }
         }
@@ -325,11 +398,8 @@ async fn check_the_videos(
 ) {
     let start = env.clock.instant();
     let state = loop {
-        if let Some(state) = nodes
-            .iter()
-            .filter(|node| node.leads())
-            .find_map(|node| node.state())
-        {
+        let mut leaders = nodes.iter().filter(|node| node.leads());
+        if let Some((now, state)) = leaders.find_map(|node| Some((node.now(), node.state()?))) {
             if let Some(video) = unfairly_failed(&state, fates) {
                 let request_id = RequestId::from_bytes(env.random_bytes());
                 let change = Change::StartProcessing { video_id: video };
@@ -340,10 +410,13 @@ async fn check_the_videos(
             if state.jobs().next().is_none() && state.unprocessed().is_none() {
                 break state;
             }
-            if state
-                .jobs()
-                .all(|queued| queued.state.leases().next().is_none())
-            {
+            let waits = |queued: &QueuedJob| match queued.state {
+                JobState::Waiting { not_before } => Some(not_before > now),
+                JobState::Running { .. } => None,
+            };
+            let waits: Option<Vec<_>> = state.jobs().map(waits).collect();
+            // A leader takes each jump for a pause, so only if a job has to wait.
+            if waits.is_some_and(|waits| waits.contains(&true)) {
                 nodes.iter().for_each(|node| node.pass_time(LONGEST_WAIT));
             }
         }
@@ -398,10 +471,18 @@ fn check_what_was_made(made: &Made, planned: &Planned) {
     if let Some(newest) = newest {
         assert_eq!(newest.has_sound, made.sound.is_some());
     }
-    assert_eq!(planned.sound, made.sound.as_ref().map(encoded));
+    match (&made.sound, &planned.sound) {
+        (Some(job), Some(sound)) => assert!(is_made_from(job, sound), "the sound"),
+        (expected, sound) => assert_eq!(expected.is_some(), sound.is_some()),
+    }
     for (quality, jobs) in &made.qualities {
-        let parts = planned.parts[quality].values().cloned();
-        assert!(parts.eq(jobs.iter().map(encoded)), "{quality}");
+        let parts = &planned.parts[quality];
+        assert!(parts.keys().copied().eq(0..jobs.len() as u32), "{quality}");
+        let mut parts = jobs.iter().zip(parts.values());
+        assert!(
+            parts.all(|(job, part)| is_made_from(job, part)),
+            "{quality}"
+        );
     }
 }
 
@@ -450,6 +531,7 @@ fn hours_and_failures_are_drawn_often_enough() {
     let drawn: Vec<_> = (0..200).flat_map(draw).collect();
     let is_long = |happening: &&Happening| match happening {
         Happening::Worker { trouble, .. } => trouble.lasts() > LEASE_OVER,
+        Happening::Update { .. } => false,
         Happening::Node(fault) => matches!(fault.event, Event::PassTime(time) if time > HOUR * 24),
     };
     let long = drawn.iter().filter(is_long).count();

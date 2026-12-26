@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use reel_types::{
     Encoded, FailedJob, Job, JobId, JobOutput, LeaseToken, LogPosition, MOST_JOBS, ObjectId,
-    Outcome, Plan, Planned, Processing, Progress, Quality, RequeueReason, Task, Timestamp, Version,
-    WorkerId,
+    Outcome, Plan, Planned, Processing, Progress, Quality, RequeueReason, Task, Timestamp,
+    ToolVersion, Version, WorkerId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +161,30 @@ impl Work {
         true
     }
 
+    /// A job keeps its place in the queue. With other tools, its earlier failures say nothing.
+    pub(super) fn renew(&mut self, tool: &ToolVersion, jobs: BTreeMap<JobId, JobId>) {
+        for (old, new) in jobs {
+            let is_waiting = self
+                .queue
+                .get(&old)
+                .is_some_and(|queued| match queued.state {
+                    JobState::Waiting { .. } => true,
+                    JobState::Running { .. } => false,
+                });
+            if is_waiting
+                && !self.queue.contains_key(&new)
+                && let Some(QueuedJob { job, since, .. }) = self.queue.remove(&old)
+            {
+                let job = Job {
+                    id: new,
+                    tool: tool.clone(),
+                    ..job
+                };
+                self.enqueue(since, job);
+            }
+        }
+    }
+
     /// For an original that no video uses any more.
     pub(super) fn forget(&mut self, original: ObjectId) {
         self.records.remove(&original);
@@ -263,6 +287,15 @@ impl Work {
             let running = queued.state.leases().count() as u64;
             let before = u64::from(queued.failures) + u64::from(queued.losses) + running;
             self.last_token = LeaseToken::new(before);
+        }
+    }
+
+    #[cfg(feature = "sim")]
+    pub(super) fn end_leases_of(&mut self, job_id: JobId) {
+        if let Some(queued) = self.queue.get_mut(&job_id) {
+            queued.state = JobState::Waiting {
+                not_before: Timestamp::default(),
+            };
         }
     }
 

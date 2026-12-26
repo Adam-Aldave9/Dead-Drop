@@ -10,6 +10,8 @@ use openraft::{
     storage::{EntryResponder, RaftStateMachine},
     type_config::alias::StoredMembershipOf,
 };
+#[cfg(feature = "sim")]
+use reel_types::ToolVersion;
 use reel_types::{LogPosition, Outcome};
 
 #[cfg(feature = "sim")]
@@ -27,6 +29,8 @@ pub struct StateMachine {
     applied: Arc<RwLock<Applied>>,
     #[cfg(feature = "sim")]
     pub(super) history: Option<History>,
+    #[cfg(feature = "sim")]
+    pub(super) tool: ToolVersion,
 }
 
 #[derive(Clone, Default)]
@@ -64,6 +68,8 @@ impl StateMachine {
             applied: Arc::default(),
             #[cfg(feature = "sim")]
             history: None,
+            #[cfg(feature = "sim")]
+            tool: ToolVersion::current(),
         }
     }
 
@@ -84,7 +90,7 @@ impl StateMachine {
         if let Some(mistake) = self.disk.mistake
             && let EntryPayload::Normal(entry) = &mut entry.payload
         {
-            mistake.plant(&mut self.applied_mut().state, entry);
+            mistake.plant(&mut self.applied_mut().state, entry, &self.tool);
         }
         (entry, written)
     }

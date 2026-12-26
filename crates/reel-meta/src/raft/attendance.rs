@@ -47,13 +47,17 @@ impl SilenceLimits {
     }
 
     /// So that a simulation need not wait for the usual time.
-    #[cfg(feature = "sim")]
+    #[cfg(any(test, feature = "sim"))]
     #[must_use]
     pub fn with_leases_over_after(self, lease_over_after: Duration) -> Self {
         Self {
             lease_over_after,
             ..self
         }
+    }
+
+    pub(super) fn suspect_after(&self) -> Duration {
+        self.suspect_after
     }
 
     /// After this, a worker loses its jobs.

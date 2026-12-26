@@ -15,6 +15,9 @@ const SETTINGS = {
   // hls.js treats the first as a minimum, and may hold minutes without the second.
   maxBufferLength: BUFFER_SECONDS,
   maxMaxBufferLength: BUFFER_SECONDS,
+  // hls.js weighs a segment by its download time. With its 3 and 9 seconds, the player reacts too late.
+  abrEwmaFastVoD: 1,
+  abrEwmaSlowVoD: 3,
   manifestLoadPolicy: retryUpTo(MOST_RETRIES_OF_THE_FIRST_REQUEST),
   playlistLoadPolicy: retryUpTo(MOST_RETRIES),
   fragLoadPolicy: retryUpTo(MOST_RETRIES),

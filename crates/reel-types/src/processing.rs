@@ -247,9 +247,9 @@ pub enum Task {
 }
 
 impl Job {
-    /// The one that plans the others, for the tools of this build of Reel.
-    pub fn first(original: ObjectId) -> Self {
-        Self::new(original, ToolVersion::current(), Task::Probe)
+    /// The one that plans the others.
+    pub fn first(original: ObjectId, tool: ToolVersion) -> Self {
+        Self::new(original, tool, Task::Probe)
     }
 
     pub fn new(original: ObjectId, tool: ToolVersion, task: Task) -> Self {

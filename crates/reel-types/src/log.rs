@@ -1,10 +1,10 @@
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Epoch, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object, ObjectId, RequestId, Timestamp,
-    UploadId, VideoId, WorkerId,
+    ToolVersion, UploadId, VideoId, WorkerId,
 };
 
 /// One line of the metadata log.
@@ -69,6 +69,12 @@ pub enum Command {
     StartProcessing {
         original: ObjectId,
         first_job: Job,
+    },
+    /// Gives jobs that wait for older tools to these ones. Skips those that have a lease or are gone.
+    RenewJobs {
+        tool: ToolVersion,
+        /// The new ID of each job.
+        jobs: BTreeMap<JobId, JobId>,
     },
     UpdateClusterMap {
         /// The map that the change was based on. With any other, nothing changes.

@@ -1,6 +1,7 @@
 //! Workers with fake tools make HLS of the videos, while nodes and workers fail.
 
 mod fake_tools;
+mod heat;
 mod ledger;
 mod random;
 mod scripted;

@@ -71,6 +71,10 @@ impl Known {
             self.map.current()
         };
         let mut homes = rank(chunk, &map.nodes);
+        #[cfg(feature = "sim")]
+        let mistake = self
+            .mistake
+            .map(|mistake| mistake.about(self.node, self.list.homes(chunk), &mut homes));
         homes.truncate(self.list.homes(chunk).count());
         let knowledge = Knowledge {
             node: self.node,
@@ -84,7 +88,7 @@ impl Known {
             answers,
         };
         #[cfg(feature = "sim")]
-        if let Some(mistake) = self.mistake {
+        if let Some(mistake) = mistake {
             return mistake.decide(&knowledge, &self.limits);
         }
         decide(&knowledge, &self.limits)

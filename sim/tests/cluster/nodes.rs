@@ -997,7 +997,11 @@ impl Cluster {
     /// Call this after every step.
     pub fn watch(&mut self, sim: &mut Sim<'_>) {
         if let Some(copies) = &mut self.copies {
-            copies.step(sim.elapsed(), &self.nodes);
+            let mut nodes = self.nodes.iter();
+            let is_down = |node: &Rc<Node>| node.store.borrow().is_none();
+            let any_down = nodes.any(|node| is_down(node) && !self.absent.contains(&node.id));
+            let is_in_trouble = any_down || !self.cut_links.is_empty();
+            copies.step(sim.elapsed(), &self.nodes, is_in_trouble);
         }
         match (&mut self.workers, &self.all_events) {
             (Some(workers), _) => workers.step(sim, &self.nodes),

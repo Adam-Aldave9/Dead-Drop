@@ -8,6 +8,7 @@ pub use random::MAIN_TEST;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
+    ops::Add,
     rc::Rc,
     time::Duration,
 };
@@ -40,6 +41,15 @@ pub struct Copies {
     steps: u64,
     fewest: Rc<Cell<u32>>,
     deleted: Rc<Cell<Deleted>>,
+    /// Those of the hot videos.
+    hot: u128,
+    /// Those that were hot before.
+    cooled: u128,
+    /// Those of them that have lost a copy since then.
+    shrunk: u128,
+    /// The hot ones that five nodes have.
+    complete: u128,
+    extra: Rc<Cell<Extra>>,
 }
 
 /// Those of every original, and of everything that was made of it.
@@ -52,6 +62,52 @@ pub fn live_chunks(state: &State) -> BTreeSet<ChunkId> {
         original.chain(made.unwrap_or_default())
     });
     live.collect()
+}
+
+/// Those that should have five copies.
+pub fn hot_chunks(state: &State) -> BTreeSet<ChunkId> {
+    let made = state.hot_processing().into_values().flatten();
+    made.flat_map(|made| made.chunks().collect::<Vec<_>>())
+        .collect()
+}
+
+/// What has happened to the extra copies of hot videos so far.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extra {
+    /// How often five nodes had a hot chunk that fewer had before.
+    pub complete: u32,
+    /// How many copies went after their video had cooled.
+    pub deleted: u32,
+    /// Those of them that went while another node was down or cut off.
+    pub deleted_in_trouble: u32,
+    /// How often a video became hot when only some of its extra copies were gone.
+    pub hot_again: u32,
+}
+
+impl Extra {
+    pub fn are_all_above(self, limit: u32) -> bool {
+        let Self {
+            complete,
+            deleted,
+            deleted_in_trouble,
+            hot_again,
+        } = self;
+        let mut counts = [complete, deleted, deleted_in_trouble, hot_again].into_iter();
+        counts.all(|count| count > limit)
+    }
+}
+
+impl Add for Extra {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            complete: self.complete + other.complete,
+            deleted: self.deleted + other.deleted,
+            deleted_in_trouble: self.deleted_in_trouble + other.deleted_in_trouble,
+            hot_again: self.hot_again + other.hot_again,
+        }
+    }
 }
 
 /// How many copies the nodes have deleted so far.
@@ -77,6 +133,11 @@ impl Copies {
             steps: 0,
             fewest: Rc::new(Cell::new(u32::MAX)),
             deleted: Rc::default(),
+            hot: 0,
+            cooled: 0,
+            shrunk: 0,
+            complete: 0,
+            extra: Rc::default(),
         }
     }
 
@@ -87,6 +148,10 @@ impl Copies {
 
     pub fn deleted(&self) -> Rc<Cell<Deleted>> {
         Rc::clone(&self.deleted)
+    }
+
+    pub fn extra(&self) -> Rc<Cell<Extra>> {
+        Rc::clone(&self.extra)
     }
 
     /// The client sets this while it uploads.
@@ -124,8 +189,8 @@ impl Copies {
 
     /// The chunks that at least so many nodes have.
     fn on_nodes(&self, count: usize) -> u128 {
-        // The chunks that at least 0, 1, 2 and 3 of the nodes so far have.
-        let mut on = [u128::MAX, 0, 0, 0];
+        // The chunks that at least 0, 1, 2 and up to 5 of the nodes so far have.
+        let mut on = [u128::MAX, 0, 0, 0, 0, 0];
         for stored in self.stored.values() {
             for more in (1..on.len()).rev() {
                 on[more] |= on[more - 1] & stored;
@@ -140,16 +205,18 @@ impl Copies {
         self.damaged.remove(&node);
     }
 
-    /// Call this after every step.
-    pub fn step(&mut self, now: Duration, nodes: &[Rc<Node>]) {
+    /// Call this after every step. `is_in_trouble` says whether a node is down or cut off.
+    pub fn step(&mut self, now: Duration, nodes: &[Rc<Node>], is_in_trouble: bool) {
         self.steps += 1;
         if self.steps.is_multiple_of(STEPS_PER_LOOK) {
-            self.count(now, nodes);
+            let gone = self.count(now, nodes);
+            self.count_extra(&gone, is_in_trouble);
         }
     }
 
-    /// Call this before a node dies.
-    pub fn count(&mut self, now: Duration, nodes: &[Rc<Node>]) {
+    /// Call this before a node dies. Returns what each node has deleted.
+    pub fn count(&mut self, now: Duration, nodes: &[Rc<Node>]) -> Vec<u128> {
+        let mut all_gone = Vec::new();
         for node in nodes {
             if let Some(store) = node.store() {
                 let damaged = node.damaged_chunks();
@@ -162,6 +229,7 @@ impl Copies {
                 deleted.unneeded += (gone & !self.live).count_ones();
                 deleted.moved += (gone & self.live).count_ones();
                 self.deleted.set(deleted);
+                all_gone.push(gone);
             }
         }
         for state in nodes.iter().filter_map(|node| node.state()) {
@@ -169,6 +237,8 @@ impl Copies {
                 self.version = state.last_video_change();
                 let live = live_chunks(&state);
                 self.live = self.bits(|id| live.contains(id));
+                let hot = hot_chunks(&state);
+                self.set_hot(self.bits(|id| hot.contains(id)));
             }
         }
         let (live, on_three) = (self.live, self.on_nodes(3));
@@ -192,6 +262,35 @@ impl Copies {
         if let Some(fewest) = copies.min() {
             self.fewest.set(self.fewest.get().min(fewest));
         }
+        all_gone
+    }
+
+    fn set_hot(&mut self, hot: u128) {
+        let new = hot & !self.hot;
+        if new & self.shrunk & self.on_nodes(4) != 0 {
+            let mut extra = self.extra.get();
+            extra.hot_again += 1;
+            self.extra.set(extra);
+        }
+        self.cooled = (self.cooled | self.hot) & !hot;
+        self.shrunk &= self.cooled;
+        self.hot = hot;
+    }
+
+    fn count_extra(&mut self, gone: &[u128], is_in_trouble: bool) {
+        let mut extra = self.extra.get();
+        for gone in gone {
+            let gone = gone & self.live & self.cooled;
+            self.shrunk |= gone;
+            extra.deleted += gone.count_ones();
+            if is_in_trouble {
+                extra.deleted_in_trouble += gone.count_ones();
+            }
+        }
+        let complete = self.hot & self.on_nodes(5);
+        extra.complete += (complete & !self.complete).count_ones();
+        self.complete = complete;
+        self.extra.set(extra);
     }
 
     fn bits(&self, is_set: impl Fn(&ChunkId) -> bool) -> u128 {

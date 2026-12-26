@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use reel_types::GarbageLimits;
+use reel_types::{GarbageLimits, Homes, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::{Answers, Decision, Knowledge, List, decide};
@@ -29,6 +29,10 @@ pub enum Mistake {
     KeepDamaged,
     /// Never reads its chunks to look for damage.
     SkipDiskCheck,
+    /// Deletes the extra copy of a chunk that is no longer hot without asking its homes.
+    CoolWithoutAsking,
+    /// Ranks the homes of a hot chunk in another order, so that its first one is none any more.
+    RankByHeat,
 }
 
 impl Mistake {
@@ -48,6 +52,25 @@ impl Mistake {
         Self::SweepAfterOneLook,
     ];
 
+    /// What the node does wrong with a chunk that should have so many homes. `ranked` are all nodes,
+    /// best first.
+    pub(crate) fn about(self, node: NodeId, homes: Homes, ranked: &mut [NodeId]) -> Self {
+        let place = ranked.iter().position(|ranked| *ranked == node);
+        let extra = Homes::Three.count()..Homes::Five.count();
+        match (self, homes) {
+            (Self::CoolWithoutAsking, Homes::Three)
+                if place.is_some_and(|place| extra.contains(&place)) =>
+            {
+                Self::MoveWithoutAsking
+            }
+            (Self::RankByHeat, Homes::Five) => {
+                ranked.rotate_left(1.min(ranked.len()));
+                self
+            }
+            (mistake, Homes::Three | Homes::Five) => mistake,
+        }
+    }
+
     /// Like [`decide`](crate::decide()), but the node makes this mistake.
     pub fn decide(self, chunk: &Knowledge<'_>, limits: &GarbageLimits) -> Decision {
         let mut chunk = *chunk;
@@ -60,8 +83,12 @@ impl Mistake {
             | Self::MoveAnyAge
             | Self::AskTooEarly
             | Self::SkipSecondLook => false,
-            // Its decisions are right.
-            Self::KeepAges | Self::KeepDamaged | Self::SkipDiskCheck => {
+            // It is wrong about something else.
+            Self::KeepAges
+            | Self::KeepDamaged
+            | Self::SkipDiskCheck
+            | Self::CoolWithoutAsking
+            | Self::RankByHeat => {
                 return decide(&chunk, limits);
             }
         };
@@ -79,7 +106,12 @@ impl Mistake {
                 });
             }
             // Each of its two decisions is right, but it does not make the second one.
-            Self::SweepAfterOneLook | Self::KeepAges | Self::KeepDamaged | Self::SkipDiskCheck => {}
+            Self::SweepAfterOneLook
+            | Self::KeepAges
+            | Self::KeepDamaged
+            | Self::SkipDiskCheck
+            | Self::CoolWithoutAsking
+            | Self::RankByHeat => {}
             Self::MoveWithoutAsking => {
                 chunk.answers = Some(Answers {
                     epoch: chunk.epoch,

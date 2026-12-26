@@ -4,6 +4,7 @@
 use std::{
     cell::Cell,
     collections::BTreeSet,
+    ops::Add,
     rc::Rc,
     sync::{Mutex, PoisonError},
     time::Duration,
@@ -20,7 +21,7 @@ use reel_sim::{
     runs::{self, Run},
     trace,
 };
-use reel_storage::Deletion;
+use reel_storage::{Deletion, Mistake};
 use reel_types::{
     Change, ChunkId, NodeId, Object, ObjectId, Planned, Progress, Quality, RequestId, ToolVersion,
     VideoId,
@@ -30,16 +31,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     fake_tools::{Expected, Fate, Fates, Made, bytes_at, chunks_made_from, is_made_from, older},
+    heat::{self, Answers, Decided, Decider, Decision},
     ledger::Counts,
     workers::{Number, Tools, Trouble, Workers},
 };
 use crate::{
     faults::{self, Crash, Event, Fault, LAST},
     gateway::{HTTP_PORT, PART},
-    nodes::{Cluster, FIVE, NODES, Node, Running, Sweeping, host},
+    nodes::{Cluster, FIVE, NODES, Node, Running, SIX, Sweeping, host},
     repair::{SOON, chunks_of},
     sweep::{
-        HOUR,
+        Extra, HOUR,
         random::{BLOCK, CLIENTS, Client, PATIENCE, Planted, Uploaded, check_the_end, data_of},
     },
     uploads::{FOREVER, Putter},
@@ -76,6 +78,7 @@ enum Happening {
         #[serde(with = "millis")]
         down: Duration,
     },
+    Heat(Decision),
     Node(Fault),
 }
 
@@ -90,6 +93,7 @@ impl Happening {
     fn at(&self) -> Duration {
         match self {
             Self::Worker { at, .. } | Self::Update { at, .. } => *at,
+            Self::Heat(decision) => decision.at,
             Self::Node(fault) => fault.at,
         }
     }
@@ -98,6 +102,7 @@ impl Happening {
         match self {
             Self::Worker { at, trouble, .. } => *at + trouble.lasts(),
             Self::Update { at, down, .. } => *at + *down,
+            Self::Heat(decision) => decision.at,
             Self::Node(fault) => fault.end(),
         }
     }
@@ -105,6 +110,7 @@ impl Happening {
 
 /// What can happen to five nodes, and to the workers on top of it. In half of the runs hours go by,
 /// which ends every lease, and half of them begin with older tools and update everything one by one.
+/// In half of them, somebody also decides which videos are hot.
 fn draw(seed: u64) -> Vec<Happening> {
     let dice = Dice::new(seed.rotate_left(12));
     let mut faults = if dice.percent(66) {
@@ -148,6 +154,10 @@ fn draw(seed: u64) -> Vec<Happening> {
                 down: dice.millis(0..2_000),
             }
         }));
+    }
+    if let Some((faults, decisions)) = heat::draw(seed) {
+        all.extend(faults.into_iter().map(Happening::Node));
+        all.extend(decisions.into_iter().map(Happening::Heat));
     }
     all.sort_by_key(Happening::at);
     all
@@ -257,7 +267,29 @@ pub async fn watch(env: &Env, video: VideoId, original: ObjectId, quality: Quali
     watched.ok().map(drop)
 }
 
-fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
+/// How often each thing happened between the faults.
+#[derive(Debug, Clone, Copy, Default)]
+struct Report {
+    jobs: Counts,
+    watched: u32,
+    answers: Answers,
+    extra: Extra,
+}
+
+impl Add for Report {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            jobs: self.jobs + other.jobs,
+            watched: self.watched + other.watched,
+            answers: self.answers + other.answers,
+            extra: self.extra + other.extra,
+        }
+    }
+}
+
+fn run(run: &Run<Happening>, planted: Planted) -> Report {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
@@ -279,8 +311,16 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
     };
     let all = all_chunks((0..files).map(data_of), &tools);
     let silence = crate::short_silence().with_leases_over_after(LEASE_OVER);
-    let mut cluster =
-        Cluster::start_sweeping(&mut sim, run.seed, FIVE, silence, sweeping, all.clone());
+    let decisions = run.faults.iter().filter_map(|happening| match happening {
+        Happening::Heat(decision) => Some(decision.clone()),
+        Happening::Worker { .. } | Happening::Update { .. } | Happening::Node(_) => None,
+    });
+    let decisions: Vec<_> = decisions.collect();
+    let mut cluster = if decisions.is_empty() {
+        Cluster::start_sweeping(&mut sim, run.seed, FIVE, silence, sweeping, all.clone())
+    } else {
+        Cluster::start_sweeping(&mut sim, run.seed, SIX, silence, sweeping, all.clone())
+    };
     let fates = Fates::Drawn {
         seed: run.seed.rotate_left(20),
     };
@@ -299,11 +339,14 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
             worker.tool.replace(older());
         }
     }
-    let fewest = cluster.copies.as_ref().unwrap().fewest();
+    let (fewest, extra) = {
+        let copies = cluster.copies.as_ref().unwrap();
+        (copies.fewest(), copies.extra())
+    };
 
     let loses_a_disk = run.faults.iter().any(|happening| match happening {
         Happening::Node(fault) => matches!(fault.event, Event::ChangeDisk { .. }),
-        Happening::Worker { .. } | Happening::Update { .. } => false,
+        Happening::Worker { .. } | Happening::Update { .. } | Happening::Heat(_) => false,
     });
     let safe = if loses_a_disk { 1 } else { 2 };
     let end = run.faults.iter().map(Happening::end).max();
@@ -331,10 +374,36 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
             Ok(())
         });
     }
+    let answers = Rc::new(Cell::new(Answers::default()));
+    let (many, one): (Vec<_>, Vec<_>) = decisions
+        .into_iter()
+        .partition(|decision| matches!(decision.heat, Decided::Many(_)));
+    let deciders = [many, one].into_iter().zip(CLIENTS + 1..);
+    let deciders: Vec<_> = deciders.filter(|(all, _)| !all.is_empty()).collect();
+    let working = CLIENTS + deciders.len() as u64;
+    for (decisions, number) in deciders {
+        let client = Client {
+            dice: Dice::new(!run.seed.rotate_left(8) ^ number),
+            putter: Putter {
+                env: Env::simulated(!run.seed.rotate_left(16) ^ (number + 10), SimDisk::new()),
+                gateway: FIVE[0],
+            },
+            nodes: cluster.nodes.clone(),
+            files,
+            uploaded: Uploaded::default(),
+        };
+        let mut decider = Decider::new(client, Rc::clone(&answers));
+        let finished = Rc::clone(&finished);
+        sim.client(format!("decider-{number}"), async move {
+            decider.work(decisions).await;
+            finished.set(finished.get() + 1);
+            Ok(())
+        });
+    }
     let nodes = cluster.nodes.clone();
     let env = Env::simulated(run.seed, SimDisk::new());
     sim.client("observer", async move {
-        while finished.get() < CLIENTS || turmoil::sim_elapsed().unwrap() < end {
+        while finished.get() < working || turmoil::sim_elapsed().unwrap() < end {
             env.clock.sleep(SOON / 10).await;
         }
         let uploaded = uploaded.take();
@@ -344,7 +413,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
     });
 
     let mut faults = run.faults.iter().peekable();
-    let mut counts = None;
+    let mut report = None;
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
         while let Some(happening) = faults.next_if(|happening| happening.at() <= sim.elapsed()) {
@@ -371,11 +440,17 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
                         workers.inject(&mut sim, &cluster.nodes, number, restart);
                     }
                 },
+                Happening::Heat(_) => {}
                 Happening::Node(fault) => drop(cluster.inject(&mut sim, fault)),
             }
         }
-        if counts.is_none() && sim.elapsed() >= end {
-            counts = Some(cluster.workers.as_ref().unwrap().ledger.borrow().counts());
+        if report.is_none() && sim.elapsed() >= end {
+            let workers = cluster.workers.as_ref().unwrap();
+            report = Some(Report {
+                jobs: workers.ledger.borrow().counts(),
+                extra: extra.get(),
+                ..Report::default()
+            });
             cluster.end_faults();
         }
         let fewest = fewest.get();
@@ -385,7 +460,11 @@ fn run(run: &Run<Happening>, planted: Planted) -> (Counts, u32) {
         );
         assert!(sim.elapsed() < end + PATIENCE * 3, "the run does not end");
     }
-    (counts.unwrap_or_default(), watched.get())
+    Report {
+        watched: watched.get(),
+        answers: answers.get(),
+        ..report.unwrap_or_default()
+    }
 }
 
 /// Every video ends as its tools decide, and shows the right bytes. A job that was given up because
@@ -490,20 +569,38 @@ fn check_what_was_made(made: &Made, planned: &Planned) {
 #[test]
 fn every_video_is_made_whoever_fails() {
     let planted = Planted::from_env();
-    let all = Mutex::new((Counts::default(), 0));
+    let all = Mutex::new(Report::default());
     let runs = runs::check("leases", 0..40, draw, |drawn| {
-        let (counts, watched) = run(drawn, planted);
+        let report = run(drawn, planted);
         let mut all = all.lock().unwrap();
-        all.0 = all.0 + counts;
-        all.1 += watched;
+        *all = *all + report;
     });
-    let (counts, watched) = all.into_inner().unwrap();
+    let Report {
+        jobs: counts,
+        watched,
+        answers,
+        extra,
+    } = all.into_inner().unwrap();
     println!("{runs} runs, between the faults: {counts:?}, and {watched} videos were watched");
-    assert!(
-        runs < 40 || counts.are_all_above(runs as u32 / 8),
-        "{counts:?}"
-    );
+    println!("{answers:?}, {extra:?}");
+    let limit = runs as u32 / 8;
+    assert!(runs < 40 || counts.are_all_above(limit), "{counts:?}");
+    assert!(runs < 40 || answers.are_all_above(limit), "{answers:?}");
+    assert!(runs < 40 || extra.are_all_above(limit), "{extra:?}");
     assert!(runs < 40 || watched > runs as u32 / 4, "{watched}");
+}
+
+/// In a process of its own, because each of them reads the name of its run.
+#[test]
+fn every_planted_mistake_about_hot_videos_is_caught() {
+    let mistakes = [
+        (Mistake::CoolWithoutAsking, "rule 4"),
+        (Mistake::RankByHeat, "a moved copy is left"),
+    ];
+    runs::on_every_core(&mistakes, |(mistake, symptom)| {
+        let name = serde_json::to_value(mistake).unwrap();
+        crate::check_mistake(MAIN_TEST, name.as_str().unwrap(), symptom);
+    });
 }
 
 #[test]
@@ -531,7 +628,7 @@ fn hours_and_failures_are_drawn_often_enough() {
     let drawn: Vec<_> = (0..200).flat_map(draw).collect();
     let is_long = |happening: &&Happening| match happening {
         Happening::Worker { trouble, .. } => trouble.lasts() > LEASE_OVER,
-        Happening::Update { .. } => false,
+        Happening::Update { .. } | Happening::Heat(_) => false,
         Happening::Node(fault) => matches!(fault.event, Event::PassTime(time) if time > HOUR * 24),
     };
     let long = drawn.iter().filter(is_long).count();

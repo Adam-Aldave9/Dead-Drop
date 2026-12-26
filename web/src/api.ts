@@ -58,7 +58,7 @@ export type ClusterStatus = {
 };
 
 /** How many events wait for Kafka, and how many were dropped because too many waited. */
-export type Outbox = { waiting: number; dropped: number };
+export type Outbox = { waiting: number; oldest_millis_ago: number | null; dropped: number };
 
 /** `lost` is the part of the copies that no other node can supply. */
 export type Missing = { copies: number; lost: number };

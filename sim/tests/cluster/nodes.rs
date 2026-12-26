@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     rc::Rc,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::Duration,
@@ -31,8 +31,8 @@ use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
     ChunkId, CommandSet, Counters, Entry, EventLog, FailureDomain, GarbageLimits, InstanceId,
-    LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
-    Reply, StoreError, Timestamp, ToolVersion,
+    LiveList, LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState,
+    Outcome, Reply, StoreError, Timestamp, ToolVersion,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -185,6 +185,7 @@ pub struct Node {
     sweeping: Sweeping,
     /// `None` while the node is down, or if it only keeps metadata.
     store: RefCell<Option<ChunkStore>>,
+    last_list: Arc<Mutex<LastList>>,
     /// Without one, the node only keeps metadata.
     pub gateway: Option<Gateway>,
     down: Cell<Duration>,
@@ -237,6 +238,7 @@ impl Node {
                 ..Sweeping::default()
             },
             store: RefCell::default(),
+            last_list: Arc::default(),
             gateway: None,
             down: Cell::default(),
             check_period: Cell::new(DiskCheck::WEEK),
@@ -250,6 +252,20 @@ impl Node {
             disk_jobs_cut_short: Cell::default(),
             failure: RefCell::default(),
         }
+    }
+
+    /// Whether the node can still sweep its copy of a chunk that a video uses, with a list from
+    /// before the commit. The copy is safe if that list expires before the copy is old enough.
+    pub fn may_sweep(&self, chunk: ChunkId, unused_for: Duration) -> bool {
+        let limits = self.sweeping.limits;
+        let last = self.last_list.lock().unwrap();
+        let is_expired = last.asked_at.is_none_or(|at| {
+            let age = self.env.clock.instant().saturating_duration_since(at);
+            age >= limits.list()
+        });
+        let lacks = |list: &LiveList| !list.contains(chunk);
+        let may_lack = last.is_asking || (!is_expired && last.list.as_ref().is_some_and(lacks));
+        may_lack && unused_for + limits.list() >= limits.unused()
     }
 
     /// There is no answer if the node is down or dies first. A caller that stops waiting ends
@@ -525,7 +541,11 @@ impl Node {
             env: self.storage_env(),
             node_id: self.id,
             store: store.clone(),
-            live_lists: Arc::clone(&running.group) as Arc<_>,
+            live_lists: Arc::new(Listed {
+                group: Arc::clone(&running.group),
+                clock: Arc::clone(&self.env.clock),
+                last: Arc::clone(&self.last_list),
+            }),
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
             limits: self.sweeping.limits,
@@ -627,6 +647,54 @@ fn flip_a_bit(env: &Env, path: &Path, chosen: u64) -> io::Result<()> {
     file.write_at(at, &[byte[0] ^ 1 << (chosen % 8)])?;
     // turmoil would otherwise write this into the file that replaces it.
     file.sync()
+}
+
+/// What a node goes by when it sweeps.
+#[derive(Default)]
+struct LastList {
+    list: Option<LiveList>,
+    asked_at: Option<Instant>,
+    /// The answer can be on its way, and be from before the last commit.
+    is_asking: bool,
+}
+
+struct Listed {
+    group: Arc<dyn Group>,
+    clock: Arc<dyn Clock>,
+    last: Arc<Mutex<LastList>>,
+}
+
+impl LiveLists for Listed {
+    fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>> {
+        Box::pin(async move {
+            let asked_at = self.clock.instant();
+            let _asking = Asking::new(&self.last);
+            let answer = self.group.live_list(known).await?;
+            let mut last = self.last.lock().unwrap();
+            last.asked_at = Some(asked_at);
+            if let Some(list) = &answer {
+                last.list = Some(list.clone());
+            }
+            drop(last);
+            Ok(answer)
+        })
+    }
+}
+
+/// Ends with the question, even if the node stops waiting for the answer.
+struct Asking<'a>(&'a Mutex<LastList>);
+
+impl<'a> Asking<'a> {
+    fn new(last: &'a Mutex<LastList>) -> Self {
+        last.lock().unwrap().is_asking = true;
+        Self(last)
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().is_asking = false;
+    }
 }
 
 struct OneChunk;
@@ -1112,6 +1180,7 @@ impl Cluster {
         node.down.set(crash.down);
         node.questions.take();
         node.store.take();
+        *node.last_list.lock().unwrap() = LastList::default();
         node.stopping.take();
         node.has_stopped.take();
         node.after_disk_job.take();

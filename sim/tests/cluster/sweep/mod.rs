@@ -30,8 +30,10 @@ pub struct Copies {
     stored: BTreeMap<NodeId, u128>,
     /// The damaged ones in the same way. Until a node finds out, it counts them as stored.
     damaged: BTreeMap<NodeId, u128>,
+    /// The good ones that their node can still sweep, even if a video uses the chunk by now.
+    sweepable: BTreeMap<NodeId, u128>,
     /// When each chunk can last have lost one of its first two copies to a permanent fault. Gone once
-    /// three nodes have the chunk, or once nobody works on an upload that is older.
+    /// three nodes have the chunk to stay, or once nobody works on an upload that is older.
     weakened: BTreeMap<usize, Duration>,
     /// When each client began the upload that it is working on.
     uploads: Vec<Rc<Cell<Option<Duration>>>>,
@@ -50,6 +52,18 @@ pub struct Copies {
     /// The hot ones that five nodes have.
     complete: u128,
     extra: Rc<Cell<Extra>>,
+}
+
+/// The chunks that at least so many of these nodes have.
+fn in_at_least(count: usize, stored: impl Iterator<Item = u128>) -> u128 {
+    // Those that at least 0, 1, 2 and up to 5 of the nodes so far have.
+    let mut on = [u128::MAX, 0, 0, 0, 0, 0];
+    for stored in stored {
+        for more in (1..on.len()).rev() {
+            on[more] |= on[more - 1] & stored;
+        }
+    }
+    on[count]
 }
 
 /// Those of every original, and of everything that was made of it.
@@ -126,6 +140,7 @@ impl Copies {
             chunks: chunks.into_iter().collect(),
             stored: BTreeMap::new(),
             damaged: BTreeMap::new(),
+            sweepable: BTreeMap::new(),
             weakened: BTreeMap::new(),
             uploads: Vec::new(),
             live: 0,
@@ -168,7 +183,7 @@ impl Copies {
 
     /// Whether every chunk that a video uses or may soon use can lose a copy.
     pub fn are_whole(&self) -> bool {
-        self.weakened.is_empty() && self.live & !self.on_nodes(3) == 0
+        self.weakened.is_empty() && self.live & !self.safe_on_three() == 0
     }
 
     /// The chunks that a video uses and that have too few good copies: fewer than two, or none if
@@ -189,20 +204,24 @@ impl Copies {
 
     /// The chunks that at least so many nodes have.
     fn on_nodes(&self, count: usize) -> u128 {
-        // The chunks that at least 0, 1, 2 and up to 5 of the nodes so far have.
-        let mut on = [u128::MAX, 0, 0, 0, 0, 0];
-        for stored in self.stored.values() {
-            for more in (1..on.len()).rev() {
-                on[more] |= on[more - 1] & stored;
-            }
-        }
-        on[count]
+        in_at_least(count, self.stored.values().copied())
+    }
+
+    /// Rule 4 lets a node sweep an old copy of a chunk that was just uploaded again. The upload has
+    /// not confirmed that copy, so it cannot stand in for one that is lost.
+    fn safe_on_three(&self) -> u128 {
+        let safe = self.stored.iter().map(|(node, stored)| {
+            let sweepable = self.sweepable.get(node).copied();
+            stored & !sweepable.unwrap_or_default()
+        });
+        in_at_least(3, safe)
     }
 
     /// Call this when a node loses its disk.
     pub fn lose(&mut self, node: NodeId) {
         self.stored.remove(&node);
         self.damaged.remove(&node);
+        self.sweepable.remove(&node);
     }
 
     /// Call this after every step. `is_in_trouble` says whether a node is down or cut off.
@@ -218,11 +237,18 @@ impl Copies {
     pub fn count(&mut self, now: Duration, nodes: &[Rc<Node>]) -> Vec<u128> {
         let mut all_gone = Vec::new();
         for node in nodes {
+            // A node that starts asks for a new list before it sweeps.
+            self.sweepable.remove(&node.id);
             if let Some(store) = node.store() {
                 let damaged = node.damaged_chunks();
                 let damaged = self.bits(|id| damaged.contains(id));
                 let stored = self.bits(|id| store.unused_for(*id).is_some()) & !damaged;
                 self.damaged.insert(node.id, damaged);
+                let may_sweep = |id: &ChunkId| {
+                    let unused_for = store.unused_for(*id);
+                    unused_for.is_some_and(|unused_for| node.may_sweep(*id, unused_for))
+                };
+                self.sweepable.insert(node.id, self.bits(may_sweep));
                 let before = self.stored.insert(node.id, stored);
                 let gone = before.unwrap_or_default() & !(stored | damaged);
                 let mut deleted = self.deleted.get();
@@ -241,7 +267,7 @@ impl Copies {
                 self.set_hot(self.bits(|id| hot.contains(id)));
             }
         }
-        let (live, on_three) = (self.live, self.on_nodes(3));
+        let (live, on_three) = (self.live, self.safe_on_three());
         let oldest_upload = self.uploads.iter().filter_map(|since| since.get()).min();
         self.weakened.retain(|chunk, at| {
             if live >> *chunk & 1 == 1 {

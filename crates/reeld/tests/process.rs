@@ -894,7 +894,7 @@ async fn nodes_whose_kafka_is_away_start_work_and_stop_as_usual() {
     for node in nodes {
         let start = env.clock.instant();
         let (status, log) = node.stop();
-        let took = start.elapsed();
+        let took = env.clock.instant() - start;
         println!("stopped after {took:?}");
         assert!(status.success(), "{log}");
         assert!(log.contains("sending events to Kafka"), "{log}");
@@ -982,7 +982,7 @@ async fn an_analytics_node_answers_gateways_even_without_kafka() {
 
     let start = env.clock.instant();
     let (status, log) = counting.stop();
-    let took = start.elapsed();
+    let took = env.clock.instant() - start;
     println!("stopped after {took:?}");
     assert!(status.success(), "{log}");
     assert!(log.contains("listening for gateways"), "{log}");
@@ -1338,10 +1338,12 @@ async fn every_change_reaches_kafka_and_the_timeline_whoever_dies() {
     let second = put(&nodes[0]).await;
     let saved = env.clock.instant();
     let check_oldest = async |node: &Node, waiting: u64| {
-        let least = saved.elapsed().saturating_sub(Duration::from_millis(10));
+        let now = env.clock.instant();
+        let least = (now - saved).saturating_sub(Duration::from_millis(10));
         let outbox = outbox(node).await.unwrap();
         let age = Duration::from_millis(outbox.oldest_millis_ago.unwrap());
-        assert!((least..=before.elapsed()).contains(&age), "{outbox:?}");
+        let most = env.clock.instant() - before;
+        assert!((least..=most).contains(&age), "{outbox:?}");
         assert_eq!((outbox.waiting, outbox.dropped), (waiting, 0));
     };
     env.clock.sleep(Duration::from_secs(3)).await;
@@ -1571,7 +1573,7 @@ impl Viewer {
                 && !is_over()
                 && let Ok(Some(Ok(frame))) = env.timeout(LONGEST_SILENCE, body.frame()).await
             {
-                longest = longest.max(waiting_since.elapsed());
+                longest = longest.max(env.clock.instant() - waiting_since);
                 let data = frame.into_data().unwrap();
                 expected.resize(data.len(), 0);
                 self.file.read_at(offset, &mut expected).unwrap();
@@ -1588,7 +1590,7 @@ impl Viewer {
                 env.clock.sleep(POLL).await;
             }
         }
-        longest.max(waiting_since.elapsed())
+        longest.max(env.clock.instant() - waiting_since)
     }
 
     async fn ask(&self, env: &Env, node: usize, from: u64) -> Option<Incoming> {
@@ -1650,7 +1652,7 @@ async fn a_video_plays_on_while_each_node_is_killed_in_turn() {
         let next = nodes[survivor].wait_for_cluster().await.leader;
         if leader == Some(NodeId::new(victim as u64 + 1)) {
             assert_ne!(next, leader);
-            elections.push(start.elapsed());
+            elections.push(env.clock.instant() - start);
         }
         env.clock.sleep(TIME_AWAY).await;
         nodes[victim] = cluster.start(victim);

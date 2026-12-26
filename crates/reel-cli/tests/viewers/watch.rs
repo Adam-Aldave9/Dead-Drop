@@ -32,7 +32,7 @@ async fn play(files: BTreeMap<String, Bytes>, quality: Option<Quality>, faults: 
     let result = env.timeout(LENGTH * 10, watching).await.unwrap();
     Played {
         result,
-        took: site.start.elapsed(),
+        took: site.time(),
         received: received.into_inner().unwrap(),
         requests: site.requests(),
     }

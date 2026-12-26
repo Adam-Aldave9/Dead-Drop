@@ -1,7 +1,8 @@
 //! What can happen to one chunk on five nodes.
 //!
 //! Every event may also not happen, which covers lost messages, full disks and nodes that are
-//! down. The chunk is live if any video uses it.
+//! down. The chunk is live if any video uses it. Each time a node decides, it may take the chunk for
+//! hot or for cool, which covers every wrong or old hot list.
 
 use std::{
     array,
@@ -12,7 +13,7 @@ use std::{
 };
 
 use reel_storage::{Answers, Decision, Knowledge, List, Mistake, decide};
-use reel_types::{Epoch, GarbageLimits, NodeId};
+use reel_types::{Epoch, GarbageLimits, Heat, NodeId};
 
 pub const NODES: usize = 5;
 const MAPS: usize = 3;
@@ -29,10 +30,10 @@ pub type Nodes = u8;
 
 pub struct Model {
     /// The homes in each map. The maps follow each other in this order.
-    homes: Vec<Vec<NodeId>>,
-    /// In which maps each node is a home. Nodes with the same role are interchangeable, and have
-    /// places next to each other.
-    roles: [[bool; MAPS]; NODES],
+    homes: Vec<Homes>,
+    /// What each node is in each map. Nodes with the same role are interchangeable, and have places
+    /// next to each other.
+    roles: [[Role; MAPS]; NODES],
     /// Every set of nodes, at the place that its bits give.
     sets: Vec<BTreeSet<NodeId>>,
     /// How many uploads can overlap.
@@ -41,6 +42,19 @@ pub struct Model {
     mistake: Option<Mistake>,
     /// The questions whose answers can still change what a node does.
     useful: HashSet<(usize, u8, Question)>,
+}
+
+struct Homes {
+    cool: Vec<NodeId>,
+    /// All of these, and those that a chunk has only while it is hot.
+    hot: Vec<NodeId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    Other,
+    HomeWhileHot,
+    Home,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +119,7 @@ pub enum Event {
     Decide {
         node: usize,
         list: Newest,
+        heat: Heat,
         decision: Decision,
     },
 }
@@ -122,11 +137,17 @@ impl Newest {
     const ALL: [Self; 3] = [Self::Live, Self::Dead, Self::DeadButOld];
 }
 
+const HEATS: [Heat; 2] = [Heat::Hot, Heat::Cool];
+
 impl Model {
-    /// `homes` holds the homes in each map.
-    pub fn new(homes: &[Nodes], uploads: usize, mistake: Option<Mistake>) -> Self {
+    /// `homes` holds the homes in each map. While the chunk is hot, `more` are homes as well.
+    pub fn new(homes: &[Nodes], more: Nodes, uploads: usize, mistake: Option<Mistake>) -> Self {
         let mut roles: [_; NODES] = array::from_fn(|node| {
-            array::from_fn(|map| homes.get(map).is_some_and(|homes| contains(*homes, node)))
+            array::from_fn(|map| match homes.get(map) {
+                Some(homes) if contains(*homes, node) => Role::Home,
+                Some(_) if contains(more, node) => Role::HomeWhileHot,
+                Some(_) | None => Role::Other,
+            })
         });
         roles.sort_unstable_by_key(|role| Reverse(*role));
         let ids = |is_in: &dyn Fn(usize) -> bool| -> Vec<_> {
@@ -137,7 +158,10 @@ impl Model {
         };
         let mut model = Self {
             homes: (0..homes.len())
-                .map(|map| ids(&|node| roles[node][map]))
+                .map(|map| Homes {
+                    cool: ids(&|node| roles[node][map] == Role::Home),
+                    hot: ids(&|node| roles[node][map] != Role::Other),
+                })
                 .collect(),
             roles,
             sets: (0..1 << NODES)
@@ -215,15 +239,18 @@ impl Model {
                 if list == Newest::Dead && !state.was_dead {
                     continue;
                 }
-                let decision = self.decide(node, state.nodes[node], list);
-                let mut next = *state;
-                next.carry_out(node, decision);
-                let event = Event::Decide {
-                    node,
-                    list,
-                    decision,
-                };
-                found(event, next);
+                for heat in HEATS {
+                    let decision = self.decide(node, state.nodes[node], list, heat);
+                    let mut next = *state;
+                    next.carry_out(node, decision);
+                    let event = Event::Decide {
+                        node,
+                        list,
+                        heat,
+                        decision,
+                    };
+                    found(event, next);
+                }
             }
         }
     }
@@ -231,6 +258,10 @@ impl Model {
     /// Whether the chunk ends up on every home and nowhere else, or is gone if it is not live,
     /// once nothing goes wrong any more. With too few homes, other nodes may keep a copy.
     pub fn heals(&self, state: &State) -> bool {
+        HEATS.iter().all(|heat| self.heals_while(*heat, state))
+    }
+
+    fn heals_while(&self, heat: Heat, state: &State) -> bool {
         let last = self.homes.len() - 1;
         let mut state = *state;
         for node in &mut state.nodes {
@@ -244,7 +275,7 @@ impl Model {
         let until_unused_and_asked = UNUSED + 2;
         for _ in 0..until_unused_and_asked {
             for node in 0..NODES {
-                let decision = self.decide(node, state.nodes[node], list);
+                let decision = self.decide(node, state.nodes[node], list, heat);
                 state.carry_out(node, decision);
                 state = self.with_answers(state);
             }
@@ -252,13 +283,14 @@ impl Model {
         }
         (0..NODES).all(|node| {
             let has_copy = state.nodes[node].copy.is_some();
-            let is_home = self.roles[node][last];
-            let may_stay = state.live && !is_home && self.homes[last].len() < 3;
+            let homes = self.homes[last].of(heat);
+            let is_home = homes.contains(&node_id(node));
+            let may_stay = state.live && !is_home && homes.len() < 3;
             has_copy == (state.live && is_home) || may_stay
         })
     }
 
-    fn decide(&self, node: usize, knows: Node, list: Newest) -> Decision {
+    fn decide(&self, node: usize, knows: Node, list: Newest, heat: Heat) -> Decision {
         let (age, live) = match list {
             Newest::Live => (LIST, true),
             Newest::Dead => (LIST - 1, false),
@@ -275,7 +307,7 @@ impl Model {
         let chunk = Knowledge {
             node: node_id(node),
             epoch: epoch(knows.map),
-            homes: &self.homes[usize::from(knows.map)],
+            homes: self.homes[usize::from(knows.map)].of(heat),
             unused_for: knows.copy.map(ticks),
             list: Some(List {
                 age: ticks(age),
@@ -289,7 +321,8 @@ impl Model {
         }
     }
 
-    /// Every home answers as soon as it can. Without its answer, a node can only delete less.
+    /// Every home answers as soon as it can. Without its answer, a node can only delete less. So can
+    /// one that asked only the homes of a cool chunk, and here it always asks those of a hot one.
     ///
     /// Forgets the questions that no longer matter, which leaves far fewer states.
     fn with_answers(&self, mut state: State) -> State {
@@ -305,7 +338,7 @@ impl Model {
             }
             for home in 0..NODES {
                 let Node { map, copy, .. } = state.nodes[home];
-                let is_home = self.roles[home][usize::from(question.map)];
+                let is_home = self.roles[home][usize::from(question.map)] != Role::Other;
                 if is_home && map == question.map && copy.is_some() {
                     question.yes |= 1 << home;
                 }
@@ -357,7 +390,12 @@ impl Model {
                 ..with
             };
             let mut lists = Newest::ALL.into_iter();
-            lists.any(|list| self.decide(node, with, list) != self.decide(node, without, list))
+            lists.any(|list| {
+                HEATS.iter().any(|heat| {
+                    let decide = |knows| self.decide(node, knows, list, *heat);
+                    decide(with) != decide(without)
+                })
+            })
         };
         (0..1 << NODES).any(|yes| {
             let first = question.unused.unwrap_or(0);
@@ -426,6 +464,15 @@ impl Model {
         }
         next.uploads[..self.uploads].sort_unstable();
         next
+    }
+}
+
+impl Homes {
+    fn of(&self, heat: Heat) -> &[NodeId] {
+        match heat {
+            Heat::Hot => &self.hot,
+            Heat::Cool => &self.cool,
+        }
     }
 }
 
@@ -590,6 +637,7 @@ impl fmt::Display for Event {
             Self::Decide {
                 node,
                 list,
+                heat,
                 decision,
             } => {
                 let list = match list {
@@ -599,7 +647,7 @@ impl fmt::Display for Event {
                 };
                 write!(
                     f,
-                    "{} has a list {list} and decides to {decision:?}",
+                    "{} has a list {list}, takes it for {heat:?} and decides to {decision:?}",
                     name(node)
                 )
             }

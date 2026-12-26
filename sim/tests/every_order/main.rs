@@ -23,20 +23,29 @@ use crate::{
 };
 
 const THREE_HOMES: [Nodes; 1] = [0b00111];
+const NO_MORE: Nodes = 0;
+/// The fifth node is never a home, and has to ask four while the chunk is hot.
+const ONE_MORE: Nodes = 0b01000;
+/// As in a cluster of five.
+const ALL: Nodes = 0b11111;
 
 #[test]
 fn no_order_of_events_loses_a_live_chunk() {
-    let states = check(&Model::new(&THREE_HOMES, 2, None));
-    println!("tried {states} states");
+    for more_while_hot in [NO_MORE, ONE_MORE, ALL] {
+        let states = check(&Model::new(&THREE_HOMES, more_while_hot, 2, None));
+        println!("tried {states} states");
+    }
 }
 
 #[test]
 fn every_mistake_loses_a_live_chunk() {
     for mistake in Mistake::DECISIONS {
-        let model = Model::new(&THREE_HOMES, 1, Some(mistake));
-        match search(&model, |_| ()) {
-            Ok(states) => panic!("{mistake:?} does no harm in {states} states"),
-            Err(way) => println!("{mistake:?}\n{way}\n"),
+        for more_while_hot in [NO_MORE, ONE_MORE] {
+            let model = Model::new(&THREE_HOMES, more_while_hot, 1, Some(mistake));
+            match search(&model, |_| ()) {
+                Ok(states) => panic!("{mistake:?} does no harm in {states} states"),
+                Err(way) => println!("{mistake:?}\n{way}\n"),
+            }
         }
     }
 }
@@ -47,7 +56,7 @@ fn no_order_of_events_loses_a_live_chunk_while_the_map_changes() {
     let once = maps(2, 1).into_iter().zip(iter::repeat(2));
     let twice = maps(3, 3).into_iter().zip(iter::repeat(1));
     for (homes, uploads) in once.chain(twice) {
-        let states = check(&Model::new(&homes, uploads, None));
+        let states = check(&Model::new(&homes, ALL, uploads, None));
         let names = |homes: &Nodes| -> String {
             let nodes = (0..NODES).filter(|node| contains(*homes, *node));
             nodes.map(name).collect()

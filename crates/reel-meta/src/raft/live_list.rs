@@ -1,10 +1,13 @@
 //! The list of the chunks that videos and their renditions use. The leader builds it once after each
 //! change to one of them.
 
-use std::sync::{MutexGuard, PoisonError};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, MutexGuard, PoisonError},
+};
 
 use openraft::{ReadPolicy, async_runtime::WatchReceiver, errors::Fatal};
-use reel_types::{LiveList, LiveLists, LogPosition, Reply};
+use reel_types::{ChunkId, LiveList, LiveLists, LogPosition, Processing, Reply, VideoId};
 
 #[cfg(feature = "sim")]
 use super::mistake::{Mistake, published};
@@ -33,9 +36,9 @@ impl RaftMetadata {
         if is_exact && ready.as_ref().map(LiveList::version) == Some(version) {
             return Ok(ready);
         }
-        let (version, videos, made) = self.state.read(|state| {
-            let version = state.last_video_change();
-            (version, state.videos(), state.all_processing())
+        let (version, videos, made, hot) = self.state.read(|state| {
+            let (version, hot) = (state.last_video_change(), state.hot_processing());
+            (version, state.videos(), state.all_processing(), hot)
         });
         #[cfg(feature = "sim")]
         let mistake = self.state.disk.mistake;
@@ -44,10 +47,12 @@ impl RaftMetadata {
             #[cfg(feature = "sim")]
             if mistake == Some(Mistake::ListOnlyPublished) {
                 let made = made.iter().flat_map(|processing| published(processing));
-                return LiveList::new(version, originals.copied().chain(made).collect());
+                return LiveList::new(version, originals.copied().chain(made).collect())
+                    .with_hot(chunks_of(hot));
             }
             let made = made.iter().flat_map(|processing| processing.chunks());
             LiveList::new(version, originals.copied().chain(made).collect())
+                .with_hot(chunks_of(hot))
         });
         let list = building.await.map_err(RaftStorageError::from)?;
         *self.last_list() = Some(list.clone());
@@ -75,6 +80,19 @@ impl RaftMetadata {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Without the originals, which nobody streams once there is a rendition.
+fn chunks_of(
+    videos: BTreeMap<VideoId, Option<Arc<Processing>>>,
+) -> BTreeMap<VideoId, Vec<ChunkId>> {
+    let videos = videos.into_iter();
+    videos
+        .map(|(id, made)| {
+            let chunks = made.iter().flat_map(|made| made.chunks());
+            (id, chunks.collect())
+        })
+        .collect()
 }
 
 impl LiveLists for RaftMetadata {

@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CommandSet, Epoch, InstanceId, LogPosition, NodeId, Timestamp};
+use crate::{CommandSet, Epoch, Homes, InstanceId, LogPosition, NodeId, Timestamp, VideoId};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterMap {
@@ -65,7 +65,7 @@ pub struct CheckIn {
     pub counters: Counters,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counters {
     pub chunks: u64,
     pub bytes: u64,
@@ -73,11 +73,15 @@ pub struct Counters {
     pub reads: u64,
     /// `None` until it has compared its disk with the list of live chunks.
     pub missing: Option<Missing>,
+    /// How many fourth and fifth copies of each hot video should be on the node and are not. No
+    /// chunk is in danger without them. A video that the node has not looked at yet is left out.
+    pub missing_extra: BTreeMap<VideoId, u64>,
 }
 
 /// The copies that should be on a node, or on all of them together, and are not.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Missing {
+    /// Only the first three of each chunk.
     pub copies: u64,
     /// The part of them that cannot be fetched, because no other node that answers has the chunk.
     /// Each chunk counts once for every node that lacks it.
@@ -109,4 +113,25 @@ pub struct News {
     pub suspects: BTreeSet<NodeId>,
     /// Whatever was read from an earlier position may be out of date.
     pub last_video_change: LogPosition,
+    pub hot: HotList,
+}
+
+/// The videos whose renditions get five copies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HotList {
+    /// The position of the last change to it.
+    pub version: LogPosition,
+    pub videos: BTreeSet<VideoId>,
+}
+
+impl HotList {
+    pub const MOST_VIDEOS: usize = 20;
+
+    pub fn homes(&self, video: VideoId) -> Homes {
+        if self.videos.contains(&video) {
+            Homes::Five
+        } else {
+            Homes::Three
+        }
+    }
 }

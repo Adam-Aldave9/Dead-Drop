@@ -171,6 +171,12 @@ number!(
 );
 
 number!(
+    /// Ten seconds in which viewers are counted. A later one has a higher number.
+    #[derive(Default)]
+    TimeWindow
+);
+
+number!(
     /// Which commands and fields of the metadata log a version of Reel knows. It goes up whenever
     /// there are new ones, because an older node stops at an entry that it cannot read.
     #[derive(Default)]
@@ -204,7 +210,9 @@ impl CommandSet {
     pub const JOBS: Self = Self(1);
     /// The command that gives waiting jobs to newer tools.
     pub const RENEWED_JOBS: Self = Self(2);
-    pub const NEWEST: Self = Self::RENEWED_JOBS;
+    /// The command that turns a video hot or cool.
+    pub const HOT_VIDEOS: Self = Self(3);
+    pub const NEWEST: Self = Self::HOT_VIDEOS;
 }
 
 impl ChunkId {

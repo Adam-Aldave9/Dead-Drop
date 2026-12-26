@@ -11,7 +11,7 @@ const READERS: u64 = 3;
 const TWO_ROUNDS: Duration = Duration::from_secs(70);
 
 /// Every chunk is on its homes on this map, and no upload has used any for long.
-fn old_chunks(seed: u64, map: &ClusterMap, live: &BTreeMap<ChunkId, Bytes>) -> Setup {
+pub fn old_chunks(seed: u64, map: &ClusterMap, live: &BTreeMap<ChunkId, Bytes>) -> Setup {
     let mut setup = Setup::new(seed, map.clone());
     setup.put_on_homes(map, live);
     setup.age = UNUSED;
@@ -28,11 +28,11 @@ impl Script {
 
     /// Reads chunk after chunk until the work is done. The readers start with this map and hear of
     /// the newest one only a moment after a node has mentioned it. No read may fail.
-    async fn while_reading<T>(
+    pub async fn while_reading<T>(
         &self,
         seed: u64,
         live: &BTreeMap<ChunkId, Bytes>,
-        first_map: &ClusterMap,
+        (first_map, homes): (&ClusterMap, Homes),
         work: impl Future<Output = T>,
     ) -> T {
         let is_done = &Cell::new(false);
@@ -49,7 +49,7 @@ impl Script {
                     let mut reads = 0;
                     while !is_done.get() {
                         let id = *dice.pick(&ids);
-                        let copy = chunks.get(id, Homes::Three).await.unwrap();
+                        let copy = chunks.get(id, homes).await.unwrap();
                         assert!(copy.data == live[&id]);
                         reads += 1;
                         env.clock.sleep(dice.millis(0..100)).await;
@@ -95,13 +95,14 @@ fn chunks_move_to_new_nodes_while_they_are_read() {
                     .await;
                 script.wait(EVERY).await;
             };
-            script.while_reading(seed, &live, &before, moving).await;
+            let start = (&before, Homes::Three);
+            script.while_reading(seed, &live, start, moving).await;
             assert!(script.only_homes_have(&NODES, &after));
             assert_eq!(script.fewest.get(), 3);
 
             // These still look for the chunks where they no longer are.
             let resting = script.wait(SOON);
-            script.while_reading(!seed, &live, &before, resting).await;
+            script.while_reading(!seed, &live, start, resting).await;
         });
     });
 }
@@ -201,7 +202,8 @@ fn a_node_can_die_while_chunks_move_to_two_new_ones() {
                     .until_only_homes_have(&others, &again, TWO_ROUNDS)
                     .await;
             };
-            script.while_reading(seed, &live, &before, moving).await;
+            let start = (&before, Homes::Three);
+            script.while_reading(seed, &live, start, moving).await;
         });
         cut_short.fetch_add(usize::from(was_cut.get()), Ordering::Relaxed);
     });

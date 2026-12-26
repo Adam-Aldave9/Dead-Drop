@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     sync::{
         Mutex,
@@ -15,14 +15,14 @@ use reel_meta::{SilenceLimits, State};
 use reel_sim::runs::on_every_core;
 use reel_storage::Deletion;
 use reel_types::{
-    ChunkId, JobId, JobOutput, JobReport, JobResult, Jobs, LeaseToken, NodeId, Quality,
-    ReportAnswer, RequestId, Task, ToolVersion, WorkerId,
+    Change, ChunkId, Heat, JobId, JobOutput, JobReport, JobResult, Jobs, LeaseToken, NodeId,
+    Outcome, Quality, ReportAnswer, RequestId, Task, TimeWindow, ToolVersion, VideoId, WorkerId,
     api::{ClusterStatus, Health, WorkerStatus},
 };
 use tokio::time::Instant;
 
 use super::{
-    fake_tools::{Fates, older},
+    fake_tools::{Fates, chunks_made_from, older},
     ledger::Ledger,
     random::{all_chunks, object_of, watch},
     workers::{Number, Tools, Trouble, WorkerHost, Workers},
@@ -48,6 +48,8 @@ struct Stage {
     script: Rc<Script>,
     workers: Vec<Rc<WorkerHost>>,
     ledger: Rc<RefCell<Ledger>>,
+    /// The fewest copies that a chunk in use has had, also on nodes that are down.
+    fewest: Rc<Cell<u32>>,
 }
 
 /// Each job takes between these two numbers of milliseconds.
@@ -82,7 +84,12 @@ fn play_with_tools(
         let chunks = all_chunks(files, &[older(), ToolVersion::current()]);
         let mut cluster = Cluster::start_sweeping(sim, seed, FIVE, silence, sweeping, chunks);
         let workers = Workers::start(sim, seed, workers, tools);
-        output.set(Some((workers.hosts.clone(), Rc::clone(&workers.ledger))));
+        let fewest = cluster.copies.as_ref().unwrap().fewest();
+        output.set(Some((
+            workers.hosts.clone(),
+            Rc::clone(&workers.ledger),
+            fewest,
+        )));
         for node in &cluster.nodes {
             node.tool.replace(tool.clone());
         }
@@ -93,13 +100,14 @@ fn play_with_tools(
         cluster
     };
     play_with(seed, start, async move |script| {
-        let (workers, ledger) = started.take().unwrap();
+        let (workers, ledger, fewest) = started.take().unwrap();
         let library = Library::new(Rc::clone(&script), seed, FIVE.len()).await;
         test(Stage {
             library,
             script,
             workers,
             ledger,
+            fewest,
         })
         .await;
     });
@@ -764,6 +772,118 @@ fn a_result_from_before_an_update_that_was_taken_back_does_not_count() {
             assert_eq!(stage.report(report).await, ReportAnswer::LeaseOver);
             second.reports.hold(false);
             stage.until_all_done(RUNS_AGAIN * 2).await;
+            stage.watch_all().await;
+        });
+    });
+}
+
+impl Stage {
+    async fn set_heat(&self, video_id: VideoId, heat: Heat, window: u64) {
+        let change = Change::SetHot {
+            video_id,
+            heat,
+            window: TimeWindow::new(window),
+        };
+        let outcome = self.script.propose(FIVE[4], change).await;
+        assert_eq!(outcome, Outcome::HeatSet);
+    }
+
+    /// Waits until so many nodes have each chunk of the renditions, and three have every other one.
+    async fn until_made_has(&self, copies: usize, made: &BTreeSet<ChunkId>, limit: Duration) {
+        let mut others = all_chunks(self.library.files(), &[ToolVersion::current()]);
+        others.retain(|id| !made.contains(id));
+        let made_have = self.script.until_copies(made, made.len() * copies, limit);
+        let others_have = self.script.until_copies(&others, others.len() * 3, limit);
+        tokio::join!(made_have, others_have);
+    }
+
+    async fn lose(&self, node: NodeId, after: Duration, lasts: Duration) {
+        self.sleep(after).await;
+        self.script.act(Act::Kill(node));
+        self.sleep(lasts).await;
+        self.script.act(Act::Start(node));
+    }
+}
+
+/// The node dies before the decision, while it is written down or while the copies move. It is either
+/// back at once, or the others have to do without it for a while.
+#[test]
+fn a_processed_video_turns_hot_and_cools_while_a_node_dies() {
+    #[derive(Debug, Clone, Copy)]
+    enum Victim {
+        Leader,
+        Other(NodeId),
+    }
+    let victims = [Victim::Leader, Victim::Other(FIVE[3])].into_iter();
+    let outages = [SOON, DOWN + EVERY];
+    let runs = victims.flat_map(|victim| outages.map(|lasts| (victim, lasts)));
+    let runs = runs.flat_map(|(victim, lasts)| {
+        let moments = [0, 20, 60, 150, 600].map(Duration::from_millis);
+        moments.map(|moment| (victim, lasts, moment))
+    });
+    on_every_core(&runs.collect::<Vec<_>>(), |&(victim, lasts, moment)| {
+        play(1, 2, (50, 400), async move |mut stage| {
+            stage.library.upload(FIVE[0]).await;
+            stage.library.upload(FIVE[1]).await;
+            stage.until_all_done(RUNS_AGAIN).await;
+            let (video, data) = &stage.library.videos[0];
+            let video = video.id;
+            let original = object_of(data).id();
+            let made = chunks_made_from(original, &[ToolVersion::current()]);
+            let made: BTreeSet<_> = made.into_iter().collect();
+            let limit = EVERY * 2 + SOON;
+            let unused = HOUR * 24;
+            stage.script.pass_time(unused);
+            stage.until_made_has(3, &made, limit).await;
+            stage.fewest.set(u32::MAX);
+
+            for (heat, window, copies) in [(Heat::Hot, 1, 5), (Heat::Cool, 2, 3)] {
+                let victim = match victim {
+                    Victim::Leader => stage.script.leader().await,
+                    Victim::Other(node) => node,
+                };
+                tokio::join!(
+                    stage.set_heat(video, heat, window),
+                    stage.lose(victim, moment, lasts),
+                    stage.watch_all(),
+                );
+                stage.script.until_down(&FIVE, &[]).await;
+                // To a node that starts again, its copies count as used just now.
+                stage.script.pass_time(unused);
+                stage.until_made_has(copies, &made, limit).await;
+                let shown = match heat {
+                    Heat::Hot => [(video, Some(0))].into(),
+                    Heat::Cool => BTreeMap::new(),
+                };
+                let is_shown = |status: &ClusterStatus| status.hot_videos == shown;
+                stage.until_shown("complete", limit, is_shown).await;
+                stage.watch_all().await;
+            }
+            assert_eq!(stage.fewest.get(), 3);
+        });
+    });
+}
+
+#[test]
+fn a_hot_video_can_be_deleted() {
+    on_every_core(&[1, 2], |&seed| {
+        play(seed, 2, (50, 400), async move |mut stage| {
+            stage.library.upload(FIVE[0]).await;
+            stage.library.upload(FIVE[1]).await;
+            stage.until_all_done(RUNS_AGAIN).await;
+            let (video, data) = stage.library.videos.last().unwrap();
+            let made = chunks_made_from(object_of(data).id(), &[ToolVersion::current()]);
+            let made: BTreeSet<_> = made.into_iter().collect();
+            stage.set_heat(video.id, Heat::Hot, 1).await;
+            let count = made.len();
+            stage.script.until_copies(&made, count * 5, SOON * 2).await;
+            let original = stage.library.delete_last().await;
+            let is_gone = |status: &ClusterStatus| status.hot_videos.is_empty();
+            stage.until_shown("gone", SOON, is_gone).await;
+            stage.script.pass_time(HOUR * 24);
+            for chunks in [&made, &original] {
+                stage.script.until_copies(chunks, 0, EVERY + SOON).await;
+            }
             stage.watch_all().await;
         });
     });

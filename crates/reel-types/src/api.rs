@@ -143,6 +143,11 @@ pub struct ClusterStatus {
     /// leaves it out.
     #[serde(default)]
     pub missing: Missing,
+    /// The hot videos, and how many of their fourth and fifth copies all nodes together lack. Empty
+    /// for a video while a node has not looked yet. A node that runs an older version leaves this
+    /// out.
+    #[serde(default)]
+    pub hot_videos: BTreeMap<VideoId, Option<u64>>,
     /// The workers that the leader has heard from lately. A new leader takes a second or two to hear
     /// from all of them. A node that runs an older version leaves this out.
     #[serde(default)]
@@ -159,6 +164,7 @@ impl ClusterStatus {
             leader,
             missing: reports.sum(),
             nodes,
+            hot_videos: BTreeMap::new(),
             workers: Vec::new(),
         }
     }
@@ -435,7 +441,11 @@ mod tests {
             tool: ToolVersion::new("ffmpeg"),
             jobs: vec![job(WorkerTask::Probe), job(WorkerTask::Sound), job(part)],
         };
+        let hot_videos = [(11, Some(12)), (13, None)];
         let status = ClusterStatus {
+            hot_videos: hot_videos
+                .map(|(byte, missing)| (VideoId::from_bytes([byte; 16]), missing))
+                .into(),
             workers: vec![worker],
             ..ClusterStatus::new(
                 Epoch::new(3),
@@ -474,6 +484,7 @@ mod tests {
                 node(4, "down", json!(null)),
             ],
             "missing": {"copies": 6, "lost": 7},
+            "hot_videos": {"0b".repeat(16): 12, "0d".repeat(16): null},
             "workers": [{
                 "id": "0a".repeat(16),
                 "health": "responding",
@@ -497,10 +508,11 @@ mod tests {
     }
 
     #[test]
-    fn an_older_node_says_nothing_about_workers() {
+    fn an_older_node_says_nothing_about_workers_and_hot_videos() {
         let answer = json!({"epoch": 3, "leader": 1, "nodes": []});
         let status: ClusterStatus = serde_json::from_value(answer).unwrap();
         assert_eq!(status.workers, []);
+        assert_eq!(status.hot_videos, BTreeMap::new());
     }
 
     #[test]

@@ -6,12 +6,13 @@ use std::{sync::Arc, time::Duration};
 use reel_env::Clock;
 use reel_placement::rank;
 use reel_rpc::KnownMap;
-use reel_types::{ChunkId, Epoch, GarbageLimits, LiveList, NodeId};
+use reel_types::{ChunkId, Epoch, GarbageLimits, Homes, LiveList, NodeId};
 use tokio::time::Instant;
 
-use crate::decide::{Answers, Decision, Knowledge, List, decide};
-
-const HOMES: usize = 3;
+use crate::{
+    decide::{Answers, Decision, Knowledge, List, decide},
+    lacking::Need,
+};
 
 /// The last list of live chunks that this node got, and the rest that a decision needs. Clones
 /// share the list.
@@ -39,6 +40,17 @@ impl Known {
         self.map.current().epoch == self.asked_in
     }
 
+    /// Why this node is a home of the chunk, if it is one.
+    pub(crate) fn need(&self, chunk: ChunkId) -> Need {
+        let homes = rank(chunk, &self.map.current().nodes);
+        let mut first = homes.iter().take(Homes::Three.count());
+        if first.any(|home| *home == self.node) {
+            Need::Always
+        } else {
+            Need::WhileHot
+        }
+    }
+
     /// Goes by the age of the list and by the cluster map at this moment. Any map will do to fetch a
     /// chunk, and a chunk that no video uses goes without a look at its homes. Any other copy stays
     /// until the leader has confirmed the map, because this node may have acted on a newer one before
@@ -59,7 +71,7 @@ impl Known {
             self.map.current()
         };
         let mut homes = rank(chunk, &map.nodes);
-        homes.truncate(HOMES);
+        homes.truncate(self.list.homes(chunk).count());
         let knowledge = Knowledge {
             node: self.node,
             epoch: map.epoch,

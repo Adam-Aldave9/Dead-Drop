@@ -13,7 +13,7 @@ use tracing::warn;
 
 use crate::{
     ClusterChunks,
-    cluster_chunks::{Nodes, SAFE_COPIES, TooFew},
+    cluster_chunks::{HOMES, Nodes, SAFE_COPIES, TooFew},
     read::Place,
 };
 
@@ -38,7 +38,7 @@ impl ClusterChunks {
         let mut places = [Place::Home, Place::Other].into_iter();
         loop {
             let open = found.iter().filter(|(_, copies)| copies.size().is_none());
-            let open: Vec<_> = open.map(|(id, _)| *id).collect();
+            let open: Vec<_> = open.map(|(id, _)| (*id, HOMES)).collect();
             if open.is_empty() {
                 break;
             }

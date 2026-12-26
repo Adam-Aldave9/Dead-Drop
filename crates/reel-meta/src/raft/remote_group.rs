@@ -223,7 +223,10 @@ impl RemoteGroup {
             | Outcome::JobRequeued
             | Outcome::JobFailed
             | Outcome::LeaseOver
-            | Outcome::OutputRefused => {}
+            | Outcome::OutputRefused
+            | Outcome::HeatSet
+            | Outcome::OutdatedWindow
+            | Outcome::HotListFull => {}
         }
         Ok(answer.value)
     }

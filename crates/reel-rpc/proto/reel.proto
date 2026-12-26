@@ -100,6 +100,7 @@ message ProposeRequest {
     CommitVideo commit_video = 3;
     DeleteVideo delete_video = 4;
     StartProcessing start_processing = 5;
+    SetHot set_hot = 6;
   }
 }
 
@@ -118,6 +119,18 @@ message DeleteVideo {
 
 message StartProcessing {
   bytes video_id = 1;
+}
+
+message SetHot {
+  bytes video_id = 1;
+  Heat heat = 2;
+  uint64 window = 3;
+}
+
+enum Heat {
+  HEAT_UNSPECIFIED = 0;
+  HEAT_HOT = 1;
+  HEAT_COOL = 2;
 }
 
 message ProposeReply {
@@ -141,6 +154,9 @@ message ProposeReply {
     LeaseOver lease_over = 15;
     OutputRefused output_refused = 16;
     JobsRenewed jobs_renewed = 17;
+    HeatSet heat_set = 18;
+    OutdatedWindow outdated_window = 19;
+    HotListFull hot_list_full = 20;
   }
   uint64 position = 8;
 }
@@ -164,6 +180,12 @@ message JobFailed {}
 message LeaseOver {}
 
 message OutputRefused {}
+
+message HeatSet {}
+
+message OutdatedWindow {}
+
+message HotListFull {}
 
 message GetVideoRequest {
   bytes id = 1;
@@ -393,6 +415,14 @@ message Counters {
   uint64 reads = 3;
   // Not set until the node has found out what it lacks.
   Missing missing = 4;
+  // The hot videos that the node has looked at.
+  repeated HotVideo hot_videos = 5;
+}
+
+message HotVideo {
+  bytes id = 1;
+  // How many of its fourth and fifth copies are missing. Not set if that is not known.
+  optional uint64 missing = 2;
 }
 
 message Missing {
@@ -417,8 +447,15 @@ message News {
   // Empty if the node has the newest map already.
   optional ClusterMap newer_map = 1;
   repeated uint64 suspects = 2;
-  // The position of the last change to a video or to what was made of it.
+  // The position of the last change to a video, to what was made of it or to the hot list.
   uint64 last_video_change = 3;
+  HotList hot = 4;
+}
+
+message HotList {
+  // The position of the last change to it.
+  uint64 version = 1;
+  repeated bytes videos = 2;
 }
 
 message ClusterStatusRequest {}
@@ -428,6 +465,7 @@ message ClusterStatus {
   optional uint64 leader = 2;
   repeated NodeStatus nodes = 3;
   repeated WorkerStatus workers = 4;
+  repeated HotVideo hot_videos = 5;
 }
 
 message WorkerStatus {
@@ -476,6 +514,8 @@ enum Health {
 message LiveListRequest {
   // The version of the list that the caller has.
   optional uint64 known = 1;
+  // Whether the caller can read the chunks of the hot videos, which follow those of the list.
+  bool with_hot = 2;
 }
 
 message LiveListPart {
@@ -489,8 +529,16 @@ message LiveListPart {
 }
 
 message LiveListHeader {
-  // The position of the last change to a video or to what was made of it.
+  // The position of the last change to a video, to what was made of it or to the hot list.
   uint64 version = 1;
+  // In bytes.
+  uint64 size = 2;
+  // Their chunks follow those of the list, one video after another.
+  repeated HotChunks hot = 3;
+}
+
+message HotChunks {
+  bytes video = 1;
   // In bytes.
   uint64 size = 2;
 }

@@ -14,7 +14,8 @@ mod store;
 mod time;
 
 pub use cluster::{
-    CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, Missing, News, Node, NodeState,
+    CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, HotList, Missing, News, Node,
+    NodeState,
 };
 pub use events::{
     ClusterEvent, Event, EventLog, EventNumber, InvalidEvent, Logged, PlaybackEvent, Record,
@@ -22,8 +23,8 @@ pub use events::{
 };
 pub use id::{
     AnalyticsId, ChunkId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken, LogPosition,
-    NodeId, ObjectId, Offset, Partition, RequestId, SessionId, UploadId, VersionNumber, VideoId,
-    WorkerId,
+    NodeId, ObjectId, Offset, Partition, RequestId, SessionId, TimeWindow, UploadId, VersionNumber,
+    VideoId, WorkerId,
 };
 pub use jobs::{JobReport, JobResult, Jobs, LeasedJob, ReportAnswer};
 pub use limits::{GarbageLimits, InvalidGarbageLimits};
@@ -36,7 +37,7 @@ pub use processing::{
     Timing, ToolVersion, Version,
 };
 pub use store::{
-    Change, ChunkCopy, Chunks, Cluster, Homes, LiveLists, Metadata, NodeChunks, Outcome, Reply,
-    StoreError, Upload, Video,
+    Change, ChunkCopy, Chunks, Cluster, Heat, Homes, LiveLists, Metadata, NodeChunks, Outcome,
+    Reply, StoreError, Upload, Video,
 };
 pub use time::Timestamp;

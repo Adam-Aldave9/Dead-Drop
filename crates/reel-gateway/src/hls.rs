@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use reel_types::{
-    Homes, Planned, PlaybackEvent, Processing, Progress, VersionNumber, VideoId, api::NODE_HEADER,
+    Planned, PlaybackEvent, Processing, Progress, VersionNumber, VideoId, api::NODE_HEADER,
 };
 
 use crate::{
@@ -58,7 +58,8 @@ pub(crate) async fn file(
     let record = gateway.processing(id).await?;
     let chunk = planned(&record).and_then(|made| playlists::chunk(made, version, track, file));
     let chunk = chunk.ok_or(ApiError::NoSuchAddress)?;
-    let copy = gateway.chunks.get(chunk, Homes::Three).await?;
+    let homes = gateway.map.hot_list().homes(id);
+    let copy = gateway.chunks.get(chunk, homes).await?;
     if let (Track::Picture(quality), File::Segment { number }) = (track, file)
         && let (Some(session), Ok(segment)) = (session(&headers), number.try_into())
     {

@@ -751,7 +751,13 @@ fn a_list_of_live_chunks_of_any_size_arrives_as_it_was_sent() {
     for size in [0, 1, 8_192, 8_193, 32_768_u32] {
         let mut sim = reel_sim::builder(1).build();
         let ids = (0..size).map(|number| ChunkId::of(&number.to_le_bytes()));
-        let list = LiveList::new(LogPosition::new(7), ids.collect());
+        let list = LiveList::new(LogPosition::new(7), ids.clone().collect());
+        // None of a video, some of it or all of it can be on the list.
+        let hot = [(1, 0), (2, size / 2), (3, size)].map(|(byte, count)| {
+            let chunks = ids.clone().take(count as usize).collect();
+            (VideoId::from_bytes([byte; 16]), chunks)
+        });
+        let list = list.with_hot(hot.into());
         let expected = list.clone();
         sim.host("node", move || {
             let list = list.clone();

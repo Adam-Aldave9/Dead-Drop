@@ -5,8 +5,9 @@ mod workers;
 use bytes::Bytes;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
-    FailureDomain, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId, NodeState,
-    Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video, VideoId, WorkerId,
+    FailureDomain, Heat, HotList, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId,
+    NodeState, Object, Outcome, RequestId, TimeWindow, Timestamp, Upload, UploadId, Video, VideoId,
+    WorkerId,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus, WorkerStatus},
 };
 
@@ -137,7 +138,9 @@ impl From<CheckIn> for proto::CheckInRequest {
             bytes,
             reads,
             missing,
+            missing_extra,
         } = check_in.counters;
+        let hot_videos = missing_extra.into_iter();
         Self {
             node: Some(node_to_proto(check_in.node_id, check_in.node)),
             epoch: check_in.epoch.get(),
@@ -147,6 +150,9 @@ impl From<CheckIn> for proto::CheckInRequest {
                 bytes,
                 reads,
                 missing: missing.map(Into::into),
+                hot_videos: hot_videos
+                    .map(|(id, missing)| hot_video_to_proto(id, Some(missing)))
+                    .collect(),
             }),
         }
     }
@@ -158,6 +164,10 @@ impl TryFrom<proto::CheckInRequest> for CheckIn {
     fn try_from(check_in: proto::CheckInRequest) -> Result<Self, Malformed> {
         let (node_id, node) = node_from_proto(check_in.node.ok_or(Malformed::Missing("node"))?)?;
         let counters = check_in.counters.ok_or(Malformed::Missing("counters"))?;
+        let hot_videos = counters.hot_videos.iter().map(|video| {
+            let missing = video.missing.ok_or(Malformed::Missing("missing"))?;
+            Ok((video_id(&video.id)?, missing))
+        });
         Ok(Self {
             node_id,
             node,
@@ -168,8 +178,16 @@ impl TryFrom<proto::CheckInRequest> for CheckIn {
                 bytes: counters.bytes,
                 reads: counters.reads,
                 missing: counters.missing.map(Into::into),
+                missing_extra: hot_videos.collect::<Result<_, Malformed>>()?,
             },
         })
+    }
+}
+
+fn hot_video_to_proto(id: VideoId, missing: Option<u64>) -> proto::HotVideo {
+    proto::HotVideo {
+        id: bytes(id.as_bytes()),
+        missing,
     }
 }
 
@@ -215,6 +233,7 @@ impl From<News> for proto::News {
             newer_map: news.newer_map.map(Into::into),
             suspects: news.suspects.into_iter().map(NodeId::get).collect(),
             last_video_change: news.last_video_change.get(),
+            hot: Some(news.hot.into()),
         }
     }
 }
@@ -227,17 +246,44 @@ impl TryFrom<proto::News> for News {
             newer_map: news.newer_map.map(ClusterMap::try_from).transpose()?,
             suspects: news.suspects.into_iter().map(NodeId::new).collect(),
             last_video_change: LogPosition::new(news.last_video_change),
+            hot: news.hot.unwrap_or_default().try_into()?,
+        })
+    }
+}
+
+impl From<HotList> for proto::HotList {
+    fn from(hot: HotList) -> Self {
+        let videos = hot.videos.iter();
+        Self {
+            version: hot.version.get(),
+            videos: videos.map(|id| bytes(id.as_bytes())).collect(),
+        }
+    }
+}
+
+impl TryFrom<proto::HotList> for HotList {
+    type Error = Malformed;
+
+    fn try_from(hot: proto::HotList) -> Result<Self, Malformed> {
+        let videos = hot.videos.iter();
+        Ok(Self {
+            version: LogPosition::new(hot.version),
+            videos: videos.map(video_id).collect::<Result<_, _>>()?,
         })
     }
 }
 
 impl From<ClusterStatus> for proto::ClusterStatus {
     fn from(status: ClusterStatus) -> Self {
+        let hot_videos = status.hot_videos.into_iter();
         Self {
             epoch: status.epoch.get(),
             leader: status.leader.map(NodeId::get),
             nodes: status.nodes.into_iter().map(Into::into).collect(),
             workers: status.workers.into_iter().map(Into::into).collect(),
+            hot_videos: hot_videos
+                .map(|(id, missing)| hot_video_to_proto(id, missing))
+                .collect(),
         }
     }
 }
@@ -248,7 +294,10 @@ impl TryFrom<proto::ClusterStatus> for ClusterStatus {
     fn try_from(status: proto::ClusterStatus) -> Result<Self, Malformed> {
         let nodes = status.nodes.into_iter().map(NodeStatus::try_from);
         let workers = status.workers.into_iter().map(WorkerStatus::try_from);
+        let hot_videos = status.hot_videos.iter();
+        let hot_videos = hot_videos.map(|video| Ok((video_id(&video.id)?, video.missing)));
         Ok(Self {
+            hot_videos: hot_videos.collect::<Result<_, Malformed>>()?,
             workers: workers.collect::<Result<_, _>>()?,
             ..Self::new(
                 Epoch::new(status.epoch),
@@ -417,6 +466,21 @@ impl From<Change> for propose_request::Change {
             Change::StartProcessing { video_id } => Self::StartProcessing(proto::StartProcessing {
                 video_id: bytes(video_id.as_bytes()),
             }),
+            Change::SetHot {
+                video_id,
+                heat,
+                window,
+            } => {
+                let heat = match heat {
+                    Heat::Hot => proto::Heat::Hot,
+                    Heat::Cool => proto::Heat::Cool,
+                };
+                Self::SetHot(proto::SetHot {
+                    video_id: bytes(video_id.as_bytes()),
+                    heat: heat.into(),
+                    window: window.get(),
+                })
+            }
         }
     }
 }
@@ -442,6 +506,15 @@ impl TryFrom<propose_request::Change> for Change {
             propose_request::Change::StartProcessing(start) => Self::StartProcessing {
                 video_id: video_id(&start.video_id)?,
             },
+            propose_request::Change::SetHot(set) => Self::SetHot {
+                video_id: video_id(&set.video_id)?,
+                heat: match set.heat() {
+                    proto::Heat::Hot => Heat::Hot,
+                    proto::Heat::Cool => Heat::Cool,
+                    proto::Heat::Unspecified => return Err(Malformed::Missing("heat")),
+                },
+                window: TimeWindow::new(set.window),
+            },
         })
     }
 }
@@ -465,6 +538,9 @@ impl From<Outcome> for propose_reply::Outcome {
             Outcome::JobFailed => Self::JobFailed(proto::JobFailed {}),
             Outcome::LeaseOver => Self::LeaseOver(proto::LeaseOver {}),
             Outcome::OutputRefused => Self::OutputRefused(proto::OutputRefused {}),
+            Outcome::HeatSet => Self::HeatSet(proto::HeatSet {}),
+            Outcome::OutdatedWindow => Self::OutdatedWindow(proto::OutdatedWindow {}),
+            Outcome::HotListFull => Self::HotListFull(proto::HotListFull {}),
         }
     }
 }
@@ -496,6 +572,11 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
             propose_reply::Outcome::JobFailed(proto::JobFailed {}) => Self::JobFailed,
             propose_reply::Outcome::LeaseOver(proto::LeaseOver {}) => Self::LeaseOver,
             propose_reply::Outcome::OutputRefused(proto::OutputRefused {}) => Self::OutputRefused,
+            propose_reply::Outcome::HeatSet(proto::HeatSet {}) => Self::HeatSet,
+            propose_reply::Outcome::OutdatedWindow(proto::OutdatedWindow {}) => {
+                Self::OutdatedWindow
+            }
+            propose_reply::Outcome::HotListFull(proto::HotListFull {}) => Self::HotListFull,
         })
     }
 }
@@ -528,10 +609,34 @@ mod tests {
             Outcome::JobFailed,
             Outcome::LeaseOver,
             Outcome::OutputRefused,
+            Outcome::HeatSet,
+            Outcome::OutdatedWindow,
+            Outcome::HotListFull,
         ] {
             let sent = propose_reply::Outcome::from(outcome.clone());
             assert_eq!(Outcome::try_from(sent).unwrap(), outcome);
         }
+    }
+
+    #[test]
+    fn hot_and_cool_survive_the_trip() {
+        for heat in [Heat::Hot, Heat::Cool] {
+            let change = Change::SetHot {
+                video_id: VideoId::from_bytes([1; 16]),
+                heat,
+                window: TimeWindow::new(2),
+            };
+            let sent = propose_request::Change::from(change.clone());
+            assert_eq!(Change::try_from(sent).unwrap(), change);
+        }
+        let nothing = proto::SetHot {
+            video_id: bytes(&[1; 16]),
+            ..proto::SetHot::default()
+        };
+        assert_eq!(
+            Change::try_from(propose_request::Change::SetHot(nothing)),
+            Err(Malformed::Missing("heat"))
+        );
     }
 
     #[test]
@@ -556,6 +661,10 @@ mod tests {
             newer_map: Some(map),
             suspects: [NodeId::new(3), NodeId::new(4)].into(),
             last_video_change: LogPosition::new(10),
+            hot: HotList {
+                version: LogPosition::new(9),
+                videos: [11, 12].map(|byte| VideoId::from_bytes([byte; 16])).into(),
+            },
         };
         let check_in = CheckIn {
             node_id: NodeId::new(2),
@@ -570,10 +679,12 @@ mod tests {
                     copies: 9,
                     lost: 10,
                 }),
+                missing_extra: [(VideoId::from_bytes([11; 16]), 12)].into(),
             },
         };
         let mut knows_less = check_in.clone();
         knows_less.counters.missing = None;
+        knows_less.counters.missing_extra.clear();
         for check_in in [check_in, knows_less] {
             let sent = proto::CheckInRequest::from(check_in.clone());
             assert_eq!(CheckIn::try_from(sent).unwrap(), check_in);
@@ -608,7 +719,10 @@ mod tests {
             missing: None,
             ..last
         };
-        let status = ClusterStatus::new(
+        let hot_videos = [(8, Some(9)), (10, None)];
+        let hot_videos =
+            hot_videos.map(|(byte, missing)| (VideoId::from_bytes([byte; 16]), missing));
+        let mut status = ClusterStatus::new(
             Epoch::new(6),
             Some(NodeId::new(1)),
             vec![
@@ -618,6 +732,7 @@ mod tests {
                 node(4, Health::Down, None),
             ],
         );
+        status.hot_videos = hot_videos.into();
         for status in [status, ClusterStatus::default()] {
             let sent = proto::ClusterStatus::from(status.clone());
             assert_eq!(ClusterStatus::try_from(sent).unwrap(), status);

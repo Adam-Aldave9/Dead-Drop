@@ -45,6 +45,23 @@ impl RaftMetadata {
                 Some(video) => self.start_processing(request_id, video.original.id()).await,
                 None => Ok(Outcome::NoSuchVideo),
             },
+            Change::SetHot {
+                video_id,
+                heat,
+                window,
+            } => {
+                // Only the leader's map says for sure what the others know.
+                self.leading_term()?;
+                if !self.all_know(CommandSet::HOT_VIDEOS) {
+                    return Err(RaftMetadataError::OldNode);
+                }
+                let set = |_| Command::SetHot {
+                    video_id,
+                    heat,
+                    window,
+                };
+                self.write(request_id, set).await
+            }
         }
     }
 

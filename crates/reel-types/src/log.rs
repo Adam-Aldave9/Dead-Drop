@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Epoch, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object, ObjectId, RequestId, Timestamp,
-    ToolVersion, UploadId, VideoId, WorkerId,
+    Epoch, Heat, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object, ObjectId, RequestId,
+    TimeWindow, Timestamp, ToolVersion, UploadId, VideoId, WorkerId,
 };
 
 /// One line of the metadata log.
@@ -80,6 +80,12 @@ pub enum Command {
         /// The map that the change was based on. With any other, nothing changes.
         epoch: Epoch,
         change: MapChange,
+    },
+    SetHot {
+        video_id: VideoId,
+        heat: Heat,
+        /// When this was decided. The first decision for the latest window counts.
+        window: TimeWindow,
     },
 }
 

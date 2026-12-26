@@ -134,11 +134,16 @@ impl ClusterChunks {
 
     /// Asks every home of these chunks whether it has them, for a node that is no longer one. A home
     /// with another map than this node says nothing.
-    pub async fn copies_on_homes(&self, chunks: Vec<ChunkId>) -> Result<HomeCopies, StoreError> {
+    pub async fn copies_on_homes(
+        &self,
+        chunks: Vec<(ChunkId, Homes)>,
+    ) -> Result<HomeCopies, StoreError> {
         let nodes = self.nodes();
         let epoch = nodes.map.epoch;
-        let mut copies: BTreeMap<_, BTreeSet<_>> =
-            chunks.iter().map(|id| (*id, BTreeSet::new())).collect();
+        let mut copies: BTreeMap<_, BTreeSet<_>> = chunks
+            .iter()
+            .map(|(id, _)| (*id, BTreeSet::new()))
+            .collect();
         let questions = self.questions(&nodes, Place::Home, chunks).await?;
         let mut answers: FuturesUnordered<_> = questions
             .into_iter()
@@ -302,7 +307,7 @@ impl ClusterChunks {
         &self,
         nodes: &Arc<Nodes>,
         place: Place,
-        chunks: Vec<ChunkId>,
+        chunks: Vec<(ChunkId, Homes)>,
     ) -> Result<Questions, StoreError> {
         let nodes = Arc::clone(nodes);
         let sorting = self
@@ -396,11 +401,11 @@ impl Nodes {
     }
 
     /// What to ask those nodes that have this place in the ranking of a chunk.
-    fn questions(&self, place: Place, chunks: &[ChunkId]) -> Questions {
+    fn questions(&self, place: Place, chunks: &[(ChunkId, Homes)]) -> Questions {
         let mut questions = Questions::new();
-        for id in chunks {
+        for (id, homes) in chunks {
             let ranked = rank(*id, &self.map.nodes).into_iter().enumerate();
-            for (_, node) in ranked.filter(|(rank, _)| Place::of(*rank, HOMES) == place) {
+            for (_, node) in ranked.filter(|(rank, _)| Place::of(*rank, *homes) == place) {
                 if let Some(client) = self.clients.get(&node) {
                     let question = questions.entry(node);
                     let (_, asked) = question.or_insert_with(|| (Arc::clone(client), Vec::new()));

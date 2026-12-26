@@ -240,7 +240,10 @@ impl RaftMetadata {
             | Outcome::ProcessingStarted
             | Outcome::JobsRenewed
             | Outcome::LeaseGranted(_)
-            | Outcome::LeaseRefused => Err(RaftMetadataError::OtherRequest),
+            | Outcome::LeaseRefused
+            | Outcome::HeatSet
+            | Outcome::OutdatedWindow
+            | Outcome::HotListFull => Err(RaftMetadataError::OtherRequest),
         }
     }
 }

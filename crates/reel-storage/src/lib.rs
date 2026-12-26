@@ -7,6 +7,7 @@ mod decide;
 mod disk_check;
 mod index;
 mod known;
+mod lacking;
 #[cfg(feature = "sim")]
 mod mistake;
 mod moves;

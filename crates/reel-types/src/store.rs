@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ChunkId, Epoch, LeaseToken, LiveList, LogPosition, NodeId, Object, Processing, RequestId,
-    Timestamp, UploadId, VideoId, api::ClusterStatus,
+    TimeWindow, Timestamp, UploadId, VideoId, api::ClusterStatus,
 };
 
 /// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
@@ -51,6 +51,14 @@ impl Homes {
             Self::Five => 5,
         }
     }
+}
+
+/// Whether so many people watch a video that its renditions should have five homes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Heat {
+    Hot,
+    Cool,
 }
 
 /// A good copy of a chunk, and the node that had it.
@@ -104,6 +112,11 @@ pub enum Change {
     StartProcessing {
         video_id: VideoId,
     },
+    SetHot {
+        video_id: VideoId,
+        heat: Heat,
+        window: TimeWindow,
+    },
 }
 
 /// The answer to a change. A repeated request gets the same one again.
@@ -134,6 +147,12 @@ pub enum Outcome {
     LeaseOver,
     /// The output does not fit the job, or the plan has too many jobs. The lease goes on.
     OutputRefused,
+    /// The video may have been as hot or cool before.
+    HeatSet,
+    /// Another decision about the video, for this window or a later one, came first.
+    OutdatedWindow,
+    /// As many videos are hot as can be.
+    HotListFull,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

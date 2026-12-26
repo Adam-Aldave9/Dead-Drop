@@ -429,10 +429,15 @@ impl Node {
         ));
 
         let own_store = store.clone();
-        let counters = || Counters {
-            chunks: self.id.get(),
-            missing: own_store.as_ref().and_then(|own| own.counters().missing),
-            ..Counters::default()
+        let counters = || {
+            let own = own_store.as_ref().map(ChunkStore::counters);
+            let own = own.unwrap_or_default();
+            Counters {
+                chunks: self.id.get(),
+                missing: own.missing,
+                missing_extra: own.missing_extra,
+                ..Counters::default()
+            }
         };
         let Some(metadata) = metadata else {
             let group = RemoteGroup::new(self.env.clone(), &addresses(), Arc::clone(&map))?;

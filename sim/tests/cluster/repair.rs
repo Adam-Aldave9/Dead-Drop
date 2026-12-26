@@ -136,6 +136,10 @@ impl Library {
         chunks_of(&data).collect()
     }
 
+    pub fn files(&self) -> impl Iterator<Item = Vec<u8>> {
+        self.videos.iter().map(|(_, data)| data.clone())
+    }
+
     pub fn chunks(&self) -> BTreeSet<ChunkId> {
         let videos = self.videos.iter();
         videos.flat_map(|(_, data)| chunks_of(data)).collect()

@@ -6,7 +6,7 @@ use std::{
 
 use reel_env::Clock;
 use reel_types::{
-    CheckIn, ClusterMap, Counters, Node, NodeId, NodeState, Timestamp,
+    CheckIn, ClusterMap, Counters, HotList, Node, NodeId, NodeState, Timestamp, VideoId,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus},
 };
 use tokio::time::Instant;
@@ -131,6 +131,7 @@ impl Record {
             bytes,
             reads,
             missing,
+            missing_extra: _,
         } = self.counters;
         CheckInStatus {
             millis_ago: u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
@@ -158,7 +159,7 @@ impl Attendance {
         let Some(leading) = records.leading(term, now) else {
             return;
         };
-        let counters = check_in.counters;
+        let counters = check_in.counters.clone();
         let last = leading.nodes.remove(&check_in.node_id);
         let mut reads = last.map(|last| last.reads).unwrap_or_default();
         let has_restarted = reads.back().is_some_and(|(_, last)| *last > counters.reads);
@@ -221,6 +222,34 @@ impl Attendance {
             }
         });
         ClusterStatus::new(map.epoch, Some(leader), nodes.collect())
+    }
+
+    /// How many extra copies of each hot video the nodes lack. `None` for a video while one of them
+    /// has not looked yet.
+    pub(super) fn missing_extra(
+        &self,
+        term: u64,
+        map: &ClusterMap,
+        hot: &HotList,
+        clock: &dyn Clock,
+    ) -> BTreeMap<VideoId, Option<u64>> {
+        let mut records = self.records();
+        let leading = records.leading(term, clock.instant());
+        let leading = leading.as_deref();
+        let missing = |video: &VideoId| {
+            // Once a node is down, others have to hold its copies, and they count what they lack.
+            let mut homes = map
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.state == NodeState::Up);
+            homes.try_fold(0_u64, |total, (id, _)| {
+                let record = leading?.nodes.get(id)?;
+                let missing = record.counters.missing_extra.get(video)?;
+                Some(total.saturating_add(*missing))
+            })
+        };
+        let videos = hot.videos.iter();
+        videos.map(|video| (*video, missing(video))).collect()
     }
 
     /// The nodes that gateways should try last. The arguments are those of [`status`](Self::status).
@@ -286,7 +315,7 @@ pub(super) fn without_leader(map: &ClusterMap) -> ClusterStatus {
 
 #[cfg(test)]
 mod tests {
-    use reel_types::{CommandSet, Epoch, FailureDomain, InstanceId, Missing, Node};
+    use reel_types::{CommandSet, Epoch, FailureDomain, InstanceId, LogPosition, Missing, Node};
 
     use super::*;
 
@@ -340,6 +369,7 @@ mod tests {
                 bytes: 50,
                 reads,
                 missing: Some(MISSING),
+                missing_extra: BTreeMap::new(),
             },
         }
     }
@@ -380,6 +410,37 @@ mod tests {
         attendance.record(1, &check_in(THIRD, &clock, 0), &clock);
         let now = health(&attendance, 1, &clock);
         assert_eq!(now, [Responding, NotResponding, Responding]);
+    }
+
+    #[test]
+    fn a_hot_video_is_complete_only_once_every_node_has_looked() {
+        let clock = Fixed::start();
+        let attendance = Attendance::new(SilenceLimits::default());
+        let [seen, new, cooled] = [1, 2, 3].map(|byte| VideoId::from_bytes([byte; 16]));
+        let hot = HotList {
+            version: LogPosition::new(1),
+            videos: [seen, new].into(),
+        };
+        let report = |node, missing: &[(VideoId, u64)]| {
+            let mut check_in = check_in(node, &clock, 0);
+            check_in.counters.missing_extra = missing.iter().copied().collect();
+            attendance.record(1, &check_in, &clock);
+        };
+        let up = map_of([NodeState::Up; 3]);
+        let missing = |map| {
+            let missing = attendance.missing_extra(1, map, &hot, &clock);
+            assert!(missing.keys().eq([&seen, &new]));
+            [missing[&seen], missing[&new]]
+        };
+        report(LEADER, &[(seen, 5), (cooled, 100)]);
+        report(OTHER, &[(seen, 7), (new, 1)]);
+        assert_eq!(missing(&up), [None, None]);
+        let one_down = map_of([NodeState::Up, NodeState::Up, NodeState::Down]);
+        assert_eq!(missing(&one_down), [Some(12), None]);
+        report(LEADER, &[(seen, 0), (new, 0)]);
+        report(THIRD, &[(seen, 0), (new, u64::MAX)]);
+        assert_eq!(missing(&up), [Some(7), Some(u64::MAX)]);
+        assert_eq!(missing(&one_down), [Some(7), Some(1)]);
     }
 
     fn map_of(states: [NodeState; 3]) -> ClusterMap {

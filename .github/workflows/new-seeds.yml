@@ -15,6 +15,8 @@ jobs:
     env:
       RUST_VERSION: 1.100.1 # Same as in Dockerfile
       SECONDS_TO_TRY: 1800
+      # More than twice as fast, and every check in the code stays on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
     steps:
       - uses: actions/checkout@v7
       - run: |
@@ -27,7 +29,7 @@ jobs:
           end=$((SECONDS + SECONDS_TO_TRY))
           failed=0
           while ((SECONDS < end)); do
-            seeds="$first..$((first + 100))"
+            seeds="$first..$((first + 25))"
             echo "seeds $seeds"
             if ! REEL_SEEDS=$seeds cargo test --locked -p reel-sim --no-fail-fast \
               --test node --test cluster -- --nocapture \
@@ -36,7 +38,7 @@ jobs:
               failed=1
               cat run.log
             fi
-            first=$((first + 100))
+            first=$((first + 25))
           done
           exit $failed
       - name: Show the runs to save in sim/schedules

@@ -41,6 +41,8 @@ const BROKERS_CHOICE: i32 = -1;
 const MOST_OFFERED: &str = "100000";
 /// Readers that wait for somebody to continue where they have stopped.
 const MOST_IDLE: usize = 16;
+/// The question for the partitions blocks a thread, and a node that stops has to wait for it.
+const ATTEMPTS: u32 = 5;
 /// How many a reader skips before it pauses.
 const MOST_ERRORS: usize = 1_000;
 /// Somebody could have deleted the topics, or Kafka's disk.
@@ -165,12 +167,19 @@ impl KafkaLog {
     }
 
     async fn ask_for_partitions(&self, topic: Topic) -> Result<Vec<Partition>, LogError> {
-        let producer = self.published.clone();
-        let ask = move || {
-            let client = producer.client();
-            client.fetch_metadata(Some(topic.name()), TIME_TO_ANSWER)
+        let mut attempts = 1;
+        let answer = loop {
+            let producer = self.published.clone();
+            let ask = move || {
+                let client = producer.client();
+                client.fetch_metadata(Some(topic.name()), TIME_TO_ANSWER / ATTEMPTS)
+            };
+            match self.env.blocking(ask).await? {
+                Ok(answer) => break answer,
+                Err(error) if attempts == ATTEMPTS => return Err(error.into()),
+                Err(_) => attempts += 1,
+            }
         };
-        let answer = self.env.blocking(ask).await??;
         let mut partitions = Vec::new();
         for topic in answer.topics() {
             if let Some(error) = topic.error() {

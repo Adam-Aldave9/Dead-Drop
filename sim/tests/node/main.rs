@@ -82,6 +82,7 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
         }),
         web_dir: None,
         kafka: None,
+        analytics: None,
         part_size,
     }
 }

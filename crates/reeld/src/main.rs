@@ -13,7 +13,9 @@ use anyhow::{Context, bail};
 use clap::{Parser, ValueEnum, builder::NonEmptyStringValueParser};
 use reel_env::Env;
 use reel_types::{FailureDomain, GarbageLimits, MAX_CHUNK_SIZE, NodeId};
-use reeld::{Config, Deletion, SilenceLimits, StorageConfig, WorkerConfig};
+use reeld::{
+    AnalyticsConfig, Config, Deletion, SilenceLimits, StorageConfig, Thresholds, WorkerConfig,
+};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::warn;
 use tracing_subscriber::EnvFilter;
@@ -44,6 +46,12 @@ struct Args {
     /// for the files of its jobs, and FFmpeg.
     #[arg(long, env = "REEL_WORKER")]
     worker: bool,
+
+    /// Only count who watches what, and propose which videos are hot. One such node is enough for a
+    /// cluster. It has no number and stores no video. Apart from this it needs the list of metadata
+    /// nodes, Kafka, and a data folder of its own for the counts.
+    #[arg(long, env = "REEL_COUNT_EVENTS")]
+    count_events: bool,
 
     /// The number and gRPC address of each node that keeps metadata, such as
     /// 1=reeld-1:9000,2=reeld-2:9000. The list must be the same on every node, and node 1 must be
@@ -92,6 +100,11 @@ struct Args {
         value_parser = NonEmptyStringValueParser::new()
     )]
     kafka: Option<String>,
+
+    /// Where the node with --count-events answers, such as analytics:9000. The web page then shows
+    /// how many watch, and what they watch most.
+    #[arg(long, env = "REEL_ANALYTICS", value_name = "HOST:PORT")]
+    analytics: Option<String>,
 
     /// Address to serve HTTP on. Reel has no user accounts, so keep it private.
     #[arg(long, env = "REEL_LISTEN", default_value = "127.0.0.1:8080")]
@@ -149,6 +162,60 @@ struct Args {
         default_value_t = NonZeroU32::MIN
     )]
     divide_garbage_limits: NonZeroU32,
+
+    #[command(flatten)]
+    thresholds: ThresholdArgs,
+}
+
+/// Only a node with --count-events uses these. A window is 10 seconds long.
+#[derive(clap::Args)]
+struct ThresholdArgs {
+    /// So many viewers make a video hot. It then gets five copies.
+    #[arg(
+        long,
+        env = "REEL_HOT_VIEWERS",
+        value_name = "NUMBER",
+        default_value_t = Thresholds::default().hot
+    )]
+    hot_viewers: u32,
+
+    /// The number of viewers is the average of so many windows.
+    #[arg(
+        long,
+        env = "REEL_HOT_WINDOWS",
+        value_name = "NUMBER",
+        default_value_t = Thresholds::default().averaged
+    )]
+    hot_windows: u32,
+
+    /// With fewer viewers than this, a hot video starts to cool.
+    #[arg(
+        long,
+        env = "REEL_QUIET_VIEWERS",
+        value_name = "NUMBER",
+        default_value_t = Thresholds::default().quiet
+    )]
+    quiet_viewers: u32,
+
+    /// After so many windows in a row with so few viewers, a video is no longer hot.
+    #[arg(
+        long,
+        env = "REEL_QUIET_WINDOWS",
+        value_name = "NUMBER",
+        default_value_t = Thresholds::default().cool_after
+    )]
+    quiet_windows: u32,
+}
+
+impl From<ThresholdArgs> for Thresholds {
+    fn from(args: ThresholdArgs) -> Self {
+        Self {
+            hot: args.hot_viewers,
+            averaged: args.hot_windows,
+            quiet: args.quiet_viewers,
+            cool_after: args.quiet_windows,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]
@@ -200,6 +267,21 @@ async fn main() -> anyhow::Result<()> {
 
     let shutdown = shutdown_signal().context("cannot listen for shutdown signals")?;
     let metadata_nodes = all_different(args.metadata_nodes)?;
+    if args.count_events {
+        if args.worker || args.node_id.is_some() {
+            bail!("a node that counts events does nothing else, so it has no number and no jobs");
+        }
+        let config = AnalyticsConfig {
+            metadata_nodes,
+            kafka: args
+                .kafka
+                .context("a node that counts events needs Kafka")?,
+            grpc_listen: args.grpc_listen,
+            folder: (args.data_dir).context("a node that counts events needs a data folder")?,
+            thresholds: args.thresholds.into(),
+        };
+        return reeld::count_events(Env::real(), config, shutdown).await;
+    }
     if args.worker {
         if args.node_id.is_some() {
             bail!("a worker has no number, because it runs beside a node and not as a part of it");
@@ -243,6 +325,7 @@ async fn main() -> anyhow::Result<()> {
         storage,
         web_dir: args.web_dir,
         kafka: args.kafka,
+        analytics: args.analytics,
         part_size: MAX_CHUNK_SIZE,
     };
     reeld::run(Env::real(), config, shutdown).await

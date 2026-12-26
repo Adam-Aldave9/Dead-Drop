@@ -1597,6 +1597,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "reel-analytics",
  "reel-cli",
  "reel-env",
  "reel-events",

@@ -275,6 +275,41 @@ fn a_mark_takes_out_the_events_up_to_its_number() {
     assert_eq!(log.state.outbox().dropped(), 0);
 }
 
+#[test]
+fn the_next_event_is_found_by_its_number() {
+    let mut log = Log::with_events();
+    let next = |log: &Log, last| {
+        let next = log.state.outbox().after(last);
+        next.map(|event| event.number)
+    };
+    assert_eq!(log.state.outbox().oldest(), None);
+    assert_eq!(next(&log, EventNumber::default()), None);
+    log.save(1);
+    log.turn(1, Heat::Hot, 1);
+    log.delete(1);
+
+    let all = [number(3, 0), number(4, 0), number(5, 0), number(5, 1)];
+    let mut last = EventNumber::default();
+    for number in all {
+        assert_eq!(next(&log, last), Some(number));
+        last = number;
+    }
+    assert_eq!(next(&log, last), None);
+    assert_eq!(next(&log, number(3, 7)), Some(number(4, 0)));
+
+    let oldest = |log: &Log| log.state.outbox().oldest().map(|event| event.number);
+    assert_eq!(
+        (oldest(&log), log.state.outbox().waiting()),
+        (Some(all[0]), 4)
+    );
+    log.mark(CLUSTER, number(5, 0));
+    assert_eq!(
+        (oldest(&log), log.state.outbox().waiting()),
+        (Some(all[3]), 1)
+    );
+    assert_eq!(next(&log, EventNumber::default()), Some(all[3]));
+}
+
 /// Two leaders can each send a first mark.
 #[test]
 fn only_the_first_mark_of_all_names_the_cluster() {
@@ -323,6 +358,12 @@ fn a_full_outbox_drops_its_oldest_events() {
     assert!(log.numbers().into_iter().eq(kept));
     assert_eq!(log.numbers().len() as u64, MOST);
     assert_eq!(log.state.outbox().dropped(), 4);
+
+    // The leader may still try to publish one of those that are gone.
+    let next = log.state.outbox().after(number(first, 0)).unwrap();
+    assert_eq!(next.number, number(first + 4, 0));
+    log.mark(CLUSTER, number(first + 1, 0));
+    assert_eq!(log.numbers().len() as u64, MOST);
 
     log.mark(CLUSTER, number(last, 1));
     assert_eq!(log.numbers(), []);

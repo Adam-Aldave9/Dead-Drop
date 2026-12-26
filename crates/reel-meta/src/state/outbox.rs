@@ -50,20 +50,35 @@ impl Outbox {
     }
 
     pub fn events(&self) -> impl Iterator<Item = Logged<LogEvent>> {
-        let cluster = self.cluster.into_iter();
-        cluster.flat_map(|cluster| {
-            self.waiting.iter().map(move |waiting| Logged {
-                cluster,
-                number: waiting.number,
-                at: waiting.at,
-                change: waiting.change,
-            })
-        })
+        self.waiting.iter().filter_map(|event| self.named(event))
+    }
+
+    pub fn oldest(&self) -> Option<Logged<LogEvent>> {
+        self.named(self.waiting.front()?)
+    }
+
+    /// The first event with a higher number than this.
+    pub fn after(&self, number: EventNumber) -> Option<Logged<LogEvent>> {
+        let next = self.waiting.partition_point(|event| event.number <= number);
+        self.named(self.waiting.get(next)?)
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
     }
 
     /// How many there was no room for.
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    fn named(&self, event: &Waiting) -> Option<Logged<LogEvent>> {
+        Some(Logged {
+            cluster: self.cluster?,
+            number: event.number,
+            at: event.at,
+            change: event.change,
+        })
     }
 
     /// `at` is the position and the time of the entry.

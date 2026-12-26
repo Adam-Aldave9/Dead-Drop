@@ -479,6 +479,13 @@ message ClusterStatus {
   repeated NodeStatus nodes = 3;
   repeated WorkerStatus workers = 4;
   repeated HotVideo hot_videos = 5;
+  OutboxStatus outbox = 6;
+}
+
+message OutboxStatus {
+  uint64 waiting = 1;
+  optional uint64 oldest_millis_ago = 2;
+  uint64 dropped = 3;
 }
 
 message WorkerStatus {

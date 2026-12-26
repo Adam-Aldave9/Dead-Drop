@@ -8,7 +8,7 @@ use reel_types::{
     FailureDomain, Heat, HotList, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId,
     NodeState, Object, Outcome, RequestId, TimeWindow, Timestamp, Upload, UploadId, Video, VideoId,
     WorkerId,
-    api::{CheckInStatus, ClusterStatus, Health, NodeStatus, WorkerStatus},
+    api::{CheckInStatus, ClusterStatus, Health, NodeStatus, OutboxStatus, WorkerStatus},
 };
 
 use crate::{
@@ -284,6 +284,11 @@ impl From<ClusterStatus> for proto::ClusterStatus {
             hot_videos: hot_videos
                 .map(|(id, missing)| hot_video_to_proto(id, missing))
                 .collect(),
+            outbox: status.outbox.map(|outbox| proto::OutboxStatus {
+                waiting: outbox.waiting,
+                oldest_millis_ago: outbox.oldest_millis_ago,
+                dropped: outbox.dropped,
+            }),
         }
     }
 }
@@ -299,6 +304,11 @@ impl TryFrom<proto::ClusterStatus> for ClusterStatus {
         Ok(Self {
             hot_videos: hot_videos.collect::<Result<_, Malformed>>()?,
             workers: workers.collect::<Result<_, _>>()?,
+            outbox: status.outbox.map(|outbox| OutboxStatus {
+                waiting: outbox.waiting,
+                oldest_millis_ago: outbox.oldest_millis_ago,
+                dropped: outbox.dropped,
+            }),
             ..Self::new(
                 Epoch::new(status.epoch),
                 status.leader.map(NodeId::new),
@@ -739,6 +749,11 @@ mod tests {
             ],
         );
         status.hot_videos = hot_videos.into();
+        status.outbox = Some(OutboxStatus {
+            waiting: 7,
+            oldest_millis_ago: Some(8),
+            dropped: 9,
+        });
         for status in [status, ClusterStatus::default()] {
             let sent = proto::ClusterStatus::from(status.clone());
             assert_eq!(ClusterStatus::try_from(sent).unwrap(), status);

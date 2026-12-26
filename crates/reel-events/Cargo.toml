@@ -7,14 +7,22 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Adds the log that keeps its events in memory, and changes nothing else.
+sim = []
+
 [dependencies]
 bytes.workspace = true
+futures-util.workspace = true
+rdkafka.workspace = true
 reel-env.workspace = true
 reel-types.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 reel-env = { workspace = true, features = ["sim"] }
+reel-events = { path = ".", features = ["sim"] }
 reel-sim.workspace = true
 turmoil.workspace = true

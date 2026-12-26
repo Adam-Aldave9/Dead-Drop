@@ -1,5 +1,8 @@
 # Same Rust version as .tool-versions
 FROM rust:1.100.1-slim-trixie AS rust
+# They compile Kafka's client, which is written in C.
+RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
+    apt-get update && apt-get install -y --no-install-recommends g++ make
 
 FROM rust AS source
 WORKDIR /src

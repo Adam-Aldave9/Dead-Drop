@@ -218,3 +218,93 @@ spec:
             limits:
               cpu: "2"
               memory: 3Gi
+---
+# Carries events between the nodes. They work without it, too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: reel
+spec:
+  clusterIP: None
+  selector: { app: reel, role: kafka }
+  ports:
+    - name: kafka
+      port: 9092
+---
+# One broker. With three, the events would survive the loss of one.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: reel
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels: { app: reel, role: kafka }
+  template:
+    metadata:
+      labels: { app: reel, role: kafka }
+    spec:
+      # Otherwise Kubernetes sets variables such as KAFKA_PORT, which Kafka takes for settings.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: kafka
+          image: apache/kafka:4.4.0
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 1@localhost:9093
+            - name: KAFKA_LISTENERS
+              value: PLAINTEXT://:9092,CONTROLLER://:9093
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: PLAINTEXT://kafka-0.kafka:9092
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            # Not the volume itself, which can have a folder `lost+found`.
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data/events
+            # Kafka makes this topic itself, and wants three brokers for it unless told otherwise.
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            # The nodes create their topics. Otherwise a typo could create another one.
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_HEAP_OPTS
+              value: -Xms384m -Xmx384m
+          ports:
+            - name: kafka
+              containerPort: 9092
+          readinessProbe:
+            tcpSocket:
+              port: kafka
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 768Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 5Gi

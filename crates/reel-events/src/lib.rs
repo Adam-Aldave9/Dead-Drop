@@ -1,10 +1,15 @@
 //! The logs that carry events. The events themselves are in `reel-types`.
 
 mod error;
+mod kafka;
+#[cfg(feature = "sim")]
 mod memory;
 
 use std::time::Duration;
 
+pub use error::NoClient;
+pub use kafka::KafkaLog;
+#[cfg(feature = "sim")]
 pub use memory::{Faults, MemoryLog};
 
 /// How long an offered event may take before it is dropped.

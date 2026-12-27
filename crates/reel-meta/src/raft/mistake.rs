@@ -43,13 +43,15 @@ pub enum Mistake {
     RenewWithOwnTool,
     /// Also renews the other jobs of the original, although they have a lease.
     RenewLeased,
+    /// Marks events as published before the log has them.
+    MarkTooEarly,
 }
 
 /// Every command that a node has applied, with its outcome. Whoever reads it may empty it.
 pub type Applied = Arc<Mutex<Vec<(LogPosition, Entry, Outcome)>>>;
 
 impl Mistake {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ForgetVote,
         Self::AcknowledgeUnsynced,
         Self::TrustOwnAbsence,
@@ -62,6 +64,7 @@ impl Mistake {
         Self::LeaseForever,
         Self::RenewWithOwnTool,
         Self::RenewLeased,
+        Self::MarkTooEarly,
     ];
 
     /// Every node does this in the same way, so their states stay the same. Only with
@@ -117,7 +120,8 @@ impl Mistake {
             | Self::TrustOwnAbsence
             | Self::TrustOwnClock
             | Self::ListTooEarly
-            | Self::ListOnlyPublished => {}
+            | Self::ListOnlyPublished
+            | Self::MarkTooEarly => {}
         }
     }
 }

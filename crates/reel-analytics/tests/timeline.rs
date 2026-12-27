@@ -5,11 +5,17 @@
 
 use reel_analytics::Timeline;
 use reel_types::{
-    ClusterEvent, Event, EventNumber, LogPosition, Logged, NodeId, Offset, Record, Timestamp,
+    ClusterEvent, ClusterId, Event, EventNumber, LogPosition, Logged, NodeId, Offset, Record,
+    Timestamp,
 };
 
 fn event(position: u64, place: u32) -> Logged<ClusterEvent> {
+    event_of(1, position, place)
+}
+
+fn event_of(cluster: u8, position: u64, place: u32) -> Logged<ClusterEvent> {
     Logged {
+        cluster: ClusterId::from_bytes([cluster; 16]),
         number: EventNumber {
             position: LogPosition::new(position),
             place,
@@ -44,6 +50,26 @@ fn an_event_that_comes_again_is_there_once() {
     }
     assert!(timeline.events().eq(&events));
     assert_eq!(timeline.next(), Offset::new(3));
+}
+
+/// The metadata was lost, but the log was not.
+#[test]
+fn the_timeline_starts_again_with_a_new_cluster() {
+    let mut timeline = Timeline::default();
+    let old = [event_of(1, 3, 0), event_of(1, 8, 0)];
+    let new = [event_of(2, 2, 0), event_of(2, 5, 0)];
+    let events: Vec<_> = old.iter().chain(&new).collect();
+    for (offset, event) in (0..).zip(&events) {
+        read(&mut timeline, offset, event);
+    }
+    assert!(timeline.events().eq(&new));
+    read(&mut timeline, 4, &new[0]);
+    assert!(timeline.events().eq(&new));
+
+    for (offset, event) in (0..).zip(&events) {
+        read(&mut timeline, offset, event);
+    }
+    assert!(timeline.events().eq(&new));
 }
 
 #[test]

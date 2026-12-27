@@ -9,7 +9,7 @@ use reel_meta::SilenceLimits;
 use reel_placement::rank;
 use reel_sim::runs::on_every_core;
 use reel_types::{
-    ChunkId, ClusterMap, Missing, NodeChunks, NodeId,
+    ChunkId, ClusterMap, Homes, Missing, NodeChunks, NodeId,
     api::{ClusterStatus, Health, VideoInfo},
 };
 
@@ -54,11 +54,19 @@ pub async fn all_homes_have(
     map: &ClusterMap,
     chunks: &BTreeSet<ChunkId>,
 ) -> bool {
+    all_homes_have_while_hot(nodes, map, chunks, &BTreeSet::new()).await
+}
+
+/// The same, but the hot ones among the chunks have five homes.
+pub async fn all_homes_have_while_hot(
+    nodes: &[Rc<Node>],
+    map: &ClusterMap,
+    chunks: &BTreeSet<ChunkId>,
+    hot: &BTreeSet<ChunkId>,
+) -> bool {
     for node in nodes {
-        let mine = chunks.iter().filter(|id| {
-            let homes = rank(**id, &map.nodes).into_iter().take(HOMES);
-            homes.into_iter().any(|home| home == node.id)
-        });
+        let is_mine = |id: &&ChunkId| is_one_of_the_homes(node.id, **id, map, homes_of(id, hot));
+        let mine = chunks.iter().filter(is_mine);
         let mine: BTreeSet<_> = mine.copied().collect();
         if mine.is_empty() {
             continue;
@@ -90,7 +98,19 @@ pub async fn extra_copies(
 }
 
 pub fn is_home(node: NodeId, chunk: ChunkId, map: &ClusterMap) -> bool {
-    let mut homes = rank(chunk, &map.nodes).into_iter().take(HOMES);
+    is_one_of_the_homes(node, chunk, map, Homes::Three)
+}
+
+pub fn homes_of(chunk: &ChunkId, hot: &BTreeSet<ChunkId>) -> Homes {
+    if hot.contains(chunk) {
+        Homes::Five
+    } else {
+        Homes::Three
+    }
+}
+
+pub fn is_one_of_the_homes(node: NodeId, chunk: ChunkId, map: &ClusterMap, homes: Homes) -> bool {
+    let mut homes = rank(chunk, &map.nodes).into_iter().take(homes.count());
     homes.any(|home| home == node)
 }
 

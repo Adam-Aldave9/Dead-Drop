@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 
 use reel_env::Env;
 use reel_types::{
-    Analytics, ClusterEvent, EventNumber, HotList, LogPosition, Logged, News, NodeId, Reply,
-    StoreError, Timestamp, VideoId,
+    Analytics, ClusterEvent, ClusterId, EventNumber, HotList, LogPosition, Logged, News, NodeId,
+    Reply, StoreError, Timestamp, VideoId,
 };
 
 use crate::library::{Answer, NEW, TALK, UNKNOWN, send, send_to};
@@ -47,6 +47,7 @@ impl Analytics for Counted {
 
     fn timeline(&self) -> Reply<'_, Option<Vec<Logged<ClusterEvent>>>> {
         let event = |position, change| Logged {
+            cluster: ClusterId::from_bytes([1; 16]),
             number: EventNumber {
                 position: LogPosition::new(position),
                 place: 0,

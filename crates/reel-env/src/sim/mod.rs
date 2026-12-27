@@ -5,12 +5,13 @@ mod disk;
 use std::{
     io,
     net::SocketAddr,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use reel_types::Timestamp;
+use tokio::time::Instant;
 use turmoil::net::{TcpListener, TcpStream};
 
 pub use disk::{Fault, SimDisk};
@@ -57,6 +58,13 @@ impl Clock for SimClock {
         turmoil::since_epoch()
             .expect("the simulated clock only works inside a turmoil host")
             .into()
+    }
+
+    /// The tokio clock of each host begins at the real time at which the host was started. A test
+    /// that compares the times of two hosts would then depend on how busy the computer is.
+    fn instant(&self) -> Instant {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        *START + turmoil::sim_elapsed().unwrap_or_default()
     }
 }
 

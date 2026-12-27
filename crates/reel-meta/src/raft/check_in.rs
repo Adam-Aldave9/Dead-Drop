@@ -11,7 +11,7 @@ use reel_types::{
 };
 use tracing::{debug, info, warn};
 
-use super::{GroupMetadata, RaftMetadata, RaftMetadataError, attendance};
+use super::{GroupMetadata, RaftMetadata, RaftMetadataError, attendance, publisher};
 
 const EVERY: Duration = Duration::from_secs(1);
 /// Between two check-ins of a node that keeps hearing of a newer map but cannot get it.
@@ -107,12 +107,15 @@ impl RaftMetadata {
         self.raft.ensure_linearizable(ReadPolicy::LeaseRead).await?;
         let term = self.leading_term()?;
         let clock = &*self.env.clock;
-        let (map, hot, workers) = self.state.read(|state| {
+        let (map, hot, workers, outbox) = self.state.read(|state| {
+            let (map, hot) = (state.cluster_map().clone(), state.hot_list());
             let workers = self.leases.workers(term, state, clock);
-            (state.cluster_map().clone(), state.hot_list(), workers)
+            let outbox = publisher::status(state.outbox(), clock.now());
+            (map, hot, workers, outbox)
         });
         Ok(ClusterStatus {
             workers,
+            outbox,
             hot_videos: self.attendance.missing_extra(term, &map, &hot, clock),
             ..self.attendance.status(term, self.node_id, &map, clock)
         })

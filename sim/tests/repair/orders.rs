@@ -230,7 +230,9 @@ fn victims(mistake: Mistake) -> &'static [Order] {
         | Mistake::SweepWithOldList
         | Mistake::SweepAfterOneLook
         | Mistake::KeepDamaged
-        | Mistake::SkipDiskCheck => &[],
+        | Mistake::SkipDiskCheck
+        | Mistake::CoolWithoutAsking
+        | Mistake::RankByHeat => &[],
         Mistake::MoveWithoutAsking => &[Order::AHomeWithoutACopy],
         Mistake::MoveAnyAge => &[Order::UsedThenAsked, Order::HomesThatReturn],
         Mistake::AskTooEarly => &[Order::AskedTooEarly],

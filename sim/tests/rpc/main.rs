@@ -15,14 +15,16 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     future::pending,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     net::Ipv4Addr,
     path::Path,
+    pin::Pin,
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -45,7 +47,10 @@ use reel_types::{
     StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
     api::ClusterStatus,
 };
-use tokio::sync::Notify;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::Notify,
+};
 use turmoil::Sim;
 
 use cluster_chunks::assert_unavailable;
@@ -916,6 +921,84 @@ fn a_raft_message_for_another_instance_is_refused() {
             };
             assert!(refusal.message().contains(&old.to_string()), "{refusal:?}");
         }
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// Counts the bytes that arrive.
+struct Counted {
+    stream: Connection,
+    arrived: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buffer.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(context, buffer);
+        let arrived = buffer.filled().len() - before;
+        self.arrived.fetch_add(arrived, Ordering::Relaxed);
+        read
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(context, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+}
+
+#[test]
+fn a_snapshot_for_another_instance_is_refused_only_once_it_has_arrived() {
+    let mut sim = reel_sim::builder(1).build();
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&arrived);
+    sim.host("node", move || {
+        let counter = Arc::clone(&counter);
+        async move {
+            let services = Services {
+                chunks: Arc::new(Silent),
+                metadata: Some(MetadataServices {
+                    metadata: Arc::new(Silent),
+                    check_ins: Arc::new(Silent),
+                    live_lists: Arc::new(Silent),
+                    jobs: Arc::new(Silent),
+                    raft: Arc::new(Unreached),
+                }),
+                map: heard(ClusterMap::default()),
+            };
+            let connections = accept(&Env::simulated(1, SimDisk::new())).await;
+            let counted = connections.map(move |stream| {
+                let arrived = Arc::clone(&counter);
+                Box::new(Counted { stream, arrived }) as Connection
+            });
+            Ok(reel_rpc::serve(counted, services, pending()).await?)
+        }
+    });
+    sim.client("caller", async move {
+        let raft = RemoteRaft::new(caller(), NODE)?;
+        let (_, snapshot) = data(1_000_000, 1);
+        let (old, size) = (InstanceId::from_bytes([8; 16]), snapshot.len());
+        let refused = raft.install_snapshot(old, Json::of(&"a")?, snapshot, CALL_TIME);
+        assert!(matches!(refused.await, Err(RpcError::Failed(_))));
+        let arrived = arrived.load(Ordering::Relaxed);
+        assert!(arrived > size, "{arrived} bytes of {size}");
         Ok(())
     });
     sim.run().unwrap();

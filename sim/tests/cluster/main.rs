@@ -17,6 +17,7 @@ mod live_lists;
 mod lost_nodes;
 mod membership;
 mod nodes;
+mod outbox;
 mod playback;
 mod remote_reads;
 mod repair;
@@ -169,6 +170,7 @@ fn symptom(mistake: Mistake) -> &'static str {
         Mistake::AcceptAnyToken | Mistake::CountTokensPerJob | Mistake::LeaseForever => "rule 3",
         Mistake::RenewWithOwnTool => "two nodes disagree",
         Mistake::RenewLeased => "is live: true",
+        Mistake::MarkTooEarly => "the reader missed",
     }
 }
 
@@ -186,6 +188,7 @@ fn test_that_notices(mistake: Mistake) -> &'static str {
         | Mistake::LeaseForever
         | Mistake::RenewWithOwnTool
         | Mistake::RenewLeased => leases::MAIN_TEST,
+        Mistake::MarkTooEarly => outbox::MAIN_TEST,
     }
 }
 

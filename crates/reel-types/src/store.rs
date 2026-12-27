@@ -156,6 +156,8 @@ pub enum Outcome {
     /// The leader's clock is too far behind the window. It wrote no entry, so the same request can
     /// still count later.
     WindowAhead,
+    /// Even if there was nothing to take out.
+    EventsMarked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -374,7 +374,7 @@ fn every_gateway_soon_says_that_a_killed_node_does_not_respond() {
             while noticed.contains(&None) {
                 clock.sleep(Duration::from_millis(100)).await;
                 for (gateway, noticed) in survivors.into_iter().zip(&mut noticed) {
-                    let passed = start.elapsed();
+                    let passed = clock.instant() - start;
                     let status = script.status(gateway).await;
                     for survivor in survivors {
                         let health = health_of(&status, survivor);
@@ -421,7 +421,7 @@ fn without_a_leader_a_node_shows_its_own_map_and_says_so() {
                 clock.sleep(Duration::from_millis(500)).await;
                 let start = clock.instant();
                 let status = script.status(alone).await;
-                assert!(start.elapsed() <= Duration::from_secs(1));
+                assert!(clock.instant() - start <= Duration::from_secs(1));
                 assert_eq!((status.epoch, status.leader), (map.epoch, None));
                 let nodes = status.nodes.into_iter().map(|node| {
                     assert_eq!((node.health, node.last_check_in), (Health::Unknown, None));
@@ -451,7 +451,7 @@ fn a_leader_that_is_cut_off_is_never_named_beside_the_next_one() {
                 clock.sleep(Duration::from_millis(100)).await;
                 let start = clock.instant();
                 let status = script.status(asked).await;
-                let took = start.elapsed();
+                let took = clock.instant() - start;
                 assert!(took <= Duration::from_millis(1_001), "{took:?}");
                 next = status.leader.filter(|leader| *leader != old);
                 if next.is_some() {
@@ -492,7 +492,7 @@ fn a_leader_that_dies_at_once_takes_the_blame_itself() {
             };
             loop {
                 clock.sleep(Duration::from_millis(100)).await;
-                let passed = start.elapsed();
+                let passed = clock.instant() - start;
                 // Nobody can lead before the first one is back.
                 assert!(passed < Duration::from_secs(12), "seed {seed}");
                 let status = script.status(asked).await;
@@ -702,7 +702,7 @@ async fn hand_over(script: &Script, leader: NodeId) -> Duration {
     let node = script.node(leader);
     let asked = node.ask(async |node| node.metadata().hand_over().await);
     asked.await.unwrap();
-    start.elapsed()
+    script.env.clock.instant() - start
 }
 
 #[test]
@@ -790,9 +790,10 @@ fn a_killed_leader_that_comes_back_leaves_the_next_one_alone() {
             script.act(Act::Start(old));
             let clock = &script.env.clock;
             let start = clock.instant();
-            while start.elapsed() < Duration::from_secs(3) {
+            while clock.instant() - start < Duration::from_secs(3) {
                 let leads = script.node(new).ask(async |node| node.leads());
-                assert_eq!(leads.await, Some(true), "after {:?}", start.elapsed());
+                let (leads, passed) = (leads.await, clock.instant() - start);
+                assert_eq!(leads, Some(true), "after {passed:?}");
                 clock.sleep(POLL).await;
             }
             script.map(&NODES, 3).await;
@@ -816,7 +817,7 @@ fn a_group_goes_on_if_the_next_leader_dies_as_the_old_one_comes_back() {
             let start = clock.instant();
             let [_, other] = script.others(new);
             script.open_upload(other).await;
-            let paused = start.elapsed();
+            let paused = clock.instant() - start;
             assert!(paused < Duration::from_secs(3), "{paused:?}");
             for node in script.others(new) {
                 let found = script.find_upload(node, before.id).await;

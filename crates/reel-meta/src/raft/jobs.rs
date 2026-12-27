@@ -244,7 +244,8 @@ impl RaftMetadata {
             | Outcome::HeatSet
             | Outcome::OutdatedWindow
             | Outcome::HotListFull
-            | Outcome::WindowAhead => Err(RaftMetadataError::OtherRequest),
+            | Outcome::WindowAhead
+            | Outcome::EventsMarked => Err(RaftMetadataError::OtherRequest),
         }
     }
 }

@@ -35,12 +35,12 @@ use reel_cli::Progress;
 use reel_env::{BoxFuture, Connection, Env, File, Listener, Network};
 use reel_events::KafkaLog;
 use reel_types::{
-    ChunkId, Event, EventLog, FFMPEG_VERSION, MAX_CHUNK_SIZE, NodeId, Offset, PlaybackEvent,
-    Quality, SessionId, Topic, VideoId,
+    ChunkId, ClusterEvent, Event, EventLog, FFMPEG_VERSION, Logged, MAX_CHUNK_SIZE, NodeId, Offset,
+    Partition, PlaybackEvent, Quality, SessionId, Topic, VideoEvent, VideoId,
     api::{
         ClusterStatus, CommitUpload, Health, HotVideoViewers, MissingParts, NODE_HEADER,
         OpenedUpload, PlaybackReport, PlayerEvent, ProcessingState, ProcessingStatus, Replays,
-        SESSION_HEADER, StoredPart, VideoDetails, VideoInfo,
+        SESSION_HEADER, StoredPart, Timeline, TimelineEvent, VideoDetails, VideoInfo,
     },
 };
 use tempfile::TempDir;
@@ -50,7 +50,6 @@ use tokio::{
 };
 
 #[path = "../../reel-events/tests/contract/broker.rs"]
-#[allow(dead_code, reason = "the tests of reel-events also freeze their Kafka")]
 mod broker;
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -895,7 +894,7 @@ async fn nodes_whose_kafka_is_away_start_work_and_stop_as_usual() {
     for node in nodes {
         let start = env.clock.instant();
         let (status, log) = node.stop();
-        let took = start.elapsed();
+        let took = env.clock.instant() - start;
         println!("stopped after {took:?}");
         assert!(status.success(), "{log}");
         assert!(log.contains("sending events to Kafka"), "{log}");
@@ -983,7 +982,7 @@ async fn an_analytics_node_answers_gateways_even_without_kafka() {
 
     let start = env.clock.instant();
     let (status, log) = counting.stop();
-    let took = start.elapsed();
+    let took = env.clock.instant() - start;
     println!("stopped after {took:?}");
     assert!(status.success(), "{log}");
     assert!(log.contains("listening for gateways"), "{log}");
@@ -1237,6 +1236,174 @@ async fn one_viewer_makes_a_video_hot_and_counts_as_one_even_after_a_kill() {
     println!("played {played:?}");
 }
 
+/// Reads all that Kafka has of a topic with one partition, by the same rule as the analytics node.
+/// Also returns how many events it skipped, because they came again.
+async fn read_logged<E>(env: &Env, log: &KafkaLog) -> (Vec<Logged<E>>, usize)
+where
+    Logged<E>: Event,
+{
+    const NOTHING_LEFT: Duration = Duration::from_secs(3);
+    let (mut offset, mut again) = (Offset::default(), 0);
+    let mut events = Vec::<Logged<E>>::new();
+    let topic = Logged::<E>::TOPIC;
+    let mut limit = LIMIT;
+    while let Ok(records) = env
+        .timeout(limit, log.read(topic, Partition::new(0), offset))
+        .await
+    {
+        limit = NOTHING_LEFT;
+        for record in records.unwrap() {
+            offset = record.offset.next();
+            let event = Logged::<E>::from_bytes(&record.event).unwrap();
+            if events.last().is_none_or(|last| event.number > last.number) {
+                events.push(event);
+            } else {
+                again += 1;
+            }
+        }
+    }
+    println!("{topic}: {} events, and {again} came again", events.len());
+    (events, again)
+}
+
+/// Two leaders die, one while Kafka does not answer and one while it is away.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker, and takes about a minute"]
+async fn every_change_reaches_kafka_and_the_timeline_whoever_dies() {
+    let env = Env::real();
+    let broker = Broker::create(&env).await;
+    broker.start();
+    let cluster = Cluster::new().await;
+    let analytics = free_address().await.to_string();
+    let start = |node| {
+        let events = ["--kafka", &broker.address, "--analytics", &analytics];
+        let silence = ["--suspect-after", "2", "--down-after", "8"];
+        cluster.start_with(node, &[events, silence].concat())
+    };
+    let mut nodes: Vec<_> = (0..NODES).map(start).collect();
+    let folder = tempfile::tempdir().unwrap();
+    let mut counting = count_events(&cluster, &analytics, &broker.address, folder.path());
+    let _counting = KilledOnDrop(counting.stdout(Stdio::null()).spawn().unwrap());
+
+    let (path, _) = create_file(folder.path(), 1);
+    let put = async |node: &Node| {
+        let gateway = format!("http://127.0.0.1:{}", node.port);
+        let uploaded = reel_cli::put(env.clone(), gateway.parse().unwrap(), &path, |_| {}).await;
+        uploaded.unwrap().video.id
+    };
+    let delete = async |node: &Node, video: VideoId| {
+        let path = format!("/v1/videos/{video}");
+        let (deleted, _) = node.send(Method::DELETE, &path, "").await;
+        assert!(deleted.is_success(), "{deleted}");
+    };
+    let leader = async |node: &Node| {
+        let leader = node.wait_for_cluster().await.leader.unwrap();
+        leader.get() as usize - 1
+    };
+    let outbox = async |node: &Node| node.wait_for_cluster().await.outbox;
+    let until_all_is_out = async |node: &Node| {
+        let waiting = async {
+            while outbox(node).await.is_none_or(|outbox| outbox.waiting > 0) {
+                env.clock.sleep(POLL).await;
+            }
+        };
+        let waited = env.timeout(LIMIT * 3, waiting).await;
+        assert!(waited.is_ok(), "{:?}", outbox(node).await);
+    };
+    let next = |node: usize| (node + 1) % NODES;
+    let id = |node: usize| NodeId::new(node as u64 + 1);
+
+    until_all_is_out(&nodes[0]).await;
+    let first = put(&nodes[0]).await;
+    let away = next(leader(&nodes[0]).await);
+    nodes[away].kill();
+    let other = &nodes[next(away)];
+    other.wait_for(away, Health::Down).await;
+    until_all_is_out(other).await;
+
+    // Kafka stores what this leader has sent only once it is dead, and the next one sends it again.
+    broker.freeze();
+    nodes[away] = start(away);
+    nodes[away].wait_for(away, Health::Responding).await;
+    let sender = leader(&nodes[away]).await;
+    env.clock.sleep(Duration::from_secs(3)).await;
+    nodes[sender].kill();
+    nodes[sender] = start(sender);
+    broker.thaw();
+    delete(&nodes[away], first).await;
+    until_all_is_out(&nodes[away]).await;
+
+    broker.kill();
+    let before = env.clock.instant();
+    let second = put(&nodes[0]).await;
+    let saved = env.clock.instant();
+    let check_oldest = async |node: &Node, waiting: u64| {
+        let now = env.clock.instant();
+        let least = (now - saved).saturating_sub(Duration::from_millis(10));
+        let outbox = outbox(node).await.unwrap();
+        let age = Duration::from_millis(outbox.oldest_millis_ago.unwrap());
+        let most = env.clock.instant() - before;
+        assert!((least..=most).contains(&age), "{outbox:?}");
+        assert_eq!((outbox.waiting, outbox.dropped), (waiting, 0));
+    };
+    env.clock.sleep(Duration::from_secs(3)).await;
+    check_oldest(&nodes[0], 1).await;
+
+    let dead = leader(&nodes[0]).await;
+    nodes[dead].kill();
+    let other = &nodes[next(dead)];
+    other.wait_for(dead, Health::Down).await;
+    let third = put(other).await;
+    nodes[dead] = start(dead);
+    nodes[dead].wait_for(dead, Health::Responding).await;
+    check_oldest(&nodes[dead], 4).await;
+    broker.start();
+    until_all_is_out(&nodes[dead]).await;
+
+    delete(&nodes[dead], second).await;
+    until_all_is_out(&nodes[dead]).await;
+
+    let log = Arc::new(KafkaLog::new(env.clone(), &broker.address).unwrap());
+    let (videos, _) = read_logged::<VideoEvent>(&env, &log).await;
+    let (changes, again) = read_logged::<ClusterEvent>(&env, &log).await;
+    assert!(again > 0, "the first return should have arrived twice");
+    log.close().await;
+    let of_one_cluster = videos.iter().map(|event| event.cluster);
+    let mut of_one_cluster = of_one_cluster.chain(changes.iter().map(|event| event.cluster));
+    assert!(of_one_cluster.all(|cluster| cluster == videos[0].cluster));
+
+    let videos: Vec<_> = videos.into_iter().map(|event| event.change).collect();
+    let VideoEvent::Saved { original, .. } = videos[0] else {
+        panic!("{videos:?}");
+    };
+    let saved = |video| VideoEvent::Saved { video, original };
+    let deleted = |video| VideoEvent::Deleted { video };
+    let expected = [
+        saved(first),
+        deleted(first),
+        saved(second),
+        saved(third),
+        deleted(second),
+    ];
+    assert_eq!(videos, expected);
+    let expected = [
+        ClusterEvent::NodeDown { node: id(away) },
+        ClusterEvent::NodeBack { node: id(away) },
+        ClusterEvent::NodeDown { node: id(dead) },
+        ClusterEvent::NodeBack { node: id(dead) },
+    ];
+    let happened: Vec<_> = changes.iter().map(|event| event.change).collect();
+    assert_eq!(happened, expected);
+
+    let timeline = nodes[0].body("/v1/cluster/events").await;
+    let timeline: Timeline = serde_json::from_slice(&timeline).unwrap();
+    let changes = changes.into_iter().map(|event| TimelineEvent {
+        at: event.at,
+        change: event.change,
+    });
+    assert_eq!(timeline.events, changes.collect::<Vec<_>>());
+}
+
 /// Leads to the nodes that run now, because each start gets a new port.
 #[derive(Clone)]
 struct ToNodes {
@@ -1406,7 +1573,7 @@ impl Viewer {
                 && !is_over()
                 && let Ok(Some(Ok(frame))) = env.timeout(LONGEST_SILENCE, body.frame()).await
             {
-                longest = longest.max(waiting_since.elapsed());
+                longest = longest.max(env.clock.instant() - waiting_since);
                 let data = frame.into_data().unwrap();
                 expected.resize(data.len(), 0);
                 self.file.read_at(offset, &mut expected).unwrap();
@@ -1423,7 +1590,7 @@ impl Viewer {
                 env.clock.sleep(POLL).await;
             }
         }
-        longest.max(waiting_since.elapsed())
+        longest.max(env.clock.instant() - waiting_since)
     }
 
     async fn ask(&self, env: &Env, node: usize, from: u64) -> Option<Incoming> {
@@ -1485,7 +1652,7 @@ async fn a_video_plays_on_while_each_node_is_killed_in_turn() {
         let next = nodes[survivor].wait_for_cluster().await.leader;
         if leader == Some(NodeId::new(victim as u64 + 1)) {
             assert_ne!(next, leader);
-            elections.push(start.elapsed());
+            elections.push(env.clock.instant() - start);
         }
         env.clock.sleep(TIME_AWAY).await;
         nodes[victim] = cluster.start(victim);

@@ -9,7 +9,7 @@ use std::{
     num::NonZeroU32,
     process,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU16, Ordering},
     },
     thread,
@@ -28,10 +28,11 @@ use reel_rpc::{
 };
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet, Counters, Encoded,
-    Epoch, FailureDomain, FrameRate, GarbageLimits, Heat, Homes, HotList, InstanceId, Job,
-    JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks,
-    NodeId, Object, Outcome, Plan, Progress, Quality, Rendition, Reply, RequestId, Segment,
-    StoreError, TimeWindow, Timestamp, Timing, ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    Epoch, EventLog, FailureDomain, FrameRate, GarbageLimits, Heat, Homes, HotList, InstanceId,
+    Job, JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks,
+    NodeId, Object, Offset, Outcome, Partition, Plan, Progress, Quality, Record, Rendition, Reply,
+    RequestId, Segment, StoreError, Target, TimeWindow, Timestamp, Timing, ToolVersion, Topic,
+    Upload, UploadId, VideoId, WorkerId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -51,6 +52,27 @@ type Addresses = BTreeMap<NodeId, String>;
 
 fn request_id(number: u8) -> RequestId {
     RequestId::from_bytes([number; 16])
+}
+
+/// Keeps the topic of each event that was published.
+#[derive(Default)]
+struct Topics(Mutex<Vec<Topic>>);
+
+impl EventLog for Topics {
+    fn offer(&self, _: Topic, _: Target, _: Bytes) {}
+
+    fn publish(&self, topic: Topic, _: Target, _: Bytes) -> Reply<'_, ()> {
+        self.0.lock().unwrap().push(topic);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn partitions(&self, _: Topic) -> Reply<'_, Vec<Partition>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn read(&self, _: Topic, _: Partition, _: Offset) -> Reply<'_, Vec<Record>> {
+        Box::pin(pending())
+    }
 }
 
 struct NoChunks;
@@ -973,6 +995,42 @@ fn jobs_wait_until_every_metadata_node_knows_them() {
     let state = cluster.settle();
     assert!(state.processing(next).is_some());
     assert_eq!(state.jobs().count(), 2);
+}
+
+/// An older node applies the same entries without writing down any events.
+#[test]
+fn events_are_published_once_every_metadata_node_knows_the_command() {
+    let mut cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let old = cluster.kill_older_follower(1, CommandSet::HOT_VIDEOS);
+    let log = Arc::new(Topics::default());
+    for node in cluster.running.values() {
+        let (metadata, log) = (Arc::clone(&node.metadata), Arc::clone(&log));
+        node.runtime
+            .spawn(async move { metadata.publish_events(&*log).await });
+    }
+    let outbox = |cluster: &Cluster| {
+        let status = cluster.ask(cluster.leader(), |node| reel_types::Cluster::status(node));
+        status.outbox
+    };
+
+    let first = cluster.open_upload(2);
+    let first = cluster.commit_video(3, &first, 1);
+    cluster.pause(Duration::from_millis(2_500));
+    assert_eq!(outbox(&cluster), None);
+
+    cluster.start([old]);
+    cluster.wait("the outbox is on", |cluster| outbox(cluster));
+    cluster.propose(4, &Change::DeleteVideo { video_id: first });
+    let second = cluster.open_upload(5);
+    cluster.commit_video(6, &second, 1);
+    cluster.wait("both events are marked", |cluster| {
+        let is_out = log.0.lock().unwrap().len() >= 2;
+        let outbox = outbox(cluster)?;
+        (is_out && outbox.waiting == 0).then_some(())
+    });
+    let topics = log.0.lock().unwrap().clone();
+    assert_eq!(topics, [Topic::VideoLifecycle, Topic::VideoLifecycle]);
 }
 
 /// The same goes for the command that renews jobs.

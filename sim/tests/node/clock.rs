@@ -8,6 +8,7 @@ use std::{
 
 use reel_env::{Clock, Env};
 use reel_types::Timestamp;
+use tokio::time::Instant;
 
 /// A clock that somebody can set ahead. Its timer stays right.
 pub struct SettableClock {
@@ -35,5 +36,9 @@ impl Clock for SettableClock {
     fn now(&self) -> Timestamp {
         let ahead = Duration::from_secs(self.seconds_ahead.load(Ordering::Relaxed));
         self.right.now().saturating_add(ahead)
+    }
+
+    fn instant(&self) -> Instant {
+        self.right.instant()
     }
 }

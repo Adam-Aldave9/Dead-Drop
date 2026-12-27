@@ -6,9 +6,13 @@
 )]
 
 use std::{
+    cell::RefCell,
+    collections::BTreeSet,
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    rc::Rc,
+    thread,
     time::Duration,
 };
 
@@ -248,4 +252,23 @@ fn connections_carry_bytes_both_ways() {
         let refused = env.network.connect("127.0.0.1", port).await;
         assert_eq!(refused.err().unwrap().kind(), ErrorKind::ConnectionRefused);
     });
+}
+
+/// Real time goes by while a busy computer starts one machine after another.
+#[test]
+fn simulated_machines_read_the_same_time_whenever_they_start() {
+    let mut sim = reel_sim::builder(1).build();
+    let times = Rc::new(RefCell::new(BTreeSet::new()));
+    for name in ["early", "late"] {
+        let (env, times) = (Env::simulated(1, SimDisk::new()), Rc::clone(&times));
+        sim.client(name, async move {
+            env.clock.sleep(Duration::from_millis(10)).await;
+            times.borrow_mut().insert(env.clock.instant());
+            Ok(())
+        });
+        #[expect(clippy::disallowed_methods, reason = "it has to be real time")]
+        thread::sleep(Duration::from_millis(50));
+    }
+    sim.run().unwrap();
+    assert_eq!(times.borrow().len(), 1, "{times:?}");
 }

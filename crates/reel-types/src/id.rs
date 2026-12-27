@@ -109,6 +109,13 @@ id!(
     16
 );
 
+id!(
+    /// Names the cluster in its events. One that has lost its metadata gets a new ID, because the
+    /// positions in its log start again.
+    ClusterId,
+    16
+);
+
 /// Behind a feature, because a node's number must never pass for its instance.
 #[cfg(feature = "testing")]
 impl From<u64> for InstanceId {
@@ -223,7 +230,9 @@ impl CommandSet {
     pub const RENEWED_JOBS: Self = Self(2);
     /// The command that turns a video hot or cool.
     pub const HOT_VIDEOS: Self = Self(3);
-    pub const NEWEST: Self = Self::HOT_VIDEOS;
+    /// The command that says which events have been published.
+    pub const PUBLISHED_EVENTS: Self = Self(4);
+    pub const NEWEST: Self = Self::PUBLISHED_EVENTS;
 }
 
 impl ChunkId {

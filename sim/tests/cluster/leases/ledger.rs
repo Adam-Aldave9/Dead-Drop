@@ -176,7 +176,8 @@ impl Ledger {
             }
             Command::OpenUpload { .. }
             | Command::UpdateClusterMap { .. }
-            | Command::SetHot { .. } => {}
+            | Command::SetHot { .. }
+            | Command::MarkPublished { .. } => {}
         }
     }
 

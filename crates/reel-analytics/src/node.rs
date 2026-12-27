@@ -354,7 +354,8 @@ impl AnalyticsNode {
                 | Outcome::JobRequeued
                 | Outcome::JobFailed
                 | Outcome::LeaseOver
-                | Outcome::OutputRefused) => {
+                | Outcome::OutputRefused
+                | Outcome::EventsMarked) => {
                     tracing::warn!(%video, ?unexpected, "the answer fits another change");
                 }
             }

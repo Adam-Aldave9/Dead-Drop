@@ -178,6 +178,21 @@ pub struct ClusterStatus {
     /// from all of them. A node that runs an older version leaves this out.
     #[serde(default)]
     pub workers: Vec<WorkerStatus>,
+    /// Empty if the cluster has no Kafka, or if no leader answered. A node that runs an older
+    /// version leaves this out.
+    #[serde(default)]
+    pub outbox: Option<OutboxStatus>,
+}
+
+/// The events of videos and nodes that Kafka may not have yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxStatus {
+    /// An event also waits for a second or two while Kafka works.
+    pub waiting: u64,
+    /// The age of the oldest one that waits, by the leader's clock.
+    pub oldest_millis_ago: Option<u64>,
+    /// How many there was no room for, ever.
+    pub dropped: u64,
 }
 
 impl ClusterStatus {
@@ -192,6 +207,7 @@ impl ClusterStatus {
             nodes,
             hot_videos: BTreeMap::new(),
             workers: Vec::new(),
+            outbox: None,
         }
     }
 }
@@ -473,6 +489,11 @@ mod tests {
                 .map(|(byte, missing)| (VideoId::from_bytes([byte; 16]), missing))
                 .into(),
             workers: vec![worker],
+            outbox: Some(OutboxStatus {
+                waiting: 14,
+                oldest_millis_ago: Some(15),
+                dropped: 16,
+            }),
             ..ClusterStatus::new(
                 Epoch::new(3),
                 Some(NodeId::new(1)),
@@ -525,6 +546,7 @@ mod tests {
                     },
                 ],
             }],
+            "outbox": {"waiting": 14, "oldest_millis_ago": 15, "dropped": 16},
         });
         assert_eq!(serde_json::to_value(&status).unwrap(), expected);
         assert_eq!(
@@ -577,6 +599,7 @@ mod tests {
         let status: ClusterStatus = serde_json::from_value(answer).unwrap();
         assert_eq!(status.workers, []);
         assert_eq!(status.hot_videos, BTreeMap::new());
+        assert_eq!(status.outbox, None);
     }
 
     #[test]

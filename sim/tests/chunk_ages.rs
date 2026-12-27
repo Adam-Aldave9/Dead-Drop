@@ -25,6 +25,7 @@ use reel_env::{
 use reel_sim::runs::on_every_core;
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
 use reel_types::{ChunkId, NodeChunks, StoreError, Timestamp};
+use tokio::time::Instant;
 
 const ROOT: &str = "/data";
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -32,11 +33,15 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 const UNUSED: u64 = 24;
 
 /// Only measures durations, because ages must not depend on the time of day.
-struct Stopwatch;
+struct Stopwatch(Arc<dyn Clock>);
 
 impl Clock for Stopwatch {
     fn now(&self) -> Timestamp {
         panic!("the chunk store asked for the time of day");
+    }
+
+    fn instant(&self) -> Instant {
+        self.0.instant()
     }
 }
 
@@ -66,7 +71,7 @@ where
         .build();
     let disk = SimDisk::new();
     let mut env = Env::simulated(seed, disk.clone());
-    env.clock = Arc::new(Stopwatch);
+    env.clock = Arc::new(Stopwatch(env.clock));
     let power = Power::default();
     let finished = Rc::new(Cell::new(false));
     let life = Rc::new(life);

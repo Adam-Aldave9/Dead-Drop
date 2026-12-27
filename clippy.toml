@@ -7,6 +7,7 @@ allow-panic-in-tests = true
 # reel-env itself opts out with #![allow(clippy::disallowed_methods)] in its lib.rs.
 disallowed-methods = [
   { path = "std::time::Instant::now", reason = "use the reel-env clock" },
+  { path = "std::time::Instant::elapsed", reason = "use the reel-env clock" },
   { path = "std::time::SystemTime::now", reason = "use the reel-env clock" },
   { path = "std::thread::sleep", reason = "use the reel-env clock" },
   { path = "std::fs::File::open", reason = "use the reel-env disk" },
@@ -23,6 +24,7 @@ disallowed-methods = [
   { path = "std::net::TcpStream::connect", reason = "use the reel-env network" },
   { path = "std::net::TcpListener::bind", reason = "use the reel-env network" },
   { path = "tokio::time::Instant::now", reason = "use the reel-env clock" },
+  { path = "tokio::time::Instant::elapsed", reason = "use the reel-env clock" },
   { path = "tokio::time::sleep", reason = "use the reel-env clock" },
   { path = "tokio::time::sleep_until", reason = "use the reel-env clock" },
   { path = "tokio::time::interval", reason = "use the reel-env clock" },

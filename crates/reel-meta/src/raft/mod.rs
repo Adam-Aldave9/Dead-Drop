@@ -18,6 +18,7 @@ mod mistake;
 mod network;
 mod processing;
 mod propose;
+mod publisher;
 mod remote_group;
 mod replacement;
 mod server;

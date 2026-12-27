@@ -65,10 +65,13 @@ impl HotVideos {
         Outcome::HeatSet
     }
 
-    pub(super) fn forget(&mut self, position: LogPosition, video: VideoId) {
+    /// Returns whether the video was hot.
+    pub(super) fn forget(&mut self, position: LogPosition, video: VideoId) -> bool {
         let last = self.decisions.remove(&video);
-        if last.is_some_and(|last| last.heat == Heat::Hot) {
+        let was_hot = last.is_some_and(|last| last.heat == Heat::Hot);
+        if was_hot {
             self.version = position;
         }
+        was_hot
     }
 }

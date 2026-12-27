@@ -155,7 +155,7 @@ pub async fn run(
             served.context("cannot serve other nodes")?;
             return Err(anyhow!("the server for other nodes has stopped"));
         }
-        error = role.work(&env, &map, &chunks) => return Err(error),
+        error = role.work(&env, &map, &chunks, events.log()) => return Err(error),
         never = events.work() => match never {},
     }
 

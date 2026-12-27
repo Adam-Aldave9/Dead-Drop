@@ -1,5 +1,3 @@
-import { useState } from "react";
-
 import { type ClusterStatus, type NodeStatus, showCluster, type Video } from "./api";
 import { formatAge, formatNumber, formatSize, formatTime } from "./format";
 import { HealthCell } from "./HealthCell";
@@ -9,8 +7,6 @@ import { usePolling } from "./usePolling";
 import { Workers } from "./Workers";
 
 const PERIOD = 1_000;
-/** Events also wait for a moment while Kafka works. */
-const ANSWERS_UNTIL_AWAY = 5;
 
 type Props = {
   /** For how many seconds the player can go on without the cluster. */
@@ -21,7 +17,6 @@ type Props = {
 
 export function Cluster({ buffer, library }: Props) {
   const { last: status, problem } = usePolling(showCluster, PERIOD);
-  const isKafkaAway = useAnswersWithWaitingEvents(status) >= ANSWERS_UNTIL_AWAY;
 
   return (
     <aside aria-labelledby="cluster">
@@ -68,19 +63,9 @@ export function Cluster({ buffer, library }: Props) {
       {status?.workers && status.leader !== null && (
         <Workers workers={status.workers} areOutdated={problem !== undefined} />
       )}
-      <Timeline outbox={status?.outbox} isKafkaAway={isKafkaAway} library={library} />
+      <Timeline outbox={status?.outbox} library={library} />
     </aside>
   );
-}
-
-/** How many answers in a row, up to this one. */
-function useAnswersWithWaitingEvents(status: ClusterStatus | undefined) {
-  const [counted, setCounted] = useState({ status, answers: 0 });
-  if (status !== counted.status) {
-    const isWaiting = (status?.outbox?.waiting ?? 0) > 0;
-    setCounted({ status, answers: isWaiting ? counted.answers + 1 : 0 });
-  }
-  return counted.answers;
 }
 
 function summary(status: ClusterStatus | undefined, problem: string | undefined) {

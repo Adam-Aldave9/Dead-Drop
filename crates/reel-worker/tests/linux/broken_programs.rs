@@ -11,7 +11,7 @@ use reel_env::{BoxFuture, Clock, Ended, Env, Program, Programs};
 use reel_types::{FFMPEG_VERSION, LeaseToken, Timestamp};
 use reel_worker::{Call, CallError, Ffmpeg, JobFolders, Tool, UnusableFfmpeg};
 use tempfile::TempDir;
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 
 use super::{Stored, files_in, options, until};
 
@@ -44,6 +44,10 @@ struct Skipping {
 impl Clock for Skipping {
     fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    fn instant(&self) -> Instant {
+        self.clock.instant()
     }
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {

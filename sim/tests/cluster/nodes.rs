@@ -30,9 +30,9 @@ use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
-    ChunkId, CommandSet, Counters, Entry, FailureDomain, GarbageLimits, InstanceId, LiveLists,
-    LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome, Reply,
-    StoreError, Timestamp, ToolVersion,
+    ChunkId, CommandSet, Counters, Entry, EventLog, FailureDomain, GarbageLimits, InstanceId,
+    LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
+    Reply, StoreError, Timestamp, ToolVersion,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -49,6 +49,7 @@ use crate::{
         Gateway, PART, Proposals, chunk_files, chunk_of, chunk_path, intact_chunks, is_damaged,
     },
     leases::Workers,
+    outbox::AllEvents,
     sweep::Copies,
     uploads::FOREVER,
 };
@@ -175,6 +176,9 @@ pub struct Node {
     /// Since [`take_applied`](Self::take_applied) was last called.
     applied: Applied,
     mistake: Option<Mistake>,
+    /// Where it publishes events while it leads. It reaches the log even if it reaches no other
+    /// node.
+    events: Option<Arc<dyn EventLog>>,
     /// What it is built for, from its next start on.
     pub tool: RefCell<ToolVersion>,
     sweeping: Sweeping,
@@ -224,6 +228,7 @@ impl Node {
             metadata: RefCell::default(),
             applied: Applied::default(),
             mistake: None,
+            events: None,
             tool: RefCell::new(ToolVersion::current()),
             // Nothing goes before a test lets a day pass.
             sweeping: Sweeping {
@@ -486,6 +491,12 @@ impl Node {
                 Err(error) => error,
             }
         };
+        let publish_events = async {
+            match &self.events {
+                Some(log) => metadata.publish_events(&**log).await,
+                None => pending().await,
+            }
+        };
         tokio::select! {
             error = metadata.stopped() => Err(error.into()),
             error = create_group => Err(error.into()),
@@ -493,6 +504,7 @@ impl Node {
             never = metadata.replace_lost_disks() => never,
             never = metadata.process_older_videos() => never,
             never = metadata.end_lost_leases() => never,
+            never = publish_events => never,
             never = group.keep_checking_in(profile, &map, counters) => never,
             never = self.look_after_chunks(&running) => never,
             failed = self.answer(&running) => failed,
@@ -685,6 +697,7 @@ pub struct Cluster {
     anything_committed: bool,
     pub copies: Option<Copies>,
     pub workers: Option<Workers>,
+    pub all_events: Option<Rc<RefCell<AllEvents>>>,
 }
 
 impl Cluster {
@@ -699,6 +712,23 @@ impl Cluster {
     pub fn start_five(sim: &mut Sim<'_>, seed: u64, silence: SilenceLimits) -> Self {
         let node = |id| Node {
             silence,
+            ..Node::new(id, seed)
+        };
+        Self::start_nodes(sim, FIVE.map(node))
+    }
+
+    /// All of them publish to the same log.
+    pub fn start_five_with_events(
+        sim: &mut Sim<'_>,
+        seed: u64,
+        silence: SilenceLimits,
+        log: &Arc<dyn EventLog>,
+        mistake: Option<Mistake>,
+    ) -> Self {
+        let node = |id| Node {
+            silence,
+            mistake,
+            events: Some(Arc::clone(log)),
             ..Node::new(id, seed)
         };
         Self::start_nodes(sim, FIVE.map(node))
@@ -802,6 +832,7 @@ impl Cluster {
             anything_committed: false,
             copies: None,
             workers: None,
+            all_events: None,
         }
     }
 
@@ -966,11 +997,16 @@ impl Cluster {
     /// Call this after every step.
     pub fn watch(&mut self, sim: &mut Sim<'_>) {
         if let Some(copies) = &mut self.copies {
-            copies.step(sim.elapsed(), &self.nodes);
+            let mut nodes = self.nodes.iter();
+            let is_down = |node: &Rc<Node>| node.store.borrow().is_none();
+            let any_down = nodes.any(|node| is_down(node) && !self.absent.contains(&node.id));
+            let is_in_trouble = any_down || !self.cut_links.is_empty();
+            copies.step(sim.elapsed(), &self.nodes, is_in_trouble);
         }
-        match &mut self.workers {
-            Some(workers) => workers.step(sim, &self.nodes),
-            None => self.nodes.iter().for_each(|node| drop(node.take_applied())),
+        match (&mut self.workers, &self.all_events) {
+            (Some(workers), _) => workers.step(sim, &self.nodes),
+            (None, Some(all)) => all.borrow_mut().read(&self.nodes),
+            (None, None) => self.nodes.iter().for_each(|node| drop(node.take_applied())),
         }
         for node in self.nodes.clone() {
             if let Some(failure) = node.failure.take() {

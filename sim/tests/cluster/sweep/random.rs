@@ -22,7 +22,7 @@ use crate::{
     faults::{self, Event, Fault, LAST},
     gateway::PART,
     nodes::{Cluster, FIVE, Running, Sweeping},
-    repair::{EVERY, SOON, all_homes_have, chunks_of, is_home},
+    repair::{EVERY, SOON, all_homes_have_while_hot, chunks_of, homes_of, is_one_of_the_homes},
     uploads::{FOREVER, Putter, file},
 };
 
@@ -125,7 +125,6 @@ impl Client {
         }
     }
 
-    /// Asks one node after another until one of them answers.
     pub async fn delete(&self) {
         let count = self.uploaded.borrow().len() as u64;
         if count == 0 {
@@ -133,19 +132,25 @@ impl Client {
         }
         let chosen = self.dice.number(0..count) as usize;
         let (video, _) = self.uploaded.borrow_mut().swap_remove(chosen);
+        let change = Change::DeleteVideo { video_id: video.id };
+        let outcome = self.propose(change).await;
+        // If the first answer was lost, the group forgets it after 12 hours.
+        let is_gone = [Outcome::VideoDeleted(video.id), Outcome::NoSuchVideo];
+        assert!(is_gone.contains(&outcome), "{outcome:?}");
+    }
+
+    /// Asks one node after another until one of them answers.
+    pub async fn propose(&self, change: Change) -> Outcome {
         let request_id = RequestId::from_bytes(self.dice.bytes());
         let env = &self.putter.env;
         loop {
-            let change = Change::DeleteVideo { video_id: video.id };
+            let change = change.clone();
             let asked = self
                 .dice
                 .pick(&self.nodes)
                 .ask(async move |node: &Running| node.group.propose(request_id, change).await);
             if let Ok(Some(Ok(outcome))) = env.timeout(SOON, asked).await {
-                // If the first answer was lost, the group forgets it after 12 hours.
-                let is_gone = [Outcome::VideoDeleted(video.id), Outcome::NoSuchVideo];
-                assert!(is_gone.contains(&outcome), "{outcome:?}");
-                return;
+                return outcome;
             }
             env.clock.sleep(self.dice.millis(50..500)).await;
         }
@@ -229,8 +234,8 @@ fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
     deleted_before_the_end.unwrap_or_default()
 }
 
-/// Every chunk of a video is on its three homes, and a day later no node has any other. `nodes` are
-/// those that are left.
+/// Every chunk of a video is on its three homes, or on five while the video is hot, and a day later
+/// no node has any other. `nodes` are those that are left.
 pub async fn check_the_end(
     env: Env,
     nodes: Vec<Rc<Node>>,
@@ -243,9 +248,10 @@ pub async fn check_the_end(
     }
     // Some have two videos: if the answer to a commit was lost and 12 hours went by, the client
     // needed a new upload.
-    let live = live_chunks(&state);
+    let (live, hot) = (live_chunks(&state), hot_chunks(&state));
     let start = env.clock.instant();
-    while !all_homes_have(&nodes, state.cluster_map(), &live).await {
+    let all_have = || all_homes_have_while_hot(&nodes, state.cluster_map(), &live, &hot);
+    while !all_have().await {
         let waited = env.clock.instant() - start;
         assert!(waited < EVERY + SOON * 2, "some live chunks lack copies");
         env.clock.sleep(POLL).await;
@@ -268,8 +274,10 @@ pub async fn check_the_end(
         env.clock.sleep(POLL).await;
     }
     let has_moved = |id: &ChunkId| {
-        let is_left =
-            |node: &Rc<Node>| !is_home(node.id, *id, state.cluster_map()) && is_old(node, id);
+        let is_left = |node: &Rc<Node>| {
+            let homes = homes_of(id, &hot);
+            !is_one_of_the_homes(node.id, *id, state.cluster_map(), homes) && is_old(node, id)
+        };
         nodes.iter().any(is_left)
     };
     while live.iter().any(has_moved) {
@@ -277,7 +285,7 @@ pub async fn check_the_end(
         assert!(waited < EVERY * 2 + SOON * 3, "a moved copy is left");
         env.clock.sleep(POLL).await;
     }
-    assert!(all_homes_have(&nodes, state.cluster_map(), &live).await);
+    assert!(all_have().await);
     for (number, (video, file)) in uploaded.iter().enumerate() {
         let putter = Putter {
             env: env.clone(),

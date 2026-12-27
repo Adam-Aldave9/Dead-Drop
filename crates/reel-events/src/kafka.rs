@@ -303,6 +303,8 @@ impl Reader {
             .set("auto.offset.reset", "earliest")
             // By default, it would keep up to 64 MB ready for each partition.
             .set("queued.max.messages.kbytes", "1024")
+            // When that is full, it would pause for a second. A reader empties it in milliseconds.
+            .set("fetch.queue.backoff.ms", "20")
             .create_with_context(news.clone())?;
         let mut assignment = TopicPartitionList::new();
         let offset = i64::try_from(from.get()).unwrap_or(i64::MAX);

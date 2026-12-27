@@ -6,8 +6,8 @@
 use std::fmt::Debug;
 
 use reel_types::{
-    AnalyticsId, ClusterEvent, Event, EventNumber, InvalidEvent, LogPosition, Logged, NodeId,
-    ObjectId, Partition, PlaybackEvent, Quality, SessionId, Target, Timestamp, Topic,
+    AnalyticsId, ClusterEvent, ClusterId, Event, EventNumber, InvalidEvent, LogPosition, Logged,
+    NodeId, ObjectId, Partition, PlaybackEvent, Quality, SessionId, Target, Timestamp, Topic,
     VersionNumber, VideoEvent, VideoId,
 };
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ fn check<E: Event + PartialEq + Debug>(event: E, json: Value, target: Target) {
 
 fn logged<E>(change: E) -> Logged<E> {
     Logged {
+        cluster: ClusterId::from_bytes([0xee; 16]),
         number: EventNumber {
             position: LogPosition::new(7),
             place: 1,
@@ -105,7 +106,11 @@ fn playback_events_go_to_the_partition_of_their_video() {
 #[test]
 fn events_of_the_metadata_log_say_which_entry_they_come_from() {
     let (video, original) = ("aa".repeat(16), "cc".repeat(32));
-    let whole = |change: Value| json!({ "number": { "position": 7, "place": 1 }, "at": 5, "change": change });
+    let cluster = "ee".repeat(16);
+    let whole = |change: Value| {
+        let number = json!({ "position": 7, "place": 1 });
+        json!({ "cluster": cluster, "number": number, "at": 5, "change": change })
+    };
     for (change, json, key) in [
         (
             VideoEvent::Saved {
@@ -170,7 +175,9 @@ fn an_event_from_another_version_of_reel_does_not_pass_for_a_known_one() {
     type Known = Logged<ClusterEvent>;
     let event = |version: u32, change: Value| {
         let number = json!({ "position": 7, "place": 0 });
-        let event = json!({ "number": number, "at": 5, "change": change, "new_field": true });
+        let event = json!({
+            "cluster": "ee".repeat(16), "number": number, "at": 5, "change": change, "new_field": true,
+        });
         json!({ "version": version, "event": event }).to_string()
     };
     let known = json!({ "node_down": { "node": 2, "new_field": true } });

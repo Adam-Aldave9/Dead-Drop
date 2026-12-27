@@ -14,12 +14,12 @@ use std::{
 };
 
 use proptest::{prelude::*, sample::Index};
-use reel_meta::{JobState, State, apply};
+use reel_meta::{JobState, LogEvent, State, apply};
 use reel_types::{
-    ChunkId, Command, Encoded, Entry, FrameRate, Job, JobId, JobOutput, LONGEST_VIDEO, LeaseToken,
-    LogPosition, MOST_JOBS, Object, ObjectId, Outcome, Plan, Planned, Processing, Progress,
-    Quality, Rendition, RequestId, RequeueReason, Segment, Task, Timestamp, Timing, ToolVersion,
-    UploadId, Version, VersionNumber, VideoId, WorkerId,
+    ChunkId, ClusterId, Command, Encoded, Entry, EventNumber, FrameRate, Job, JobId, JobOutput,
+    LONGEST_VIDEO, LeaseToken, LogPosition, MOST_JOBS, Object, ObjectId, Outcome, Plan, Planned,
+    Processing, Progress, Quality, Rendition, RequestId, RequeueReason, Segment, Task, Timestamp,
+    Timing, ToolVersion, UploadId, Version, VersionNumber, VideoEvent, VideoId, WorkerId,
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -114,7 +114,26 @@ impl Log {
         };
         self.entries.push(entry.clone());
         let position = LogPosition::new(number as u64);
-        apply(&mut self.state, position, entry)
+        let before = self.state.clone();
+        let outcome = apply(&mut self.state, position, entry);
+        if before.outbox().cluster().is_some() {
+            assert_eq!(self.events_at(position), new_events(&before, &self.state));
+        }
+        outcome
+    }
+
+    fn keep_events(&mut self) {
+        let marked = self.write(Command::MarkPublished {
+            cluster: ClusterId::from_bytes([1; 16]),
+            through: EventNumber::default(),
+        });
+        assert_eq!(marked, Outcome::EventsMarked);
+    }
+
+    fn events_at(&self, position: LogPosition) -> Vec<LogEvent> {
+        let events = self.state.outbox().events();
+        let events = events.filter(|event| event.number.position == position);
+        events.map(|event| event.change).collect()
     }
 
     fn wait(&mut self, time: Duration) {
@@ -293,6 +312,51 @@ fn continue_with(state: &mut State, entries: &[Entry], from: usize) {
     }
 }
 
+/// Works out from what an entry has changed which events it must have made.
+fn new_events(before: &State, after: &State) -> Vec<LogEvent> {
+    let mut events = Vec::new();
+    for video in after.videos() {
+        let (id, original) = (video.id, video.original.id());
+        if before.video(id).is_none() {
+            events.push(VideoEvent::Saved {
+                video: id,
+                original,
+            });
+        }
+    }
+    let gone = before.videos().into_iter().map(|video| video.id);
+    let gone = gone.filter(|id| after.video(*id).is_none());
+    events.extend(gone.map(|video| VideoEvent::Deleted { video }));
+
+    let originals: BTreeSet<_> = after
+        .videos()
+        .iter()
+        .map(|video| video.original.id())
+        .collect();
+    for original in originals {
+        let known = |state: &State| {
+            let video = state.oldest_video_of(original);
+            let record = video.and_then(|video| state.processing(video.id));
+            let (mut failed, mut versions) = (BTreeSet::new(), BTreeSet::new());
+            if let Some(record) = record {
+                failed.extend(record.failed.keys().copied().map(Some));
+                match &record.progress {
+                    Progress::Unplanned => {}
+                    Progress::Refused(_) => drop(failed.insert(None)),
+                    Progress::Planned(planned) => versions.extend(planned.versions.keys().copied()),
+                }
+            }
+            (failed, versions)
+        };
+        let ((failed_before, versions_before), (failed, versions)) = (known(before), known(after));
+        let failed = failed.difference(&failed_before);
+        events.extend(failed.map(|_| VideoEvent::ProcessingFailed { original }));
+        let versions = versions.difference(&versions_before).copied();
+        events.extend(versions.map(|version| VideoEvent::VersionPublished { original, version }));
+    }
+    events.into_iter().map(LogEvent::from).collect()
+}
+
 fn is_part_of(quality: Quality) -> impl Fn(&Task) -> bool {
     move |task| matches!(task, Task::Part { quality: of, .. } if *of == quality)
 }
@@ -400,8 +464,10 @@ impl Game {
                 let qualities: &[_] = if has_two { &[SMALL, LARGE] } else { &[SMALL] };
                 (file(original).id(), plan(parts, qualities, has_sound))
             });
+        let mut log = Log::default();
+        log.keep_events();
         Self {
-            log: Log::default(),
+            log,
             leases: Leases::default(),
             plans: plans.collect(),
         }
@@ -757,6 +823,24 @@ fn a_video_whose_sound_fails_is_published_without_it_until_a_retry_makes_it() {
     let newest = versions(&log.record(video)).pop().unwrap();
     assert_eq!(newest, version(&[SMALL, LARGE], true));
     assert_eq!(versions(&log.record(video))[0], silent);
+}
+
+#[test]
+fn a_job_that_is_given_up_can_make_two_events() {
+    let mut log = Log::default();
+    log.keep_events();
+    let plan = plan(1, &[SMALL], true);
+    log.upload_and_plan(&plan);
+    log.run(&plan, is_part_of(SMALL));
+    log.fail_for_good(log.sound().id, "no codec");
+    let original = file(1).id();
+    let version = VersionNumber::new(1);
+    let expected = [
+        VideoEvent::ProcessingFailed { original },
+        VideoEvent::VersionPublished { original, version },
+    ];
+    let last = LogPosition::new(log.entries.len() as u64);
+    assert_eq!(log.events_at(last), expected.map(LogEvent::from));
 }
 
 #[test]

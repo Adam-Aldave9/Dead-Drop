@@ -27,9 +27,9 @@ use reel_events::{Faults, MemoryLog};
 use reel_rpc::{KnownMap, RemoteAnalytics, serve_analytics};
 use reel_sim::trace::logged;
 use reel_types::{
-    Analytics, Change, ClusterEvent, Event, EventLog, EventNumber, Heat, HotList, LogPosition,
-    Logged, Metadata, News, NodeId, Outcome, PlaybackEvent, Processing, Quality, Reply, RequestId,
-    SessionId, StoreError, TimeWindow, Upload, UploadId, Video, VideoId,
+    Analytics, Change, ClusterEvent, ClusterId, Event, EventLog, EventNumber, Heat, HotList,
+    LogPosition, Logged, Metadata, News, NodeId, Outcome, PlaybackEvent, Processing, Quality,
+    Reply, RequestId, SessionId, StoreError, TimeWindow, Upload, UploadId, Video, VideoId,
 };
 use turmoil::Sim;
 
@@ -187,6 +187,7 @@ impl World {
                     events.offer(PlaybackEvent::TOPIC, event.target(), bytes);
                 }
                 let event = Logged {
+                    cluster: ClusterId::from_bytes([1; 16]),
                     number: EventNumber {
                         position: LogPosition::new(u64::from(segment)),
                         place: 0,

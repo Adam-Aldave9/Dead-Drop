@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_env::{BoxFuture, Connection, Env, Listener, Network};
+use reel_env::{BoxFuture, Clock, Connection, Env, Listener, Network};
 use reel_types::{Quality, VideoId};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
@@ -49,7 +49,8 @@ pub struct Request {
 
 pub struct Site {
     files: BTreeMap<String, Bytes>,
-    pub start: Instant,
+    clock: Arc<dyn Clock>,
+    start: Instant,
     faults: Faults,
     requests: Mutex<Vec<Request>>,
 }
@@ -91,7 +92,7 @@ async fn answer(site: Arc<Site>, host: String, mut stream: DuplexStream) {
     let size = header("content-length").map_or(0, |size| size.parse().unwrap());
     let mut sent = vec![0; size];
     stream.read_exact(&mut sent).await.unwrap();
-    let at = site.start.elapsed();
+    let at = site.time();
     let fault = (site.faults)(&host, &path, at);
     let body = site.files.get(&path).cloned();
     let node = node_of(&path).map(|node| format!("reel-node: {node}\r\n"));
@@ -131,12 +132,18 @@ impl Site {
         let mut env = Env::real();
         let site = Arc::new(Self {
             files,
+            clock: Arc::clone(&env.clock),
             start: env.clock.instant(),
             faults,
             requests: Mutex::default(),
         });
         env.network = Arc::new(Memory(Arc::clone(&site)));
         (env, site)
+    }
+
+    /// Since the start.
+    pub fn time(&self) -> Duration {
+        self.clock.instant() - self.start
     }
 
     pub fn requests(&self) -> Vec<Request> {

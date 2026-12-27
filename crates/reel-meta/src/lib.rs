@@ -10,4 +10,4 @@ pub use raft::{
     RaftSettings, RaftStorage, RaftStorageError, RemoteGroup, SilenceLimits, StateMachine,
     TypeConfig,
 };
-pub use state::{JobState, Lease, QueuedJob, State, apply};
+pub use state::{JobState, Lease, LogEvent, Outbox, QueuedJob, State, apply};

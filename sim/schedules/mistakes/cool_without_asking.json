@@ -1,0 +1,369 @@
+{
+  "seed": 17,
+  "faults": [
+    {
+      "at": 1169,
+      "event": {
+        "join": {
+          "node": 6
+        }
+      }
+    },
+    {
+      "at": 4719,
+      "event": {
+        "split": {
+          "links": [
+            [
+              4,
+              1
+            ],
+            [
+              1,
+              4
+            ],
+            [
+              4,
+              2
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              4,
+              3
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              4,
+              5
+            ],
+            [
+              5,
+              4
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              6,
+              4
+            ]
+          ],
+          "lasts": 4854
+        }
+      }
+    },
+    {
+      "at": 4868,
+      "event": {
+        "crash": {
+          "node": 5,
+          "crash": {
+            "kind": "kill",
+            "down": 4847
+          }
+        }
+      }
+    },
+    {
+      "at": 7559,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 302372530682
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7569,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 305209794040
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7579,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 433256185344
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7589,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 726751459140
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7599,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 272902064605
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7609,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 153067365280
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7619,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 898976166748
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7629,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 901136555564
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7639,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 742685637544
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7649,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 949264370214
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7659,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 108897357070
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7669,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 1052093063754
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8917,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 11915849577
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8922,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 892785354251
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8927,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 254429338166
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8932,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 470542944450
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8937,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 549572814709
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8942,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 126098984913
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8947,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 138586570275
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8952,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 608968250351
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8957,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 550311951754
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8962,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 677138381199
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8967,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 768440641731
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8972,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 375031729603
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 9110,
+      "event": {
+        "pass_time": 86400000
+      }
+    }
+  ]
+}

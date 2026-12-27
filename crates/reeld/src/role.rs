@@ -6,7 +6,8 @@ use reel_meta::{GroupMetadata, Profile, RaftMetadata, RaftSettings, RaftStorage,
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_storage::{ChunkStore, DataDir, DiskCheck, Repair};
 use reel_types::{
-    Cluster, CommandSet, FailureDomain, GarbageLimits, LiveLists, Metadata, Node, NodeId, NodeState,
+    Cluster, CommandSet, EventLog, FailureDomain, GarbageLimits, LiveLists, Metadata, Node, NodeId,
+    NodeState,
 };
 use tracing::warn;
 
@@ -135,12 +136,14 @@ impl Role {
         }
     }
 
-    /// Takes part in the cluster until something fails for good. It can be dropped at any time.
+    /// Takes part in the cluster until something fails for good. It can be dropped at any time. A
+    /// leader publishes to `events`.
     pub(crate) async fn work(
         &self,
         env: &Env,
         map: &Arc<KnownMap>,
         chunks: &Arc<ClusterChunks>,
+        events: Option<Arc<dyn EventLog>>,
     ) -> anyhow::Error {
         let repair = |node_id, store: &ChunkStore, live_lists: Arc<dyn LiveLists>, limits| Repair {
             env: env.clone(),
@@ -188,6 +191,12 @@ impl Role {
                         Err(error) => error,
                     }
                 };
+                let publish_events = async {
+                    match &events {
+                        Some(log) => metadata.publish_events(&**log).await,
+                        None => pending().await,
+                    }
+                };
                 let counters = || store.counters();
                 let repair = repair(*node_id, store, Arc::clone(group) as Arc<_>, *garbage);
                 let disk_check = disk_check(store);
@@ -202,6 +211,7 @@ impl Role {
                     never = metadata.replace_lost_disks() => never,
                     never = metadata.process_older_videos() => never,
                     never = metadata.end_lost_leases() => never,
+                    never = publish_events => never,
                     never = repair.keep_repairing() => never,
                     never = disk_check.keep_checking() => never,
                     never = group.keep_checking_in(profile.clone(), map, counters) => never,

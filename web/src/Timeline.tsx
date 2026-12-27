@@ -5,17 +5,19 @@ import { VideoTitle } from "./VideoTitle";
 
 const PERIOD = 5_000;
 const MOST_ROWS = 10;
+/** Events also wait for a second or two while Kafka works. */
+const LONGEST_USUAL_WAIT = 5_000;
 
 type Props = {
   outbox: Outbox | null | undefined;
-  isKafkaAway: boolean;
   /** `undefined` while it loads. */
   library: Video[] | undefined;
 };
 
-export function Timeline({ outbox, isKafkaAway, library }: Props) {
+export function Timeline({ outbox, library }: Props) {
   const { last, problem } = usePolling(showTimeline, PERIOD);
   const events = problem ? undefined : last?.events;
+  const isKafkaAway = (outbox?.oldest_millis_ago ?? 0) > LONGEST_USUAL_WAIT;
   const dropped = outbox?.dropped ?? 0;
   return (
     <>

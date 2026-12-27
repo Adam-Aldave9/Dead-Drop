@@ -18,7 +18,10 @@ use openraft::{
 };
 use reel_env::Env;
 use reel_meta::{Member, RaftStorage, State, StateMachine, TypeConfig};
-use reel_types::{Command, Entry, InstanceId, NodeId, Outcome, RequestId, Timestamp, UploadId};
+use reel_types::{
+    ChunkId, ClusterId, Command, Entry, EventNumber, InstanceId, NodeId, Object, Outcome,
+    RequestId, Timestamp, UploadId, VideoId,
+};
 
 const SNAPSHOT_EVERY: u64 = 20;
 const PATIENCE: Option<Duration> = Some(Duration::from_secs(10));
@@ -60,16 +63,30 @@ impl Node {
             .unwrap();
     }
 
-    async fn open_upload(&self, request: u8, upload: u8) -> Option<Outcome> {
+    async fn write(&self, request: u8, command: Command) -> Option<Outcome> {
         let entry = Entry {
             request_id: RequestId::from_bytes([request; 16]),
             proposed_at: Timestamp::from_millis(1),
-            command: Command::OpenUpload {
-                upload_id: UploadId::from_bytes([upload; 16]),
-                deadline: Timestamp::from_millis(2),
-            },
+            command,
         };
         self.raft.client_write(entry).await.unwrap().data
+    }
+
+    async fn open_upload(&self, request: u8, upload: u8) -> Option<Outcome> {
+        let open = Command::OpenUpload {
+            upload_id: UploadId::from_bytes([upload; 16]),
+            deadline: Timestamp::from_millis(2),
+        };
+        self.write(request, open).await
+    }
+
+    async fn first_mark(&self, request: u8, cluster: ClusterId) {
+        let mark = Command::MarkPublished {
+            cluster,
+            through: EventNumber::default(),
+        };
+        let marked = self.write(request, mark).await;
+        assert_eq!(marked, Some(Outcome::EventsMarked));
     }
 
     fn state(&self) -> State {
@@ -90,6 +107,17 @@ async fn a_restart_goes_on_from_the_last_snapshot_and_the_log_after_it() {
     node.lead().await;
 
     let first_answer = node.open_upload(0, 0).await;
+    let cluster = ClusterId::from_bytes([1; 16]);
+    node.first_mark(100, cluster).await;
+    let commit = Command::CommitVideo {
+        upload_id: UploadId::from_bytes([0; 16]),
+        video_id: VideoId::from_bytes([0; 16]),
+        title: "Talk".into(),
+        media_type: "video/mp4".into(),
+        object: Object::new(1, 1, vec![ChunkId::of(b"talk")]).unwrap(),
+        first_job: None,
+    };
+    node.write(101, commit).await;
     for number in 1..50 {
         node.open_upload(number, number).await;
     }
@@ -110,6 +138,10 @@ async fn a_restart_goes_on_from_the_last_snapshot_and_the_log_after_it() {
     assert_eq!(node.state(), state);
     node.lead().await;
     assert_eq!(node.open_upload(0, 99).await, first_answer);
+    node.first_mark(102, ClusterId::from_bytes([2; 16])).await;
+    let state = node.state();
+    assert_eq!(state.outbox().cluster(), Some(cluster));
+    assert_eq!(state.outbox().events().count(), 1);
     node.raft.shutdown().await.unwrap();
 }
 

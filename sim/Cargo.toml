@@ -26,6 +26,7 @@ hyper-util.workspace = true
 openraft.workspace = true
 proptest.workspace = true
 reel-cli.workspace = true
+reel-events = { workspace = true, features = ["sim"] }
 reel-gateway.workspace = true
 reel-meta = { workspace = true, features = ["sim"] }
 reel-placement.workspace = true

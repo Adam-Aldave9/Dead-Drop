@@ -4,7 +4,10 @@
 use std::{
     cell::RefCell,
     env,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use reel_env::{Env, sim::SimDisk};
@@ -23,6 +26,7 @@ use crate::{
     gateway::PART,
     nodes::{Cluster, FIVE, Running, Sweeping},
     repair::{EVERY, SOON, all_homes_have_while_hot, chunks_of, homes_of, is_one_of_the_homes},
+    run_log::{RunLog, Sent},
     uploads::{FOREVER, Putter, file},
 };
 
@@ -55,7 +59,7 @@ fn draw(seed: u64) -> Vec<Fault> {
         at += dice.millis(500..4_000);
     }
     faults.sort_by_key(|fault| fault.at);
-    faults
+    faults::with_log(seed, faults)
 }
 
 pub fn data_of(number: u64) -> Vec<u8> {
@@ -75,6 +79,7 @@ pub fn all_chunks() -> BTreeSet<ChunkId> {
 pub struct Planted {
     pub in_sweep: Option<Mistake>,
     pub in_list: Option<reel_meta::Mistake>,
+    pub in_gateway: Option<reel_gateway::Mistake>,
 }
 
 impl Planted {
@@ -82,12 +87,15 @@ impl Planted {
         let Ok(name) = env::var("REEL_MISTAKE") else {
             return Self::default();
         };
+        let in_gateway = (name == "wait_for_log").then_some(reel_gateway::Mistake::WaitForLog);
         let name = serde_json::Value::from(name);
         let planted = Self {
             in_sweep: serde_json::from_value(name.clone()).ok(),
             in_list: serde_json::from_value(name.clone()).ok(),
+            in_gateway,
         };
-        let is_known = planted.in_sweep.is_some() || planted.in_list.is_some();
+        let is_known =
+            planted.in_sweep.is_some() || planted.in_list.is_some() || planted.in_gateway.is_some();
         assert!(is_known, "there is no mistake {name}");
         planted
     }
@@ -157,8 +165,9 @@ impl Client {
     }
 }
 
-/// Returns how many copies the nodes deleted before the faults were over.
-fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
+/// Returns how many copies the nodes deleted before the faults were over, and what the leaders
+/// published.
+fn run(run: &Run<Fault>, planted: Planted) -> (Deleted, Sent) {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
@@ -175,6 +184,10 @@ fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
     let silence = crate::short_silence();
     let mut cluster =
         Cluster::start_sweeping(&mut sim, run.seed, FIVE, silence, sweeping, all.clone());
+    let log = RunLog::of_run(run);
+    if let Some(log) = &log {
+        cluster.let_leaders_publish(log);
+    }
     let (fewest, deleted) = {
         let copies = cluster.copies.as_ref().unwrap();
         (copies.fewest(), copies.deleted())
@@ -231,7 +244,8 @@ fn run(run: &Run<Fault>, planted: Planted) -> Deleted {
         );
         assert!(sim.elapsed() < end + PATIENCE * 2, "the run does not end");
     }
-    deleted_before_the_end.unwrap_or_default()
+    let published = log.map(|log| log.changes()).unwrap_or_default();
+    (deleted_before_the_end.unwrap_or_default(), published)
 }
 
 /// Every chunk of a video is on its three homes, or on five while the video is hot, and a day later
@@ -300,8 +314,11 @@ pub async fn check_the_end(
 fn no_sweep_takes_a_chunk_that_a_video_needs() {
     let planted = Planted::from_env();
     let (unneeded, moved) = (AtomicU32::new(0), AtomicU32::new(0));
+    let all = Mutex::new(Sent::default());
     let runs = runs::check("sweeps", 0..40, draw, |drawn| {
-        let deleted = run(drawn, planted);
+        let (deleted, published) = run(drawn, planted);
+        let mut all = all.lock().unwrap();
+        *all = *all + published;
         unneeded.fetch_add(deleted.unneeded, Ordering::Relaxed);
         moved.fetch_add(deleted.moved, Ordering::Relaxed);
     });
@@ -310,6 +327,12 @@ fn no_sweep_takes_a_chunk_that_a_video_needs() {
     assert!(
         runs < 40 || (unneeded > runs * 5 && moved > 0),
         "{unneeded}, {moved}"
+    );
+    let published = all.into_inner().unwrap();
+    println!("the leaders published {published:?}");
+    assert!(
+        runs < 40 || published.are_all_above(runs as u32 / 4),
+        "{published:?}"
     );
 }
 

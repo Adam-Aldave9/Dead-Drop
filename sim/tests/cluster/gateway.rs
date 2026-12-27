@@ -1,7 +1,7 @@
 //! The storage and gateway roles, for the runs that upload videos.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     error::Error,
     ffi::OsStr,
@@ -17,15 +17,15 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_gateway::{Services, WebPage};
-use reel_rpc::{ClusterChunks, KnownMap};
+use reel_gateway::{Mistake, Services, WebPage};
+use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
-    Change, ChunkId, Metadata, Object, Outcome, Processing, Reply, RequestId, Upload, UploadId,
-    Video, VideoId,
+    Change, ChunkId, EventLog, Metadata, Object, Outcome, Processing, Reply, RequestId, Upload,
+    UploadId, Video, VideoId,
 };
 
-use crate::nodes::Group;
+use crate::{leases::ANALYTICS, nodes::Group};
 
 pub const HTTP_PORT: u16 = 8080;
 /// The usual size of every part but the last.
@@ -36,6 +36,11 @@ pub type Proposals = Arc<Mutex<Vec<Object>>>;
 
 pub struct Gateway {
     pub proposals: Proposals,
+    /// Where it says what it sends to viewers.
+    pub events: RefCell<Option<Arc<dyn EventLog>>>,
+    pub mistake: Cell<Option<Mistake>>,
+    /// Whether there is an analytics node to ask.
+    pub has_analytics: Cell<bool>,
     part_size: u32,
     /// The good chunk files that the node had when it last started. Empty until it has looked.
     intact: RefCell<Option<BTreeSet<ChunkId>>>,
@@ -47,6 +52,9 @@ impl Gateway {
     pub fn new(proposals: Proposals, part_size: u32) -> Self {
         Self {
             proposals,
+            events: RefCell::default(),
+            mistake: Cell::default(),
+            has_analytics: Cell::default(),
             part_size,
             intact: RefCell::default(),
             clients: RefCell::default(),
@@ -103,18 +111,22 @@ impl Gateway {
             metadata,
             proposals: Arc::clone(&self.proposals),
         };
-        let router = reel_gateway::router(
+        let has_analytics = self.has_analytics.get();
+        let analytics =
+            has_analytics.then(|| RemoteAnalytics::new(env.clone(), ANALYTICS).unwrap());
+        let router = reel_gateway::router_with_mistake(
             env.clone(),
             Services {
                 chunks,
                 metadata: Arc::new(metadata),
                 cluster,
                 map,
-                events: None,
-                analytics: None,
+                events: self.events.borrow().clone(),
+                analytics: analytics.map(|analytics| Arc::new(analytics) as Arc<_>),
             },
             WebPage::default(),
             self.part_size,
+            self.mistake.get(),
         );
         tokio::spawn(axum::serve(listener, router).into_future());
         Ok(())

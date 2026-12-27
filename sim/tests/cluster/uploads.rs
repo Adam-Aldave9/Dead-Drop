@@ -5,7 +5,10 @@ use std::{
     collections::BTreeSet,
     path::Path,
     rc::Rc,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -32,6 +35,7 @@ use crate::{
     gateway::{HTTP_PORT, PART, Proposals},
     nodes::{Cluster, FIVE, NODES, Node, Running, host},
     repair::{all_homes_have, chunks_of, extra_copies},
+    run_log::{RunLog, Sent},
     sweep::HOUR,
 };
 
@@ -319,9 +323,17 @@ struct Moved {
     extra: usize,
 }
 
+fn draw_for_three(seed: u64) -> Vec<Fault> {
+    faults::with_log(seed, faults::draw_with_damage(seed))
+}
+
+fn draw_for_five(seed: u64) -> Vec<Fault> {
+    faults::with_log(seed, faults::draw_for_five_with_damage(seed))
+}
+
 /// Several clients upload one video after another until the faults end. The cluster has three or
-/// five nodes, and all of them are gateways.
-fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> Moved {
+/// five nodes, and all of them are gateways. Also returns what the leaders published.
+fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> (Moved, Sent) {
     let mut builder = reel_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
@@ -337,6 +349,10 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> Moved {
         Cluster::start_five_with_gateways(&mut sim, run.seed, PART, &proposals, silence)
     };
     cluster.check_disks_within(CHECK_PERIOD);
+    let log = RunLog::of_run(run);
+    if let Some(log) = &log {
+        cluster.let_leaders_publish(log);
+    }
 
     let end = run.faults.iter().map(Fault::end).max().unwrap_or_default();
     let uploaded = Rc::new(RefCell::new(Vec::<(VideoInfo, BTreeSet<ChunkId>)>::new()));
@@ -435,13 +451,17 @@ fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> Moved {
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
     }
-    settled.get().unwrap()
+    let published = log.map(|log| log.changes()).unwrap_or_default();
+    (settled.get().unwrap(), published)
 }
 
 fn run_all(suite: &str, draw: fn(u64) -> Vec<Fault>, gateways: &'static [NodeId]) {
     let [damaged, extra] = [(); 2].map(|()| AtomicUsize::new(0));
+    let all = Mutex::new(Sent::default());
     let runs = runs::check(suite, 0..30, draw, |drawn| {
-        let moved = run(drawn, gateways);
+        let (moved, published) = run(drawn, gateways);
+        let mut all = all.lock().unwrap();
+        *all = *all + published;
         damaged.fetch_add(moved.damaged, Ordering::Relaxed);
         extra.fetch_add(moved.extra, Ordering::Relaxed);
     });
@@ -450,23 +470,29 @@ fn run_all(suite: &str, draw: fn(u64) -> Vec<Fault>, gateways: &'static [NodeId]
     assert!(runs < 30 || damaged > runs / 2, "{damaged}");
     // Three nodes are the homes of every chunk.
     assert!(runs < 30 || extra > runs || gateways.len() == 3, "{extra}");
+    let published = all.into_inner().unwrap();
+    println!("the leaders published {published:?}");
+    assert!(
+        runs < 30 || published.are_all_above(runs as u32 / 4),
+        "{published:?}"
+    );
 }
 
 #[test]
 fn uploads_survive_when_nodes_fail_at_random_moments() {
-    run_all("uploads", faults::draw_with_damage, &NODES);
+    run_all("uploads", draw_for_three, &NODES);
 }
 
 /// Two of them keep no metadata, and any of them can be marked Down during an upload.
 #[test]
 fn uploads_survive_when_five_nodes_fail_at_random_moments() {
-    run_all("uploads_to_five", faults::draw_for_five_with_damage, &FIVE);
+    run_all("uploads_to_five", draw_for_five, &FIVE);
 }
 
 #[test]
 fn a_seed_always_gives_the_same_uploads() {
-    let draw = faults::draw_with_damage;
-    crate::check_replays(0..5, draw, |drawn| trace::of(|| run(drawn, &NODES)));
-    let draw = faults::draw_for_five_with_damage;
-    crate::check_replays(0..3, draw, |drawn| trace::of(|| run(drawn, &FIVE)));
+    crate::check_replays(0..5, draw_for_three, |drawn| {
+        trace::of(|| run(drawn, &NODES))
+    });
+    crate::check_replays(0..3, draw_for_five, |drawn| trace::of(|| run(drawn, &FIVE)));
 }

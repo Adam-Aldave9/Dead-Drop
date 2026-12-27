@@ -133,7 +133,13 @@ impl Counts {
         }
         match event {
             Ok(PlaybackEvent::SegmentSent { video, session, .. }) => viewing.watch(video, session),
-            Ok(PlaybackEvent::SegmentPlayed { video, segment, .. }) => {
+            Ok(PlaybackEvent::SegmentPlayed {
+                video,
+                session,
+                segment,
+            }) => {
+                // It may come from the player's memory, and then no gateway has sent it.
+                viewing.watch(video, session);
                 let plays = self.plays.entry((video, segment)).or_default();
                 *plays = plays.saturating_add(1);
             }

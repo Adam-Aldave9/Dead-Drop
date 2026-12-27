@@ -17,7 +17,7 @@ use crate::{
     lost_nodes::{DOWN, ROUND, SUSPECT},
     membership::{Act, Script, play_with},
     nodes::{Cluster, FIVE, NODES, Running, Sweeping},
-    repair::{EVERY, Library, SIZE, SOON, chunks_of},
+    repair::{EVERY, Library, SIZE, SOON, chunks_of, is_home},
     uploads::file,
 };
 
@@ -46,15 +46,27 @@ fn delete_slowly(mistake: Option<Mistake>) -> Sweeping {
 
 /// Returns the fewest nodes that ever had a live chunk.
 fn play(seed: u64, sweeping: Sweeping, test: impl AsyncFnOnce(Library) + 'static) -> u32 {
+    play_with_chunks(seed, sweeping, chunks_of_videos(), test)
+}
+
+fn chunks_of_videos() -> BTreeSet<ChunkId> {
+    let files = (0..VIDEOS).map(|number| file(number, SIZE));
+    files
+        .flat_map(|data| chunks_of(&data).collect::<Vec<_>>())
+        .collect()
+}
+
+fn play_with_chunks(
+    seed: u64,
+    sweeping: Sweeping,
+    chunks: BTreeSet<ChunkId>,
+    test: impl AsyncFnOnce(Library) + 'static,
+) -> u32 {
     let silence = SilenceLimits::new(SUSPECT, DOWN).unwrap();
     let fewest = Rc::new(RefCell::new(None));
     let output = Rc::clone(&fewest);
     let start = |sim: &mut turmoil::Sim<'_>| {
-        let chunks = (0..VIDEOS).flat_map(|number| {
-            let data = file(number, SIZE);
-            chunks_of(&data).collect::<Vec<_>>()
-        });
-        let cluster = Cluster::start_sweeping(sim, seed, FIVE, silence, sweeping, chunks.collect());
+        let cluster = Cluster::start_sweeping(sim, seed, FIVE, silence, sweeping, chunks);
         output.replace(cluster.copies.as_ref().map(Copies::fewest));
         cluster
     };
@@ -214,6 +226,74 @@ fn a_file_can_be_uploaded_again_while_its_chunks_are_swept() {
     assert_eq!(fewest, 2);
     assert!(during > moments.len() / 4, "{during}");
     assert!(fewest_with(Some(Mistake::SweepAnyAge)).0 < 2);
+}
+
+/// Four nodes have the only chunk of a file that is uploaded again. The upload confirms two of the
+/// copies. The other two can still be swept, with lists from before the commit, so until they are
+/// gone, no disk with one of the first two may be lost.
+#[test]
+fn no_disk_is_lost_while_a_new_video_relies_on_two_of_four_copies() {
+    // Each file has another chunk, which is swept at another moment.
+    let runs: Vec<_> = (0..5).collect();
+    let on_four = AtomicUsize::new(0);
+    on_every_core(&runs, |&run| {
+        let files = (VIDEOS..VIDEOS + 20).map(|number| file(number, PART as usize));
+        let files: Vec<_> = files.collect();
+        let mut chunks = chunks_of_videos();
+        chunks.extend(files.iter().map(|data| ChunkId::of(data)));
+        let was_on_four = Rc::new(Cell::new(false));
+        let output = Rc::clone(&was_on_four);
+        let fewest = play_with_chunks(1, delete_slowly(None), chunks, async move |mut library| {
+            let script = Rc::clone(&library.script);
+            let (away, others) = (FIVE[4], &FIVE[..4]);
+            let map = script.known_map(FIVE[0]).await;
+            let is_home_of = |node: NodeId, data: &[u8]| is_home(node, ChunkId::of(data), &map);
+            let mut files = files.into_iter().filter(|data| is_home_of(away, data));
+            let data = files.nth(run).unwrap();
+            let chunk = BTreeSet::from([ChunkId::of(&data)]);
+            let confirmed = |node: &NodeId| *node != away && is_home_of(*node, &data);
+            let lost = FIVE.into_iter().rfind(confirmed).unwrap();
+
+            library.upload(FIVE[0]).await;
+            library.upload_file(&data).await;
+            library
+                .until_all_have_three_copies(&FIVE, EVERY + SOON)
+                .await;
+            script.act(Act::Kill(away));
+            script.until_down(others, &[away]).await;
+            library
+                .until_all_have_three_copies(others, EVERY + SOON)
+                .await;
+            // A copy from a repair is old at once, but not after an upload has used it.
+            library.upload_file(&data).await;
+            script.act(Act::Start(away));
+            script.until_down(&FIVE, &[]).await;
+            script.until_no_question_is_on_its_way(&chunk).await;
+            library.delete_last().await;
+            library.delete_last().await;
+            script.pass_time(HOUR * 24);
+            script.env.clock.sleep(SOON / 20).await;
+
+            script.act(Act::CutOff(away, SUSPECT));
+            library.upload_file(&data).await;
+            output.set(script.copies(&chunk) == 4);
+            script.act(Act::LoseDisk(lost, SUSPECT * 2));
+            let is_lost = async || script.node(lost).store().is_none().then_some(());
+            script.until("the disk is lost", is_lost).await;
+
+            let limit = EVERY + SOON * 3;
+            library.until_all_have_three_copies(&FIVE, limit).await;
+            library.play_all(&FIVE).await;
+        });
+        assert_eq!(fewest, 2);
+        on_four.fetch_add(was_on_four.get().into(), Ordering::Relaxed);
+    });
+    let on_four = on_four.into_inner();
+    println!(
+        "{on_four} of {} commits came while four nodes had the chunk",
+        runs.len()
+    );
+    assert!(on_four > 1, "{on_four}");
 }
 
 #[derive(Debug, Clone, Copy)]

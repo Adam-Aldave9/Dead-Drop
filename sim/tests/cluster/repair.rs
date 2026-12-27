@@ -143,8 +143,12 @@ impl Library {
     pub async fn upload(&mut self, gateway: NodeId) {
         self.putter.gateway = gateway;
         let number = self.videos.len() as u64;
-        let data = file(number, SIZE);
-        self.videos.push((self.putter.put(&data).await, data));
+        self.upload_file(&file(number, SIZE)).await;
+    }
+
+    pub async fn upload_file(&mut self, data: &[u8]) {
+        let video = self.putter.put(data).await;
+        self.videos.push((video, data.to_vec()));
     }
 
     pub async fn delete_last(&mut self) -> BTreeSet<ChunkId> {

@@ -52,10 +52,10 @@ fn sent(session: u8, of: u8) -> PlaybackEvent {
     }
 }
 
-fn played(of: u8, segment: u32) -> PlaybackEvent {
+fn played(session: u8, of: u8, segment: u32) -> PlaybackEvent {
     PlaybackEvent::SegmentPlayed {
         video: video(of),
-        session: SessionId::from_bytes([0; 16]),
+        session: SessionId::from_bytes([session; 16]),
         segment,
     }
 }
@@ -127,7 +127,7 @@ impl Log {
                         for session in 0..viewers {
                             self.append(partition, sent(session, of));
                         }
-                        self.append(partition, played(of, window));
+                        self.append(partition, played(0, of, window));
                     }
                     self.cluster_event();
                     self.now += WINDOW;
@@ -144,7 +144,7 @@ impl Log {
                 // The metadata sends the events that it still has once more.
                 self.cluster_event();
                 for partition in 0..PARTITIONS.len() {
-                    self.append(partition, played(partition as u8, 0));
+                    self.append(partition, played(0, partition as u8, 0));
                 }
             }
             Stage::NewMetadata => {
@@ -494,6 +494,86 @@ fn a_damaged_byte_costs_no_counts() {
 #[test]
 fn a_file_without_its_end_costs_no_counts() {
     starts_again_after(|file, offset| file.set_len(offset).unwrap());
+}
+
+/// Plays used to count nobody, and stalls still do.
+fn by_the_old_rule(record: &Record) -> Record {
+    let mut event = PlaybackEvent::from_bytes(&record.event).unwrap();
+    if let PlaybackEvent::SegmentPlayed {
+        video,
+        session,
+        segment,
+    } = event
+    {
+        event = PlaybackEvent::Stall {
+            video,
+            session,
+            segment,
+            millis: 5,
+        };
+    }
+    Record {
+        event: event.to_bytes().unwrap(),
+        ..record.clone()
+    }
+}
+
+/// Four viewers are one too few to make a video hot, and two are just enough to keep it hot.
+#[test]
+fn counts_saved_by_the_old_rule_go_on_without_a_wrong_decision() {
+    let mut log = Log::default();
+    let ticks = |log: &mut Log| {
+        for (partition, of) in PARTITIONS.into_iter().enumerate() {
+            log.append(partition, tick(of, 1));
+        }
+    };
+    for window in 0..10 {
+        ticks(&mut log);
+        for (partition, viewers) in [4, 2].into_iter().enumerate() {
+            for session in 0..viewers {
+                log.append(partition, sent(session, partition as u8));
+                log.append(partition, played(session, partition as u8, window));
+            }
+        }
+        log.now += WINDOW;
+    }
+    ticks(&mut log);
+    let logs = PARTITIONS.into_iter().zip(log.playback);
+    let records =
+        logs.flat_map(|(partition, records)| records.into_iter().map(move |r| (partition, r)));
+    let mut records: Vec<_> = records.collect();
+    records.sort_by_key(|(_, record)| record.time);
+    let hot = BTreeSet::from([video(1)]);
+
+    let mut sim = reel_sim::builder(1).build();
+    sim.client("node", async move {
+        let node = Node::new();
+        node.create_root();
+        for update in 0..records.len() - PARTITIONS.len() {
+            let (old, new) = records.split_at(update);
+            let (store, mut counts, _) = node.open()?;
+            for (partition, record) in old {
+                counts.apply(*partition, &by_the_old_rule(record));
+            }
+            store.save(&counts.take_changes(), None)?;
+            drop(store);
+
+            let (store, mut counts, _) = node.open()?;
+            counts.id(|| AnalyticsId::from_bytes([1; 16]));
+            for (partition, record) in new {
+                counts.apply(*partition, record);
+                let decisions = counts.decisions(&hot, record.time);
+                assert_eq!(decisions, [], "updated after {update} events");
+            }
+            let now = records.last().unwrap().1.time;
+            let shown = [0, 1].map(|of| counts.shown_viewers(video(of), now));
+            assert_eq!(shown, [Some(4), Some(2)], "updated after {update} events");
+            drop(store);
+            node.disk.remove_file(Path::new(FILE))?;
+        }
+        Ok(())
+    });
+    sim.run().unwrap();
 }
 
 #[test]

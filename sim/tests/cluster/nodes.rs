@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     rc::Rc,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::Duration,
@@ -31,8 +31,8 @@ use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
     ChunkId, CommandSet, Counters, Entry, EventLog, FailureDomain, GarbageLimits, InstanceId,
-    LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
-    Reply, StoreError, Timestamp, ToolVersion,
+    LiveList, LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState,
+    Outcome, Reply, StoreError, Timestamp, ToolVersion,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -48,8 +48,9 @@ use crate::{
     gateway::{
         Gateway, PART, Proposals, chunk_files, chunk_of, chunk_path, intact_chunks, is_damaged,
     },
-    leases::Workers,
+    leases::{Analytics, Workers},
     outbox::AllEvents,
+    run_log::RunLog,
     sweep::Copies,
     uploads::FOREVER,
 };
@@ -178,12 +179,13 @@ pub struct Node {
     mistake: Option<Mistake>,
     /// Where it publishes events while it leads. It reaches the log even if it reaches no other
     /// node.
-    events: Option<Arc<dyn EventLog>>,
+    events: RefCell<Option<Arc<dyn EventLog>>>,
     /// What it is built for, from its next start on.
     pub tool: RefCell<ToolVersion>,
     sweeping: Sweeping,
     /// `None` while the node is down, or if it only keeps metadata.
     store: RefCell<Option<ChunkStore>>,
+    last_list: Arc<Mutex<LastList>>,
     /// Without one, the node only keeps metadata.
     pub gateway: Option<Gateway>,
     down: Cell<Duration>,
@@ -228,7 +230,7 @@ impl Node {
             metadata: RefCell::default(),
             applied: Applied::default(),
             mistake: None,
-            events: None,
+            events: RefCell::default(),
             tool: RefCell::new(ToolVersion::current()),
             // Nothing goes before a test lets a day pass.
             sweeping: Sweeping {
@@ -236,6 +238,7 @@ impl Node {
                 ..Sweeping::default()
             },
             store: RefCell::default(),
+            last_list: Arc::default(),
             gateway: None,
             down: Cell::default(),
             check_period: Cell::new(DiskCheck::WEEK),
@@ -249,6 +252,20 @@ impl Node {
             disk_jobs_cut_short: Cell::default(),
             failure: RefCell::default(),
         }
+    }
+
+    /// Whether the node can still sweep its copy of a chunk that a video uses, with a list from
+    /// before the commit. The copy is safe if that list expires before the copy is old enough.
+    pub fn may_sweep(&self, chunk: ChunkId, unused_for: Duration) -> bool {
+        let limits = self.sweeping.limits;
+        let last = self.last_list.lock().unwrap();
+        let is_expired = last.asked_at.is_none_or(|at| {
+            let age = self.env.clock.instant().saturating_duration_since(at);
+            age >= limits.list()
+        });
+        let lacks = |list: &LiveList| !list.contains(chunk);
+        let may_lack = last.is_asking || (!is_expired && last.list.as_ref().is_some_and(lacks));
+        may_lack && unused_for + limits.list() >= limits.unused()
     }
 
     /// There is no answer if the node is down or dies first. A caller that stops waiting ends
@@ -491,8 +508,9 @@ impl Node {
                 Err(error) => error,
             }
         };
+        let events = self.events.borrow().clone();
         let publish_events = async {
-            match &self.events {
+            match &events {
                 Some(log) => metadata.publish_events(&**log).await,
                 None => pending().await,
             }
@@ -524,7 +542,11 @@ impl Node {
             env: self.storage_env(),
             node_id: self.id,
             store: store.clone(),
-            live_lists: Arc::clone(&running.group) as Arc<_>,
+            live_lists: Arc::new(Listed {
+                group: Arc::clone(&running.group),
+                clock: Arc::clone(&self.env.clock),
+                last: Arc::clone(&self.last_list),
+            }),
             chunks: Arc::clone(&running.chunks),
             map: Arc::clone(&running.map),
             limits: self.sweeping.limits,
@@ -628,6 +650,54 @@ fn flip_a_bit(env: &Env, path: &Path, chosen: u64) -> io::Result<()> {
     file.sync()
 }
 
+/// What a node goes by when it sweeps.
+#[derive(Default)]
+struct LastList {
+    list: Option<LiveList>,
+    asked_at: Option<Instant>,
+    /// The answer can be on its way, and be from before the last commit.
+    is_asking: bool,
+}
+
+struct Listed {
+    group: Arc<dyn Group>,
+    clock: Arc<dyn Clock>,
+    last: Arc<Mutex<LastList>>,
+}
+
+impl LiveLists for Listed {
+    fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>> {
+        Box::pin(async move {
+            let asked_at = self.clock.instant();
+            let _asking = Asking::new(&self.last);
+            let answer = self.group.live_list(known).await?;
+            let mut last = self.last.lock().unwrap();
+            last.asked_at = Some(asked_at);
+            if let Some(list) = &answer {
+                last.list = Some(list.clone());
+            }
+            drop(last);
+            Ok(answer)
+        })
+    }
+}
+
+/// Ends with the question, even if the node stops waiting for the answer.
+struct Asking<'a>(&'a Mutex<LastList>);
+
+impl<'a> Asking<'a> {
+    fn new(last: &'a Mutex<LastList>) -> Self {
+        last.lock().unwrap().is_asking = true;
+        Self(last)
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().is_asking = false;
+    }
+}
+
 struct OneChunk;
 
 impl NodeChunks for OneChunk {
@@ -697,6 +767,8 @@ pub struct Cluster {
     anything_committed: bool,
     pub copies: Option<Copies>,
     pub workers: Option<Workers>,
+    pub analytics: Option<Analytics>,
+    log: Option<Arc<RunLog>>,
     pub all_events: Option<Rc<RefCell<AllEvents>>>,
 }
 
@@ -728,7 +800,7 @@ impl Cluster {
         let node = |id| Node {
             silence,
             mistake,
-            events: Some(Arc::clone(log)),
+            events: RefCell::new(Some(Arc::clone(log))),
             ..Node::new(id, seed)
         };
         Self::start_nodes(sim, FIVE.map(node))
@@ -832,6 +904,8 @@ impl Cluster {
             anything_committed: false,
             copies: None,
             workers: None,
+            analytics: None,
+            log: None,
             all_events: None,
         }
     }
@@ -853,6 +927,22 @@ impl Cluster {
         let twin = Rc::new(twin);
         Self::start_node(sim, &twin);
         twin
+    }
+
+    /// All gateways say there what they send. Call this before the first step.
+    pub fn use_log(&mut self, log: &Arc<RunLog>) {
+        self.log = Some(Arc::clone(log));
+        for gateway in self.nodes.iter().filter_map(|node| node.gateway.as_ref()) {
+            gateway.events.replace(Some(Arc::clone(log) as Arc<_>));
+        }
+    }
+
+    /// Whoever leads publishes there what changes. Call this before the first step.
+    pub fn let_leaders_publish(&mut self, log: &Arc<RunLog>) {
+        self.log = Some(Arc::clone(log));
+        for node in &self.nodes {
+            node.events.replace(Some(Arc::clone(log) as Arc<_>));
+        }
     }
 
     /// Call this before the first step.
@@ -892,7 +982,9 @@ impl Cluster {
             | Event::Stop { .. }
             | Event::Join { .. }
             | Event::FillDisk { .. }
-            | Event::HideFromLeader { .. } => true,
+            | Event::HideFromLeader { .. }
+            | Event::StartLog
+            | Event::StopLog => true,
         };
         let mut nodes = self.nodes.iter();
         let has_none_to_come = nodes.all(|node| node.damage.borrow().is_empty());
@@ -983,6 +1075,8 @@ impl Cluster {
                     self.cuts.push(Cut { links, until });
                 }
             }
+            Event::StartLog => self.log.as_ref().unwrap().start(),
+            Event::StopLog => self.log.as_ref().unwrap().stop(),
         }
         if has_happened
             && fault.event.is_permanent()
@@ -990,7 +1084,10 @@ impl Cluster {
         {
             copies.expect_a_loss(sim.elapsed());
         }
-        self.set_links(sim);
+        // This also sets the usual delay, which is another one before the first fault.
+        if !fault.event.is_about_the_log() {
+            self.set_links(sim);
+        }
         has_happened
     }
 
@@ -1002,6 +1099,9 @@ impl Cluster {
             let any_down = nodes.any(|node| is_down(node) && !self.absent.contains(&node.id));
             let is_in_trouble = any_down || !self.cut_links.is_empty();
             copies.step(sim.elapsed(), &self.nodes, is_in_trouble);
+        }
+        if let Some(analytics) = &mut self.analytics {
+            analytics.step(sim);
         }
         match (&mut self.workers, &self.all_events) {
             (Some(workers), _) => workers.step(sim, &self.nodes),
@@ -1094,6 +1194,7 @@ impl Cluster {
         node.down.set(crash.down);
         node.questions.take();
         node.store.take();
+        *node.last_list.lock().unwrap() = LastList::default();
         node.stopping.take();
         node.has_stopped.take();
         node.after_disk_job.take();
@@ -1108,12 +1209,15 @@ impl Cluster {
         let until = sim.elapsed() + crash.down;
         self.cuts.push(Cut { links, until });
         self.set_links(sim);
+        let lasts = match crash.kind {
+            CrashKind::Kill => Duration::ZERO,
+            CrashKind::PowerCut => crash.down,
+        };
         if let Some(workers) = &mut self.workers {
-            let lasts = match crash.kind {
-                CrashKind::Kill => Duration::ZERO,
-                CrashKind::PowerCut => crash.down,
-            };
             workers.lose(sim, node.id, lasts);
+        }
+        if let Some(analytics) = &mut self.analytics {
+            analytics.lose(sim, node.id, lasts);
         }
         with_default(NoSubscriber::default(), || {
             if crash.kind == CrashKind::PowerCut {

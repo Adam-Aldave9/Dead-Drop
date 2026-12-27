@@ -34,6 +34,8 @@ pub enum Act {
     Start(NodeId),
     /// It dies, and starts again at once with another one of its disks.
     ChangeDisk(NodeId, u32),
+    /// It loses its disk once the random runs would allow that, and stays away for this long.
+    LoseDisk(NodeId, Duration),
     /// Another machine starts with the same number.
     StartTwin(NodeId),
     /// It runs on, but for this long nothing reaches it, and nothing that it sends arrives.
@@ -112,6 +114,18 @@ impl Script {
                 disk,
                 crash: crash(Duration::ZERO),
             },
+            Act::LoseDisk(node, down) => {
+                let event = Event::ChangeDisk {
+                    node,
+                    disk: 1,
+                    crash: crash(down),
+                };
+                if !cluster.can_bear(sim, &event) {
+                    self.act(act);
+                    return;
+                }
+                event
+            }
             Act::CutOff(node, lasts) => Event::Split {
                 links: cluster.links_of(node),
                 lasts,
@@ -718,9 +732,9 @@ fn a_leader_hands_over_sooner_than_the_others_would_elect_one() {
 
             let took = hand_over(&script, leader).await;
             assert!(took < SHORTER_THAN_AN_ELECTION, "{took:?}");
+            assert_ne!(script.leader().await, leader);
             script.act(Act::Kill(leader));
             let upload = script.open_upload(follower).await;
-            assert_ne!(script.leader().await, leader);
             let found = script.find_upload(follower, upload.id).await;
             assert_eq!(found.unwrap(), Some(upload));
         });

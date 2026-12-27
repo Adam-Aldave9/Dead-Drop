@@ -64,10 +64,10 @@ fn sent(to: u32, of: u8) -> PlaybackEvent {
     }
 }
 
-fn played(of: u8, segment: u32) -> PlaybackEvent {
+fn played(by: u32, of: u8, segment: u32) -> PlaybackEvent {
     PlaybackEvent::SegmentPlayed {
         video: video(of),
-        session: session(0),
+        session: session(by),
         segment,
     }
 }
@@ -122,13 +122,19 @@ impl Node {
         self.counts.apply(FIRST, &record);
     }
 
-    /// So many viewers get a segment in each window, and the node writes its tick.
+    /// So many viewers get a segment in each window.
     fn watch(&mut self, viewers: u32, time: Duration) {
+        let events: Vec<_> = (0..viewers).map(|viewer| sent(viewer, 0)).collect();
+        self.read_in_each_window(&events, time);
+    }
+
+    /// The node also writes its ticks.
+    fn read_in_each_window(&mut self, events: &[PlaybackEvent], time: Duration) {
         let end = self.now.saturating_add(time);
         while self.now < end {
             self.read(tick(1));
-            for viewer in 0..viewers {
-                self.read(sent(viewer, 0));
+            for event in events {
+                self.read(*event);
             }
             self.now = self.now.saturating_add(WINDOW);
         }
@@ -346,7 +352,7 @@ fn no_decision_has_a_window_that_the_nodes_own_clock_does_not_confirm() {
 fn new_events_count_even_if_the_clock_goes_back_while_old_ones_repeat() {
     let mut node = Node::new(LOW);
     node.watch(3, MINUTE);
-    node.read(played(0, 7));
+    node.read(played(0, 0, 7));
     let read = node.counts.next(FIRST).get();
 
     let mut offset = 0;
@@ -362,16 +368,16 @@ fn new_events_count_even_if_the_clock_goes_back_while_old_ones_repeat() {
         node.counts.apply(FIRST, &record);
     };
     for _ in 0..read / 2 {
-        again(&mut node, played(0, 7), SECOND / 10);
+        again(&mut node, played(0, 0, 7), SECOND / 10);
     }
     assert_eq!(node.plays(video(0))[&7], 1);
     let id = node.counts.id(|| analytics(2));
     assert_eq!(id, analytics(2));
     again(&mut node, tick(1), SECOND / 10);
-    again(&mut node, played(0, 7), SECOND / 10);
+    again(&mut node, played(0, 0, 7), SECOND / 10);
     assert_eq!(node.plays(video(0))[&7], 1);
     again(&mut node, tick(2), SECOND / 10);
-    again(&mut node, played(0, 7), SECOND / 10);
+    again(&mut node, played(0, 0, 7), SECOND / 10);
     assert_eq!(node.plays(video(0))[&7], 2);
 }
 
@@ -389,6 +395,43 @@ fn a_viewer_who_misses_a_window_is_still_shown() {
 }
 
 #[test]
+fn a_viewer_who_only_reports_plays_counts() {
+    let mut node = Node::new(DEMO);
+    let plays: Vec<_> = (0..5).map(|viewer| played(viewer, 0, 3)).collect();
+    node.read_in_each_window(&plays, SECOND * 20);
+    assert_eq!(node.viewers(0), 5);
+    assert_eq!(node.decisions(&[]), [(video(0), Heat::Hot)]);
+}
+
+#[test]
+fn a_viewer_who_loads_and_plays_counts_once() {
+    let mut node = Node::new(DEMO);
+    let events = [sent(1, 0), played(1, 0, 3), sent(1, 0), played(1, 0, 4)];
+    node.read_in_each_window(&events, SECOND * 20);
+    assert_eq!(node.viewers(0), 1);
+}
+
+#[test]
+fn stalls_and_seeks_alone_count_nobody() {
+    let mut node = Node::new(DEMO);
+    let (video, session) = (video(0), session(1));
+    let stall = PlaybackEvent::Stall {
+        video,
+        session,
+        segment: 1,
+        millis: 5,
+    };
+    let seek = PlaybackEvent::Seek {
+        video,
+        session,
+        from: 1,
+        to: 3,
+    };
+    node.read_in_each_window(&[stall, seek], SECOND * 20);
+    assert_eq!(node.counts.shown_viewers(video, node.now), Some(0));
+}
+
+#[test]
 fn an_unreadable_event_is_counted_and_skipped() {
     let mut node = Node::new(LOW);
     let unknown: Bytes = r#"{"version":1,"event":{"applause":{}}}"#.into();
@@ -400,7 +443,7 @@ fn an_unreadable_event_is_counted_and_skipped() {
         };
         node.counts.apply(FIRST, &record);
     }
-    node.read(played(0, 1));
+    node.read(played(0, 0, 1));
     assert_eq!(node.counts.unreadable(), 2);
     assert_eq!(node.counts.next(FIRST), Offset::new(3));
     assert_eq!(node.plays(video(0))[&1], 1);
@@ -451,6 +494,7 @@ impl Model {
             let events = self.events[self.since..].iter();
             let sessions = events.filter_map(|(time, event)| match event {
                 PlaybackEvent::SegmentSent { video, session, .. }
+                | PlaybackEvent::SegmentPlayed { video, session, .. }
                     if *video == of && window(*time) == counted =>
                 {
                     Some(*session)
@@ -510,7 +554,8 @@ fn window(time: Timestamp) -> u64 {
 fn any_event() -> impl Strategy<Value = PlaybackEvent> {
     prop_oneof![
         12 => (0..8_u32, 0..VIDEOS).prop_map(|(to, of)| sent(to, of)),
-        3 => (0..VIDEOS, 0..4_u32).prop_map(|(of, segment)| played(of, segment)),
+        6 => (0..8_u32, 0..VIDEOS, 0..4_u32)
+            .prop_map(|(by, of, segment)| played(by, of, segment)),
         2 => Just(tick(1)),
         1 => (0..VIDEOS).prop_map(|of| PlaybackEvent::Stall {
             video: video(of),

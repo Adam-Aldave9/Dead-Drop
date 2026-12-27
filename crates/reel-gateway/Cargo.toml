@@ -7,6 +7,10 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets a simulation plant mistakes, and changes nothing else.
+sim = []
+
 [dependencies]
 axum.workspace = true
 futures-util.workspace = true

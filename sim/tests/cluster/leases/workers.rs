@@ -17,12 +17,12 @@ use reel_env::{
     Env,
     sim::{Fault as DiskFault, SimDisk},
 };
-use reel_meta::RemoteGroup;
+use reel_meta::{JobState, RemoteGroup};
 use reel_rpc::{ClusterChunks, KnownMap};
 use reel_sim::millis;
 use reel_types::{
-    JobReport, Jobs, LeaseToken, LeasedJob, NodeId, Reply, ReportAnswer, RequestId, ToolVersion,
-    WorkerId,
+    JobReport, Jobs, LeaseToken, LeasedJob, NodeId, Progress, Reply, ReportAnswer, RequestId, Task,
+    ToolVersion, WorkerId,
 };
 use reel_worker::{JobFolders, Worker};
 use serde::{Deserialize, Serialize};
@@ -31,10 +31,11 @@ use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
 
 use super::{
+    cuts::Cuts,
     fake_tools::{FakeTools, Fates},
     ledger::Ledger,
 };
-use crate::nodes::{Node, addresses, host};
+use crate::nodes::{Node, addresses};
 
 const JOBS_AT_ONCE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 const POLL: Duration = Duration::from_millis(20);
@@ -254,8 +255,7 @@ pub struct Workers {
     pub ledger: Rc<RefCell<Ledger>>,
     frozen: BTreeMap<Number, Duration>,
     stopping: BTreeMap<Number, Duration>,
-    /// Until when a worker and a node cannot reach each other.
-    cuts: Vec<(Number, NodeId, Duration)>,
+    cuts: Cuts,
 }
 
 impl Workers {
@@ -290,7 +290,7 @@ impl Workers {
             ledger: Rc::default(),
             frozen: BTreeMap::new(),
             stopping: BTreeMap::new(),
-            cuts: Vec::new(),
+            cuts: Cuts::default(),
         }
     }
 
@@ -313,15 +313,41 @@ impl Workers {
                 self.frozen.insert(number, until);
             }
             Trouble::CutOff(_) => {
-                let cuts = nodes.iter().map(|node| (number, node.id, until));
-                self.cut(sim, cuts.collect());
+                for node in nodes {
+                    self.cut(sim, number, node.id, until);
+                }
             }
             Trouble::HideFromLeader(_) => {
-                let leader = nodes.iter().find(|node| node.leads());
-                let cuts = leader.map(|leader| (number, leader.id, until));
-                self.cut(sim, cuts.into_iter().collect());
+                if let Some(leader) = nodes.iter().find(|node| node.leads()) {
+                    self.cut(sim, number, leader.id, until);
+                }
             }
         }
+    }
+
+    /// One that makes a part of a video of which another part of the same size is done. If it takes
+    /// much longer from now on, an idle worker gets the part as well.
+    pub fn one_with_a_last_part(&self, nodes: &[Rc<Node>]) -> Option<Number> {
+        let leader = nodes.iter().find(|node| node.leads())?;
+        let state = leader.state()?;
+        let videos = state.videos();
+        let worker = state.jobs().find_map(|queued| {
+            let JobState::Running { lease, .. } = &queued.state else {
+                return None;
+            };
+            let Task::Part { quality, .. } = &queued.job.task else {
+                return None;
+            };
+            let mut videos = videos.iter();
+            let video = videos.find(|video| video.original.id() == queued.job.original)?;
+            let has_others = match &state.processing(video.id)?.progress {
+                Progress::Planned(planned) => planned.parts.contains_key(quality),
+                Progress::Unplanned | Progress::Refused(_) => false,
+            };
+            has_others.then_some(lease.worker)
+        })?;
+        let mut hosts = self.hosts.iter();
+        hosts.position(|host| host.id.get() == Some(worker))
     }
 
     /// Call this after every step.
@@ -342,39 +368,19 @@ impl Workers {
                 worker.thaw();
             }
         }
-        let over: Vec<_> = self.cuts.extract_if(.., |cut| cut.2 <= now).collect();
-        for (number, node, _) in over {
-            if !self.is_cut(number, node) {
-                self.repair_link(sim, number, node);
-            }
-        }
+        self.cuts.end(sim);
     }
 
     /// Call this right before a node dies. A cut that lasts for no time ends with the next step.
     pub fn lose(&mut self, sim: &Sim<'_>, node: NodeId, lasts: Duration) {
         let until = sim.elapsed() + lasts;
-        let cuts = (0..self.hosts.len()).map(|number| (number, node, until));
-        self.cut(sim, cuts.collect());
-    }
-
-    fn cut(&mut self, sim: &Sim<'_>, cuts: Vec<(Number, NodeId, Duration)>) {
-        for (number, node, _) in &cuts {
-            let (worker, node) = (&*self.hosts[*number].host, host(*node));
-            sim.partition_oneway(worker, &*node);
-            sim.partition_oneway(&*node, worker);
+        for number in 0..self.hosts.len() {
+            self.cut(sim, number, node, until);
         }
-        self.cuts.extend(cuts);
     }
 
-    fn is_cut(&self, number: Number, node: NodeId) -> bool {
-        let mut cuts = self.cuts.iter();
-        cuts.any(|(cut_off, from, _)| (*cut_off, *from) == (number, node))
-    }
-
-    fn repair_link(&self, sim: &Sim<'_>, number: Number, node: NodeId) {
-        let (worker, node) = (&*self.hosts[number].host, host(node));
-        sim.repair_oneway(worker, &*node);
-        sim.repair_oneway(&*node, worker);
+    fn cut(&mut self, sim: &Sim<'_>, number: Number, node: NodeId, until: Duration) {
+        self.cuts.cut(sim, &self.hosts[number].host, node, until);
     }
 
     fn kill(&mut self, sim: &mut Sim<'_>, nodes: &[Rc<Node>], number: Number, down: Duration) {
@@ -385,11 +391,9 @@ impl Workers {
         worker.stops.take();
         self.frozen.remove(&number);
         self.stopping.remove(&number);
-        // Like the nodes, it leaves without a word, and without another change to its disk. The next
-        // step ends the cuts.
+        // Like the nodes, it leaves without a word, and without another change to its disk.
         worker.disk.break_after(0, DiskFault::Stop);
-        let cuts = nodes.iter().map(|node| (number, node.id, sim.elapsed()));
-        self.cut(sim, cuts.collect());
+        self.cuts.silence(sim, &worker.host, nodes, Duration::ZERO);
         with_default(NoSubscriber::default(), || sim.bounce(&*worker.host));
         worker.disk.repair();
     }

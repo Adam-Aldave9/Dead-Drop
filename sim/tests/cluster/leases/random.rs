@@ -2,12 +2,13 @@
 //! at random moments and hours go by.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeSet,
+    iter,
     ops::Add,
     panic::{self, AssertUnwindSafe},
     rc::Rc,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -31,6 +32,8 @@ use reel_types::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    analytics::{self, Analytics, Death, Told, Turned},
+    audience::{self, Audience},
     fake_tools::{Expected, Fate, Fates, Made, bytes_at, chunks_made_from, is_made_from, older},
     heat::{self, Answers, Decided, Decider, Decision},
     ledger::Counts,
@@ -42,6 +45,7 @@ use crate::{
     gateway::{HTTP_PORT, PART},
     nodes::{Cluster, FIVE, NODES, Node, Running, SIX, Sweeping, host},
     repair::{SOON, chunks_of},
+    run_log::{RunLog, Sent},
     sweep::{
         Extra, HOUR,
         random::{BLOCK, CLIENTS, Client, PATIENCE, Planted, Uploaded, check_the_end, data_of},
@@ -80,7 +84,15 @@ enum Happening {
         #[serde(with = "millis")]
         down: Duration,
     },
+    /// It hits the next worker that makes the last part of a size.
+    LastPart {
+        #[serde(with = "millis")]
+        at: Duration,
+        last_part: Trouble,
+    },
     Heat(Decision),
+    Audience(Audience),
+    Analytics(Death),
     Node(Fault),
 }
 
@@ -94,8 +106,10 @@ enum Updated {
 impl Happening {
     fn at(&self) -> Duration {
         match self {
-            Self::Worker { at, .. } | Self::Update { at, .. } => *at,
+            Self::Worker { at, .. } | Self::Update { at, .. } | Self::LastPart { at, .. } => *at,
             Self::Heat(decision) => decision.at,
+            Self::Audience(audience) => audience.at,
+            Self::Analytics(death) => death.at,
             Self::Node(fault) => fault.at,
         }
     }
@@ -104,16 +118,80 @@ impl Happening {
         match self {
             Self::Worker { at, trouble, .. } => *at + trouble.lasts(),
             Self::Update { at, down, .. } => *at + *down,
+            Self::LastPart { at, last_part } => *at + last_part.lasts(),
             Self::Heat(decision) => decision.at,
+            Self::Audience(audience) => audience.at,
+            Self::Analytics(death) => death.at + death.analytics.down,
             Self::Node(fault) => fault.end(),
         }
     }
 }
 
+/// In half of the runs, an audience watches the videos while the gateways have an event log. In half
+/// of these, an analytics node decides which videos are hot, and in the others somebody else does.
+fn draw(seed: u64) -> Vec<Happening> {
+    let Some(log) = faults::draw_log(seed) else {
+        return draw_failures(seed);
+    };
+    // The kind of log depends on the seed within its eight, so each half has every kind.
+    if (seed / 8).is_multiple_of(2) {
+        let mut all = draw_with_decisions(seed);
+        all.extend(draw_audience(seed, log));
+        all.sort_by_key(Happening::at);
+        return all;
+    }
+    let mut all = draw_without_decisions(seed);
+    all.extend(draw_audience(seed, analytics::prolong(log)));
+    let audiences = analytics::draw_audiences(seed);
+    all.extend(audiences.into_iter().map(Happening::Audience));
+    let (crashes, deaths) = analytics::draw(seed);
+    all.extend(crashes.into_iter().map(Happening::Node));
+    all.extend(deaths.into_iter().map(Happening::Analytics));
+    all.sort_by_key(Happening::at);
+    all
+}
+
+/// The log only does what is in `log`. If that is empty, there is none.
+fn draw_with_audience(seed: u64, log: Vec<Fault>) -> Vec<Happening> {
+    let mut all = draw_failures(seed);
+    all.extend(draw_audience(seed, log));
+    all.sort_by_key(Happening::at);
+    all
+}
+
+fn draw_audience(seed: u64, log: Vec<Fault>) -> impl Iterator<Item = Happening> {
+    let audience = Happening::Audience(audience::draw(seed));
+    iter::once(audience).chain(log.into_iter().map(Happening::Node))
+}
+
 /// What can happen to five nodes, and to the workers on top of it. In half of the runs hours go by,
 /// which ends every lease, and half of them begin with older tools and update everything one by one.
 /// In half of them, somebody also decides which videos are hot.
-fn draw(seed: u64) -> Vec<Happening> {
+fn draw_failures(seed: u64) -> Vec<Happening> {
+    if heat::is_drawn(seed) {
+        draw_with_decisions(seed)
+    } else {
+        draw_without_decisions(seed)
+    }
+}
+
+fn draw_with_decisions(seed: u64) -> Vec<Happening> {
+    let mut all = draw_troubles(seed);
+    let (faults, decisions) = heat::draw(seed);
+    all.extend(faults.into_iter().map(Happening::Node));
+    all.extend(decisions.into_iter().map(Happening::Heat));
+    all.sort_by_key(Happening::at);
+    all
+}
+
+fn draw_without_decisions(seed: u64) -> Vec<Happening> {
+    let mut all = draw_troubles(seed);
+    all.extend(draw_quiet_end(seed));
+    all.sort_by_key(Happening::at);
+    all
+}
+
+fn draw_troubles(seed: u64) -> Vec<Happening> {
     let dice = Dice::new(seed.rotate_left(12));
     let mut faults = if dice.percent(66) {
         faults::draw_for_five_with_lost_disks(seed)
@@ -138,6 +216,7 @@ fn draw(seed: u64) -> Vec<Happening> {
         });
         at += dice.millis(200..5_000);
     }
+    all.extend(draw_last_parts(seed));
     let dice = Dice::new(seed.rotate_left(28));
     if dice.percent(50) {
         // Often one node still has the older tools while the others renew jobs.
@@ -157,11 +236,50 @@ fn draw(seed: u64) -> Vec<Happening> {
             }
         }));
     }
-    if let Some((faults, decisions)) = heat::draw(seed) {
-        all.extend(faults.into_iter().map(Happening::Node));
-        all.extend(decisions.into_iter().map(Happening::Heat));
-    }
-    all.sort_by_key(Happening::at);
+    all
+}
+
+/// A leader gives a job to a second worker only if no other job waits and if the first one takes twice
+/// as long as for another part of the same size.
+fn draw_last_parts(seed: u64) -> Vec<Happening> {
+    let dice = Dice::new(seed.rotate_left(4));
+    let troubles = [
+        Trouble::Freeze(dice.millis(3_000..10_000)),
+        Trouble::Freeze(dice.millis(3_000..10_000)),
+        Trouble::Stop(dice.millis(0..4_000)),
+    ];
+    let parts = troubles.map(|last_part| Happening::LastPart {
+        at: dice.millis(3_000..16_000),
+        last_part,
+    });
+    parts.into()
+}
+
+/// Only after some undisturbed time does a leader give up a silent worker, or renew the jobs of an
+/// older version. So some workers fall silent once all other faults are over, and a node dies at
+/// about the moment at which the leader acts.
+fn draw_quiet_end(seed: u64) -> Vec<Happening> {
+    let dice = Dice::new(seed.rotate_left(44));
+    let silent = (0..WORKERS).filter(|_| dice.percent(60)).map(|worker| {
+        let lasts = dice.millis(7_000..12_000);
+        Happening::Worker {
+            at: LAST + dice.millis(0..1_500),
+            worker,
+            trouble: *dice.pick(&[Trouble::Freeze(lasts), Trouble::CutOff(lasts)]),
+        }
+    });
+    let mut all: Vec<_> = silent.collect();
+    let crash = Crash {
+        kind: *dice.pick(&[CrashKind::Kill, CrashKind::PowerCut]),
+        down: dice.millis(0..2_000),
+    };
+    all.push(Happening::Node(Fault {
+        at: LAST + dice.millis(7_000..10_000),
+        event: Event::Crash {
+            node: *dice.pick(&NODES),
+            crash,
+        },
+    }));
     all
 }
 
@@ -170,8 +288,8 @@ fn draw_trouble(dice: &Dice) -> Trouble {
     let lasts = dice.millis(100..12_000);
     match dice.number(0..100) {
         0..30 => Trouble::Kill(dice.millis(0..4_000)),
-        30..40 => Trouble::Stop(dice.millis(0..4_000)),
-        40..65 => Trouble::Freeze(lasts),
+        30..48 => Trouble::Stop(dice.millis(0..4_000)),
+        48..65 => Trouble::Freeze(lasts),
         65..80 => Trouble::CutOff(lasts),
         _ => Trouble::HideFromLeader(lasts),
     }
@@ -276,6 +394,10 @@ struct Report {
     watched: u32,
     answers: Answers,
     extra: Extra,
+    sent: Sent,
+    turned: Turned,
+    /// Of those, the ones in runs whose log stopped for good.
+    hot_without_log: u32,
 }
 
 impl Add for Report {
@@ -287,6 +409,9 @@ impl Add for Report {
             watched: self.watched + other.watched,
             answers: self.answers + other.answers,
             extra: self.extra + other.extra,
+            sent: self.sent + other.sent,
+            turned: self.turned + other.turned,
+            hot_without_log: self.hot_without_log + other.hot_without_log,
         }
     }
 }
@@ -315,7 +440,12 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
     let silence = crate::short_silence().with_leases_over_after(LEASE_OVER);
     let decisions = run.faults.iter().filter_map(|happening| match happening {
         Happening::Heat(decision) => Some(decision.clone()),
-        Happening::Worker { .. } | Happening::Update { .. } | Happening::Node(_) => None,
+        Happening::Worker { .. }
+        | Happening::Update { .. }
+        | Happening::LastPart { .. }
+        | Happening::Audience(_)
+        | Happening::Analytics(_)
+        | Happening::Node(_) => None,
     });
     let decisions: Vec<_> = decisions.collect();
     let mut cluster = if decisions.is_empty() {
@@ -341,6 +471,34 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
             worker.tool.replace(older());
         }
     }
+    let is_about_the_log = |happening: &Happening| match happening {
+        Happening::Node(fault) => fault.event.is_about_the_log(),
+        Happening::Worker { .. }
+        | Happening::Update { .. }
+        | Happening::LastPart { .. }
+        | Happening::Heat(_)
+        | Happening::Audience(_)
+        | Happening::Analytics(_) => false,
+    };
+    let has_log = run.faults.iter().any(is_about_the_log);
+    let log = has_log.then(|| Arc::new(RunLog::new(run.seed)));
+    if let Some(log) = &log {
+        cluster.use_log(log);
+    }
+    let is_death = |happening: &Happening| matches!(happening, Happening::Analytics(_));
+    let has_analytics = run.faults.iter().any(is_death);
+    if has_analytics && let Some(log) = &log {
+        cluster.let_leaders_publish(log);
+        cluster.analytics = Some(Analytics::start(&mut sim, run.seed, log));
+    }
+    for gateway in cluster
+        .nodes
+        .iter()
+        .filter_map(|node| node.gateway.as_ref())
+    {
+        gateway.mistake.set(planted.in_gateway);
+        gateway.has_analytics.set(has_analytics);
+    }
     let (fewest, extra) = {
         let copies = cluster.copies.as_ref().unwrap();
         (copies.fewest(), copies.extra())
@@ -348,11 +506,21 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
 
     let loses_a_disk = run.faults.iter().any(|happening| match happening {
         Happening::Node(fault) => matches!(fault.event, Event::ChangeDisk { .. }),
-        Happening::Worker { .. } | Happening::Update { .. } | Happening::Heat(_) => false,
+        Happening::Worker { .. }
+        | Happening::Update { .. }
+        | Happening::LastPart { .. }
+        | Happening::Heat(_)
+        | Happening::Audience(_)
+        | Happening::Analytics(_) => false,
     });
     let safe = if loses_a_disk { 1 } else { 2 };
     let end = run.faults.iter().map(Happening::end).max();
     let end = end.unwrap_or_default();
+    let clients_leave = if has_analytics {
+        analytics::CLIENTS_LEAVE
+    } else {
+        end
+    };
     let (uploaded, finished) = (Uploaded::default(), Rc::new(Cell::new(0)));
     let watched = Rc::new(Cell::new(0));
     for number in 1..=CLIENTS {
@@ -371,7 +539,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
         };
         let finished = Rc::clone(&finished);
         sim.client(format!("cli-{number}"), async move {
-            viewer.work(end).await;
+            viewer.work(clients_leave).await;
             finished.set(finished.get() + 1);
             Ok(())
         });
@@ -382,7 +550,30 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
         .partition(|decision| matches!(decision.heat, Decided::Many(_)));
     let deciders = [many, one].into_iter().zip(CLIENTS + 1..);
     let deciders: Vec<_> = deciders.filter(|(all, _)| !all.is_empty()).collect();
-    let working = CLIENTS + deciders.len() as u64;
+    let audiences = run.faults.iter().filter_map(|happening| match happening {
+        Happening::Audience(audience) => Some(audience.clone()),
+        Happening::Worker { .. }
+        | Happening::Update { .. }
+        | Happening::LastPart { .. }
+        | Happening::Heat(_)
+        | Happening::Analytics(_)
+        | Happening::Node(_) => None,
+    });
+    let audiences: Vec<_> = audiences.collect();
+    let has_audience = !audiences.is_empty();
+    let told = Rc::new(RefCell::new(Told::default()));
+    let working = CLIENTS + (deciders.len() + audiences.len()) as u64;
+    for (number, audience) in (0..).zip(audiences) {
+        let env = Env::simulated(!run.seed.rotate_left(16) ^ (number * 20), SimDisk::new());
+        let dice = Dice::new(!run.seed.rotate_left(8) ^ (number * 20));
+        let (nodes, finished) = (cluster.nodes.clone(), Rc::clone(&finished));
+        let told = Rc::clone(&told);
+        sim.client(format!("audience-{number}"), async move {
+            audience::work(env, dice, audience, nodes, told, end).await;
+            finished.set(finished.get() + 1);
+            Ok(())
+        });
+    }
     for (decisions, number) in deciders {
         let client = Client {
             dice: Dice::new(!run.seed.rotate_left(8) ^ number),
@@ -404,18 +595,35 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
     }
     let nodes = cluster.nodes.clone();
     let env = Env::simulated(run.seed, SimDisk::new());
+    let log_events = run
+        .faults
+        .iter()
+        .filter(|happening| is_about_the_log(happening));
+    let log_always_works = log_events.eq([&Happening::Node(faults::LOG_STARTS)]);
+    let stop_deciding = cluster.analytics.as_ref().map(Analytics::stop);
     sim.client("observer", async move {
         while finished.get() < working || turmoil::sim_elapsed().unwrap() < end {
             env.clock.sleep(SOON / 10).await;
         }
         let uploaded = uploaded.take();
-        check_the_videos(&env, &nodes, fates, &uploaded).await;
+        let watchable = check_the_videos(&env, &nodes, fates, &uploaded).await;
+        if has_audience {
+            audience::check_that_nobody_waits(&env, &watchable, &told).await;
+        }
+        if let Some(stop_deciding) = stop_deciding {
+            analytics::check_the_plays(&env, &nodes, &told.take(), &watchable, log_always_works)
+                .await;
+            // What is hot must no longer change, also not through a late message.
+            stop_deciding.await;
+            env.clock.sleep(SOON).await;
+        }
         check_the_end(env, nodes, all, uploaded).await;
         Ok(())
     });
 
     let mut faults = run.faults.iter().peekable();
     let mut report = None;
+    let mut for_last_parts = Vec::new();
     while !sim.step().unwrap() {
         cluster.watch(&mut sim);
         while let Some(happening) = faults.next_if(|happening| happening.at() <= sim.elapsed()) {
@@ -442,15 +650,34 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
                         workers.inject(&mut sim, &cluster.nodes, number, restart);
                     }
                 },
-                Happening::Heat(_) => {}
+                Happening::LastPart { last_part, .. } => for_last_parts.push(*last_part),
+                Happening::Heat(_) | Happening::Audience(_) => {}
+                Happening::Analytics(death) => {
+                    let analytics = cluster.analytics.as_mut().unwrap();
+                    analytics.die(&mut sim, &cluster.nodes, death.analytics);
+                }
                 Happening::Node(fault) => drop(cluster.inject(&mut sim, fault)),
+            }
+        }
+        // Nothing may fail after the end.
+        for_last_parts.retain(|trouble| sim.elapsed() + trouble.lasts() < end);
+        if let Some(trouble) = for_last_parts.last() {
+            let workers = cluster.workers.as_mut().unwrap();
+            if let Some(worker) = workers.one_with_a_last_part(&cluster.nodes) {
+                workers.inject(&mut sim, &cluster.nodes, worker, *trouble);
+                for_last_parts.pop();
             }
         }
         if report.is_none() && sim.elapsed() >= end {
             let workers = cluster.workers.as_ref().unwrap();
+            let turned = cluster.analytics.as_ref().map(Analytics::turned);
+            let turned = turned.unwrap_or_default();
+            let log_stops = log.as_ref().is_some_and(|log| log.is_away());
             report = Some(Report {
                 jobs: workers.ledger.borrow().counts(),
                 extra: extra.get(),
+                turned,
+                hot_without_log: if log_stops { turned.hot } else { 0 },
                 ..Report::default()
             });
             cluster.end_faults();
@@ -465,18 +692,19 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
     Report {
         watched: watched.get(),
         answers: answers.get(),
+        sent: log.map(|log| log.segments()).unwrap_or_default(),
         ..report.unwrap_or_default()
     }
 }
 
 /// Every video ends as its tools decide, and shows the right bytes. A job that was given up because
-/// of the faults gets another chance.
+/// of the faults gets another chance. Returns those that can be watched.
 async fn check_the_videos(
     env: &Env,
     nodes: &[Rc<Node>],
     fates: Fates,
     uploaded: &[(VideoInfo, u64)],
-) {
+) -> Vec<VideoId> {
     let start = env.clock.instant();
     loop {
         let mut leaders = nodes.iter().filter(|node| node.leads());
@@ -510,6 +738,7 @@ async fn check_the_videos(
     }
     // A viewer may ask a node that has not heard of the last version yet.
     let state = Clients::new(nodes.to_vec()).settle().await;
+    let mut watchable = Vec::new();
     for video in state.videos() {
         let original = video.original.id();
         let record = state.processing(video.id).unwrap();
@@ -530,8 +759,10 @@ async fn check_the_videos(
         {
             let watched = watch(env, video.id, original, *quality).await;
             assert!(watched.is_some(), "{:?} cannot be watched", video.id);
+            watchable.push(video.id);
         }
     }
+    watchable
 }
 
 fn unfairly_failed(state: &State, fates: Fates) -> Option<VideoId> {
@@ -587,14 +818,21 @@ fn every_video_is_made_whoever_fails() {
         watched,
         answers,
         extra,
+        sent,
+        turned,
+        hot_without_log,
     } = all.into_inner().unwrap();
     println!("Between the faults: {counts:?}, and {watched} videos were watched");
-    println!("{answers:?}, {extra:?}");
+    println!("{answers:?}, {extra:?}, {sent:?}, {turned:?}");
+    println!("{hot_without_log} of them turned hot before the log stopped for good");
     let runs = runs.unwrap_or_else(|failed| panic::resume_unwind(failed));
     let limit = runs as u32 / 8;
     assert!(runs < 40 || counts.are_all_above(limit), "{counts:?}");
     assert!(runs < 40 || answers.are_all_above(limit), "{answers:?}");
     assert!(runs < 40 || extra.are_all_above(limit), "{extra:?}");
+    assert!(runs < 40 || sent.are_all_above(limit), "{sent:?}");
+    assert!(runs < 40 || turned.are_all_above(limit), "{turned:?}");
+    assert!(runs < 40 || hot_without_log > limit, "{hot_without_log}");
     assert!(runs < 40 || watched > runs as u32 / 4, "{watched}");
 }
 
@@ -611,9 +849,80 @@ fn every_planted_mistake_about_hot_videos_is_caught() {
     });
 }
 
+/// The log is not part of the simulated network. If a gateway waited for it, even for a
+/// millisecond, the later messages of the run would change. So the trace has to be the same without
+/// a log, with one that is always away, and with one that comes and goes.
+#[test]
+fn a_run_is_the_same_with_and_without_the_log() {
+    let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(0..8).collect();
+    let all = Mutex::new(Sent::default());
+    runs::on_every_core(&seeds, |&seed| {
+        let away = vec![faults::LOG_AWAY];
+        let (without, _) = trace_with_audience(seed, Vec::new(), None);
+        for log in [away, coming_and_going(&draw_failures(seed))] {
+            let (with, sent) = trace_with_audience(seed, log, None);
+            assert_eq!(first_difference(&without, &with), None, "seed {seed}");
+            let mut all = all.lock().unwrap();
+            *all = *all + sent;
+        }
+    });
+    let all = all.into_inner().unwrap();
+    println!("{all:?}");
+    assert!(seeds.len() < 8 || all.are_all_above(8), "{all:?}");
+}
+
+#[test]
+fn a_gateway_that_waits_for_the_log_changes_the_run() {
+    let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(0..2).collect();
+    let mistake = Some(reel_gateway::Mistake::WaitForLog);
+    runs::on_every_core(&seeds, |&seed| {
+        let works = vec![faults::LOG_STARTS];
+        let (without, _) = trace_with_audience(seed, Vec::new(), None);
+        let (waits, _) = trace_with_audience(seed, works, mistake);
+        assert_ne!(first_difference(&without, &waits), None, "seed {seed}");
+    });
+}
+
+/// Every second, because most videos are only finished late. It is away in the end.
+fn coming_and_going(failures: &[Happening]) -> Vec<Fault> {
+    let end = failures.iter().map(Happening::end).max().unwrap();
+    let changes = [Event::StartLog, Event::StopLog].into_iter().cycle();
+    let changes = (0..end.as_secs()).map(Duration::from_secs).zip(changes);
+    let changes = changes.chain([(end, Event::StopLog)]);
+    changes.map(|(at, event)| Fault { at, event }).collect()
+}
+
+fn trace_with_audience(
+    seed: u64,
+    log: Vec<Fault>,
+    in_gateway: Option<reel_gateway::Mistake>,
+) -> (Vec<String>, Sent) {
+    let faults = draw_with_audience(seed, log);
+    let planted = Planted {
+        in_gateway,
+        ..Planted::default()
+    };
+    let sent = Cell::new(Sent::default());
+    let trace = trace::of(|| sent.set(run(&Run { seed, faults }, planted).sent));
+    (trace, sent.get())
+}
+
+fn first_difference(one: &[String], other: &[String]) -> Option<usize> {
+    let mut pairs = one.iter().zip(other);
+    let differs = pairs.position(|(one, other)| one != other);
+    differs.or_else(|| (one.len() != other.len()).then(|| one.len().min(other.len())))
+}
+
+#[test]
+fn a_gateway_that_waits_for_the_log_is_caught() {
+    crate::check_mistake(MAIN_TEST, "wait_for_log", "rule 7");
+}
+
 #[test]
 fn a_seed_always_gives_the_same_leases() {
-    let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(0..5).collect();
+    // The second eight have the analytics node.
+    let usual = || (0..5).chain(8..10).collect();
+    let seeds: Vec<u64> = runs::chosen_seeds().map_or_else(usual, Iterator::collect);
     runs::on_every_core(&seeds, |&seed| {
         let drawn = Run {
             seed,
@@ -636,7 +945,11 @@ fn hours_and_failures_are_drawn_often_enough() {
     let drawn: Vec<_> = (0..200).flat_map(draw).collect();
     let is_long = |happening: &&Happening| match happening {
         Happening::Worker { trouble, .. } => trouble.lasts() > LEASE_OVER,
-        Happening::Update { .. } | Happening::Heat(_) => false,
+        Happening::Update { .. }
+        | Happening::LastPart { .. }
+        | Happening::Heat(_)
+        | Happening::Audience(_)
+        | Happening::Analytics(_) => false,
         Happening::Node(fault) => matches!(fault.event, Event::PassTime(time) if time > HOUR * 24),
     };
     let long = drawn.iter().filter(is_long).count();

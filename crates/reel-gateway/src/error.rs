@@ -12,7 +12,7 @@ use axum::{
 use reel_env::{JobLost, TimedOut};
 use reel_types::{
     ChunkId, InvalidObject, MAX_CHUNKS, StoreError,
-    api::{Failure, MissingParts},
+    api::{Failure, MOST_REPORTED_EVENTS, MissingParts},
 };
 use tokio::sync::AcquireError;
 use tracing::error;
@@ -33,6 +33,8 @@ pub(crate) enum ApiError {
     InvalidKey,
     #[error("this Idempotency-Key was already used for a different request")]
     ReusedKey,
+    #[error("Reel-Session must be 32 lower-case hex digits")]
+    InvalidSession,
     #[error("the upload is unknown or has expired")]
     NoSuchUpload,
     #[error("there is no such video")]
@@ -65,6 +67,10 @@ pub(crate) enum ApiError {
     MissingParts(Vec<ChunkId>),
     #[error("the parts do not make a file: {0}")]
     InvalidObject(#[from] InvalidObject),
+    #[error("a report has at most {MOST_REPORTED_EVENTS} events")]
+    TooManyEvents,
+    #[error("the video has no segment {0}")]
+    NoSuchSegment(u32),
     #[error("the range is outside the {size} bytes of the video")]
     OutsideVideo { size: u64 },
     #[error(transparent)]
@@ -79,7 +85,9 @@ impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Malformed { status, .. } => *status,
-            Self::InvalidKey | Self::CutOff(_) | Self::EmptyPart => StatusCode::BAD_REQUEST,
+            Self::InvalidKey | Self::InvalidSession | Self::CutOff(_) | Self::EmptyPart => {
+                StatusCode::BAD_REQUEST
+            }
             Self::NoSuchAddress
             | Self::NoSuchUpload
             | Self::NoSuchVideo
@@ -88,11 +96,14 @@ impl ApiError {
             Self::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Self::TooSlow(_) => StatusCode::REQUEST_TIMEOUT,
             Self::MissingParts(_) => StatusCode::CONFLICT,
-            Self::PartTooLarge(_) | Self::TooManyParts => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::PartTooLarge(_) | Self::TooManyParts | Self::TooManyEvents => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
             Self::OutsideVideo { .. } => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::ReusedKey
             | Self::WrongPartSize { .. }
             | Self::TextLength(_)
+            | Self::NoSuchSegment(_)
             | Self::InvalidObject(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Store(StoreError::Full) => StatusCode::INSUFFICIENT_STORAGE,
             Self::Store(

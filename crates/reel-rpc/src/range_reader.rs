@@ -7,7 +7,7 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::Stream;
-use reel_types::{ChunkSlice, Chunks, Object, StoreError};
+use reel_types::{ChunkSlice, Chunks, Homes, Object, StoreError};
 use tokio::task::JoinSet;
 
 /// Reads a range of an object, one piece per chunk. While its caller deals with a piece it already
@@ -72,7 +72,8 @@ impl Stream for RangeReader {
 }
 
 async fn read(chunks: Arc<dyn Chunks>, slice: ChunkSlice) -> Result<Bytes, StoreError> {
-    let data = chunks.get(slice.chunk).await?;
+    // Only originals are read in ranges, and those have three homes even if the video is hot.
+    let data = chunks.get(slice.chunk, Homes::Three).await?.data;
     let range = slice.range.start as usize..slice.range.end as usize;
     match data.get(range) {
         Some(wanted) => Ok(data.slice_ref(wanted)),
@@ -88,7 +89,7 @@ mod tests {
     };
 
     use futures_util::{FutureExt, StreamExt};
-    use reel_types::{ChunkId, Reply, Timestamp, Video, VideoId};
+    use reel_types::{ChunkCopy, ChunkId, NodeId, Reply, Timestamp, Video, VideoId};
     use tokio::sync::Semaphore;
 
     use super::*;
@@ -131,7 +132,7 @@ mod tests {
             unreachable!()
         }
 
-        fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+        fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
             self.asked.lock().unwrap().push(id);
             Box::pin(async move {
                 let given_up = GivenUp(&self.given_up);
@@ -140,8 +141,10 @@ mod tests {
                 let mut pieces = PIECES.into_iter();
                 let found = pieces.find(|piece| ChunkId::of(piece) == id);
                 let found = found.filter(|_| self.missing != Some(id));
+                let node = NodeId::new(1);
                 found
                     .map(Bytes::from_static)
+                    .map(|data| ChunkCopy { node, data })
                     .ok_or(StoreError::NotFound(id))
             })
         }

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
     Json,
@@ -16,11 +16,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, info};
 
 use crate::{
-    Gateway,
+    BODY_TIME, Gateway,
     error::{ApiError, MAX_TEXT},
 };
-
-const BODY_TIME: Duration = Duration::from_secs(60);
 
 pub(crate) async fn open(
     State(gateway): State<Gateway>,

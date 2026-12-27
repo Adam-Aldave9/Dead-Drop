@@ -130,6 +130,7 @@ mod tests {
         },
     };
 
+    use reel_types::{ChunkCopy, Homes};
     use tempfile::TempDir;
 
     use super::*;
@@ -149,7 +150,7 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+        fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
             Box::pin(async move { Err(StoreError::NotFound(id)) })
         }
 

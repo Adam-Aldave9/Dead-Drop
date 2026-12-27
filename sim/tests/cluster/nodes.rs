@@ -30,9 +30,9 @@ use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
 use reel_types::{
-    ChunkId, Chunks, CommandSet, Counters, Entry, FailureDomain, GarbageLimits, InstanceId,
-    LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
-    Reply, StoreError, Timestamp, ToolVersion,
+    ChunkId, CommandSet, Counters, Entry, FailureDomain, GarbageLimits, InstanceId, LiveLists,
+    LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome, Reply,
+    StoreError, Timestamp, ToolVersion,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -613,7 +613,7 @@ fn flip_a_bit(env: &Env, path: &Path, chosen: u64) -> io::Result<()> {
 
 struct OneChunk;
 
-impl Chunks for OneChunk {
+impl NodeChunks for OneChunk {
     fn put(&self, id: ChunkId, _: Bytes) -> Reply<'_, ()> {
         Box::pin(async move { self.get(id).await.map(drop) })
     }
@@ -626,9 +626,7 @@ impl Chunks for OneChunk {
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         Box::pin(pending())
     }
-}
 
-impl NodeChunks for OneChunk {
     fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(pending())
     }

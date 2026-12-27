@@ -132,7 +132,7 @@ fn row(status: &ClusterStatus, node: &NodeStatus) -> [String; COLUMNS] {
     ]
 }
 
-fn time(millis: u64) -> String {
+pub(crate) fn time(millis: u64) -> String {
     let seconds = Duration::from_millis(millis).as_secs_f64();
     match millis {
         0..1_000 => format!("{millis} ms"),

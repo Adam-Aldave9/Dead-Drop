@@ -18,3 +18,7 @@ reel-types.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+reel-events = { workspace = true, features = ["sim"] }
+tokio = { workspace = true, features = ["test-util"] }

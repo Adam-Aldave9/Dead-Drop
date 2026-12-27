@@ -1,0 +1,10 @@
+//! Sends requests to a gateway in memory.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "Clippy exempts test functions, but not their helpers"
+)]
+
+mod library;
+mod reports;
+mod segments;

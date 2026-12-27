@@ -56,7 +56,7 @@ impl Writes {
             stored: 0,
             failures: Vec::new(),
         };
-        for _ in 0..HOMES {
+        for _ in 0..HOMES.count() {
             writes.turn_to_next();
         }
         writes

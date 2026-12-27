@@ -7,12 +7,11 @@ use std::{
 use bytes::Bytes;
 use openraft::{LogState, entry::RaftEntry};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
-use reel_env::{Env, JobLost};
+use reel_env::{Env, JobLost, database};
 use reel_types::InstanceId;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{LogEntry, LogId, Snapshot, SnapshotMeta, TypeConfig, Vote};
-use crate::backend;
 
 const ENTRIES: TableDefinition<u64, &[u8]> = TableDefinition::new("entries");
 const RECORDS: TableDefinition<&str, &[u8]> = TableDefinition::new("records");
@@ -58,7 +57,7 @@ pub(super) struct Store {
 
 impl Store {
     pub(super) fn open(env: &Env, folder: &Path) -> Result<(Self, InstanceId), RaftStorageError> {
-        let database = backend::open(&*env.disk, folder, "raft.redb", |transaction| {
+        let database = database::open(&*env.disk, folder, "raft.redb", |transaction| {
             transaction.open_table(ENTRIES)?;
             let id = InstanceId::from_bytes(env.random_bytes());
             let mut records = transaction.open_table(RECORDS)?;

@@ -10,9 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::{DirEntry, EntryKind};
-use reel_types::{
-    ChunkId, Chunks, Counters, MAX_CHUNK_SIZE, Missing, NodeChunks, Reply, StoreError,
-};
+use reel_types::{ChunkId, Counters, MAX_CHUNK_SIZE, Missing, NodeChunks, Reply, StoreError};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -201,7 +199,7 @@ impl ChunkStore {
     }
 }
 
-impl Chunks for ChunkStore {
+impl NodeChunks for ChunkStore {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
         Box::pin(self.run(move |files| files.put(id, &data, Origin::Upload)))
     }
@@ -219,9 +217,7 @@ impl Chunks for ChunkStore {
             self.run(move |files| files.answer(&ids, |index, id| index.mark_used(id, files.now()))),
         )
     }
-}
 
-impl NodeChunks for ChunkStore {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(self.run(move |files| files.answer(&ids, |index, id| index.size(id).is_some())))
     }

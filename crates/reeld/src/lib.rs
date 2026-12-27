@@ -115,10 +115,13 @@ pub async fn run(
     let (metadata, cluster) = role.metadata();
     let router = reel_gateway::router(
         env.clone(),
-        Arc::clone(&chunks) as Arc<_>,
-        metadata,
-        cluster,
-        Arc::clone(&map),
+        reel_gateway::Services {
+            chunks: Arc::clone(&chunks) as Arc<_>,
+            metadata,
+            cluster,
+            map: Arc::clone(&map),
+            events: None,
+        },
         web_page,
         config.part_size,
     );

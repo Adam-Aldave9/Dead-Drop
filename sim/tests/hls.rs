@@ -25,14 +25,14 @@ use http_body_util::{BodyExt, Empty};
 use hyper::{HeaderMap, Method, Request, StatusCode, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use reel_env::{Connection, Env, Listener, sim::SimDisk};
-use reel_gateway::WebPage;
+use reel_gateway::{Services, WebPage};
 use reel_meta::{State, apply};
 use reel_rpc::KnownMap;
 use reel_types::{
-    Change, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Job, JobOutput,
-    LeaseToken, LogPosition, Metadata, Object, Outcome, Plan, Processing, Quality, Rendition,
-    Reply, RequestId, RequeueReason, Segment, StoreError, Task, Timing, ToolVersion, Upload,
-    UploadId, VersionNumber, Video, VideoId, WorkerId,
+    Change, ChunkCopy, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Homes, Job,
+    JobOutput, LeaseToken, LogPosition, Metadata, NodeId, Object, Outcome, Plan, Processing,
+    Quality, Rendition, Reply, RequestId, RequeueReason, Segment, StoreError, Task, Timing,
+    ToolVersion, Upload, UploadId, VersionNumber, Video, VideoId, WorkerId,
     api::{ClusterStatus, Failure, ProcessingState, PublishedVersion, VideoDetails},
 };
 
@@ -302,9 +302,11 @@ impl Chunks for Library {
         Box::pin(async { Ok(()) })
     }
 
-    fn get(&self, id: ChunkId) -> Reply<'_, Bytes> {
+    fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
+        let node = NodeId::new(1);
         let data = self.chunks.lock().unwrap().get(&id).cloned();
-        Box::pin(async move { data.ok_or(StoreError::NotFound(id)) })
+        let copy = data.map(|data| ChunkCopy { node, data });
+        Box::pin(async move { copy.ok_or(StoreError::NotFound(id)) })
     }
 
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
@@ -423,10 +425,13 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
             let map = Arc::new(KnownMap::new(env.clone()));
             let router = reel_gateway::router(
                 env,
-                library.clone(),
-                library.clone(),
-                library,
-                map,
+                Services {
+                    chunks: library.clone(),
+                    metadata: library.clone(),
+                    cluster: library,
+                    map,
+                    events: None,
+                },
                 WebPage::default(),
                 1_000,
             );

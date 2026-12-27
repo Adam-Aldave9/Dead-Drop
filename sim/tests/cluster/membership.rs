@@ -10,9 +10,9 @@ use reel_env::{Env, sim::SimDisk};
 use reel_rpc::{CheckIns, KnownMap, RemoteChunks};
 use reel_sim::CrashKind;
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, CommandSet, Counters, Epoch,
-    FailureDomain, InstanceId, News, Node as MapNode, NodeId, NodeState, Outcome, RequestId,
-    StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
+    FailureDomain, InstanceId, News, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
+    RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
     api::{ClusterStatus, Health},
 };
 use turmoil::Sim;

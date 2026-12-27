@@ -4,14 +4,26 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, Epoch, LeaseToken, LiveList, LogPosition, Object, Processing, RequestId, Timestamp,
-    UploadId, VideoId, api::ClusterStatus,
+    ChunkId, Epoch, LeaseToken, LiveList, LogPosition, NodeId, Object, Processing, RequestId,
+    Timestamp, UploadId, VideoId, api::ClusterStatus,
 };
 
 /// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
+/// The chunks of the whole cluster, whichever nodes have them.
 pub trait Chunks: Send + Sync {
+    fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()>;
+
+    /// Never returns bytes that do not match the ID. `homes` only says which nodes to ask first.
+    fn get(&self, id: ChunkId, homes: Homes) -> Reply<'_, ChunkCopy>;
+
+    /// The size of each chunk that is safely stored, or `None`.
+    fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>>;
+}
+
+/// The chunks that one node keeps itself.
+pub trait NodeChunks: Send + Sync {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()>;
 
     /// Never returns bytes that do not match the ID.
@@ -19,13 +31,33 @@ pub trait Chunks: Send + Sync {
 
     /// The size of each chunk that is safely stored, or `None`.
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>>;
+
+    /// Whether each chunk is safely stored. Unlike [`confirm`](Self::confirm), this does not count as
+    /// a use by an upload.
+    fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>>;
 }
 
-/// The chunks that one node keeps itself.
-pub trait NodeChunks: Chunks {
-    /// Whether each chunk is safely stored. Unlike [`confirm`](Chunks::confirm), this does not
-    /// count as a use by an upload.
-    fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>>;
+/// How many nodes should have a copy of a chunk. The first three are the same either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Homes {
+    Three,
+    Five,
+}
+
+impl Homes {
+    pub const fn count(self) -> usize {
+        match self {
+            Self::Three => 3,
+            Self::Five => 5,
+        }
+    }
+}
+
+/// A good copy of a chunk, and the node that had it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkCopy {
+    pub node: NodeId,
+    pub data: Bytes,
 }
 
 pub trait Metadata: Send + Sync {

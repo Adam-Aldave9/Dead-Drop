@@ -1,5 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
+    num::NonZeroU32,
     path::PathBuf,
 };
 
@@ -22,6 +23,19 @@ enum Command {
     Put {
         /// The video. Its name becomes the title.
         file: PathBuf,
+
+        #[command(flatten)]
+        server: Server,
+    },
+
+    /// Let many viewers watch a video at once, from beginning to end, and print how it went.
+    Load {
+        /// The ID of the video or its title. If several have the same title, the newest counts.
+        video: String,
+
+        /// They start within a few seconds, each at another node if there are several.
+        #[arg(long, default_value = "20", value_name = "NUMBER")]
+        viewers: NonZeroU32,
 
         #[command(flatten)]
         server: Server,
@@ -58,6 +72,11 @@ struct Server {
 async fn main() -> anyhow::Result<()> {
     match Args::parse().command {
         Command::Put { file, server } => put(file, server.gateway).await,
+        Command::Load {
+            video,
+            viewers,
+            server,
+        } => load(&video, viewers, server.gateway).await,
         Command::Cluster(ClusterCommand::Status { server }) => status(server.gateway).await,
     }
 }
@@ -66,6 +85,15 @@ async fn status(gateways: Gateways) -> anyhow::Result<()> {
     let status = reel_cli::cluster_status(Env::real(), gateways.clone()).await;
     let status = status.with_context(|| format!("cannot ask {gateways} about the cluster"))?;
     print(&reel_cli::table(&status))
+}
+
+async fn load(video: &str, viewers: NonZeroU32, gateways: Gateways) -> anyhow::Result<()> {
+    let load = reel_cli::load(Env::real(), gateways, video, viewers).await;
+    let load = load.with_context(|| format!("cannot watch {video}"))?;
+    print(&reel_cli::summary(&load))?;
+    let gave_up = load.gave_up().count();
+    anyhow::ensure!(gave_up == 0, "{gave_up} of {viewers} viewers gave up");
+    Ok(())
 }
 
 async fn put(file: PathBuf, gateways: Gateways) -> anyhow::Result<()> {

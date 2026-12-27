@@ -8,6 +8,8 @@
 
 mod blocking;
 mod clock;
+#[cfg(feature = "redb")]
+pub mod database;
 mod disk;
 mod network;
 mod programs;

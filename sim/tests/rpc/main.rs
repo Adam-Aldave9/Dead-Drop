@@ -39,10 +39,10 @@ use reel_rpc::{
 use reel_sim::trace;
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Epoch, InstanceId, JobReport,
-    Jobs, LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS,
-    Metadata, News, NodeChunks, NodeId, Object, Outcome, Processing, Reply, ReportAnswer,
-    RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
+    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Epoch, InstanceId, JobReport, Jobs,
+    LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata,
+    News, NodeChunks, NodeId, Object, Outcome, Processing, Reply, ReportAnswer, RequestId,
+    StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
     api::ClusterStatus,
 };
 use tokio::sync::Notify;
@@ -176,7 +176,7 @@ impl Raft for Echo {
 /// Takes every call and never answers.
 struct Silent;
 
-impl Chunks for Silent {
+impl NodeChunks for Silent {
     fn put(&self, _: ChunkId, _: Bytes) -> Reply<'_, ()> {
         Box::pin(pending())
     }
@@ -188,9 +188,7 @@ impl Chunks for Silent {
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         Box::pin(pending())
     }
-}
 
-impl NodeChunks for Silent {
     fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(pending())
     }
@@ -391,7 +389,7 @@ fn chunks_answer_as_if_they_were_local() {
 fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
     struct Damaged(Bytes);
 
-    impl Chunks for Damaged {
+    impl NodeChunks for Damaged {
         fn put(&self, _: ChunkId, _: Bytes) -> Reply<'_, ()> {
             Box::pin(pending())
         }
@@ -403,9 +401,7 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
         fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
             Box::pin(async { Ok(Vec::new()) })
         }
-    }
 
-    impl NodeChunks for Damaged {
         fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
             Box::pin(async { Ok(Vec::new()) })
         }
@@ -445,7 +441,7 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
 #[derive(Default)]
 struct Stuck(Mutex<Vec<Bytes>>);
 
-impl Chunks for Stuck {
+impl NodeChunks for Stuck {
     fn put(&self, _: ChunkId, data: Bytes) -> Reply<'_, ()> {
         self.0.lock().unwrap().push(data);
         Box::pin(pending())
@@ -458,9 +454,7 @@ impl Chunks for Stuck {
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         Box::pin(pending())
     }
-}
 
-impl NodeChunks for Stuck {
     fn have(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(pending())
     }

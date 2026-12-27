@@ -18,7 +18,7 @@ use reel_placement::rank;
 use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
 use reel_storage::ChunkStore;
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, InstanceId, News,
+    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, Homes, InstanceId, News,
     Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError,
 };
 use turmoil::Sim;
@@ -70,11 +70,12 @@ impl Moody {
             data[0] ^= 1;
             let file = self.env.disk.open_or_create(&folder.join(&name)).unwrap();
             file.write_at(0, &data).unwrap();
+            file.sync().unwrap();
         }
     }
 }
 
-impl Chunks for Moody {
+impl NodeChunks for Moody {
     fn put(&self, id: ChunkId, data: Bytes) -> Reply<'_, ()> {
         let mood = *self.mood.lock().unwrap();
         Box::pin(async move {
@@ -112,9 +113,7 @@ impl Chunks for Moody {
         self.confirmed.lock().unwrap().extend(&ids);
         self.chunks.confirm(ids)
     }
-}
 
-impl NodeChunks for Moody {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         self.chunks.have(ids)
     }
@@ -331,7 +330,8 @@ fn a_chunk_goes_to_its_three_homes_and_to_no_other_node() {
             script.chunks.put(id, data.clone()).await.unwrap();
             script.wait(SOON).await;
             assert_eq!(script.holders(id).await, sorted(script.homes(id)));
-            assert_eq!(script.chunks.get(id).await.unwrap(), data);
+            let copy = script.chunks.get(id, Homes::Three).await.unwrap();
+            assert_eq!(copy.data, data);
         }
     });
 }
@@ -410,7 +410,7 @@ fn one_silent_home_delays_nobody_and_two_delay_no_longer_than_one_call() {
 fn a_node_that_knows_no_other_node_stores_and_finds_nothing() {
     play(0, async |script| {
         let (id, data) = data(1_000, 1);
-        assert_unavailable(script.chunks.get(id).await);
+        assert_unavailable(script.chunks.get(id, Homes::Three).await);
         assert_unavailable(script.chunks.put(id, data).await);
         assert_unavailable(script.chunks.confirm(vec![id]).await);
         assert_eq!(script.chunks.confirm(Vec::new()).await.unwrap(), []);
@@ -788,9 +788,9 @@ fn a_read_waits_for_the_map_that_names_the_new_homes() {
                     map_of_reader.learn(map);
                 }
             };
-            let ((read, took), ()) = tokio::join!(script.time(reader.get(id)), news);
+            let ((read, took), ()) = tokio::join!(script.time(reader.get(id, Homes::Three)), news);
             if is_told {
-                assert_eq!(read.unwrap(), chunk);
+                assert_eq!(read.unwrap().data, chunk);
                 assert!(took < SOON * 2, "{took:?}");
             } else {
                 assert_unavailable(read);
@@ -816,8 +816,9 @@ fn a_chunk_that_moves_during_a_read_is_still_found() {
                 }
                 script.only(ranked[0]).put(id, chunk.clone()).await.unwrap();
             };
-            let (read, ()) = tokio::join!(script.chunks.get(id), moving);
-            assert_eq!(read.unwrap(), chunk);
+            let (read, ()) = tokio::join!(script.chunks.get(id, Homes::Three), moving);
+            let copy = read.unwrap();
+            assert_eq!((copy.node, copy.data), (ranked[0], chunk));
             assert_eq!(script.holders(id).await, [ranked[0]]);
             script.set(last, Mood::Normal);
         }

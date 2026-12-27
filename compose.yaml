@@ -92,6 +92,32 @@ services:
       REEL_METADATA_NODES: *metadata_nodes
     develop: *rebuild
 
+  # Carries events between the nodes. They work without it, too, so nothing waits for it.
+  kafka:
+    image: apache/kafka:4.4.0
+    # It needs a few seconds to close its files.
+    stop_grace_period: 30s
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # Kafka makes this topic itself, and wants three brokers for it unless told otherwise.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      # The nodes create their topics. Otherwise a typo could create another one.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      start_period: 30s
+      start_interval: 500ms
+    volumes:
+      - kafka:/var/lib/kafka/data
+
   web:
     build: web
     environment:
@@ -119,3 +145,4 @@ volumes:
   data-3:
   data-4:
   data-5:
+  kafka:

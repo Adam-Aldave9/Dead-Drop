@@ -4,15 +4,21 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, State, rejection::PathRejection},
-    http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    http::{
+        HeaderMap,
+        header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    },
     response::{IntoResponse, Response},
 };
-use reel_types::{Planned, Processing, Progress, VersionNumber, VideoId};
+use reel_types::{
+    Homes, Planned, PlaybackEvent, Processing, Progress, VersionNumber, VideoId, api::NODE_HEADER,
+};
 
 use crate::{
     FOR_GOOD, Gateway,
     error::ApiError,
-    playlists::{self, Track},
+    events::session,
+    playlists::{self, File, Track},
 };
 
 const PLAYLIST: &str = "application/vnd.apple.mpegurl";
@@ -45,20 +51,31 @@ pub(crate) async fn track(
 pub(crate) async fn file(
     State(gateway): State<Gateway>,
     path: Result<Path<(VideoId, VersionNumber, String, String)>, PathRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let Path((id, version, track, file)) = path?;
     let (track, file) = (track.parse()?, file.parse()?);
     let record = gateway.processing(id).await?;
     let chunk = planned(&record).and_then(|made| playlists::chunk(made, version, track, file));
-    let data = gateway
-        .chunks
-        .get(chunk.ok_or(ApiError::NoSuchAddress)?)
-        .await?;
+    let chunk = chunk.ok_or(ApiError::NoSuchAddress)?;
+    let copy = gateway.chunks.get(chunk, Homes::Three).await?;
+    if let (Track::Picture(quality), File::Segment { number }) = (track, file)
+        && let (Some(session), Ok(segment)) = (session(&headers), number.try_into())
+    {
+        gateway.offer(&PlaybackEvent::SegmentSent {
+            video: id,
+            session,
+            segment,
+            quality,
+            node: copy.node,
+        });
+    }
     let media_type = match track {
         Track::Sound => "audio/mp4",
         Track::Picture(_) => "video/mp4",
     };
-    Ok(answer(media_type, FOR_GOOD, data))
+    let node = [(NODE_HEADER, copy.node.to_string())];
+    Ok((node, answer(media_type, FOR_GOOD, copy.data)).into_response())
 }
 
 fn answer(media_type: &str, lifetime: &str, body: impl IntoResponse) -> Response {
@@ -70,7 +87,7 @@ fn answer(media_type: &str, lifetime: &str, body: impl IntoResponse) -> Response
     (headers, body).into_response()
 }
 
-fn planned(record: &Processing) -> Option<&Planned> {
+pub(crate) fn planned(record: &Processing) -> Option<&Planned> {
     match &record.progress {
         Progress::Planned(planned) => Some(planned),
         Progress::Unplanned | Progress::Refused(_) => None,
@@ -78,7 +95,7 @@ fn planned(record: &Processing) -> Option<&Planned> {
 }
 
 impl Gateway {
-    async fn processing(&self, id: VideoId) -> Result<Arc<Processing>, ApiError> {
+    pub(crate) async fn processing(&self, id: VideoId) -> Result<Arc<Processing>, ApiError> {
         if let Some(record) = self.metadata.processing(id).await? {
             return Ok(record);
         }

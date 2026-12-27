@@ -25,11 +25,11 @@ use openraft::{
 use reel_env::{Connection, Env, Listener};
 use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
 use reel_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, Chunks, ClusterMap, Command, CommandSet, Counters,
-    Encoded, Epoch, FailureDomain, FrameRate, GarbageLimits, InstanceId, Job, JobOutput, Jobs,
-    LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks, NodeId, Object,
-    Outcome, Plan, Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp,
-    Timing, ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet, Counters, Encoded,
+    Epoch, FailureDomain, FrameRate, GarbageLimits, InstanceId, Job, JobOutput, Jobs, LiveLists,
+    MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks, NodeId, Object, Outcome, Plan,
+    Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing,
+    ToolVersion, Upload, UploadId, VideoId, WorkerId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -53,7 +53,7 @@ fn request_id(number: u8) -> RequestId {
 
 struct NoChunks;
 
-impl Chunks for NoChunks {
+impl NodeChunks for NoChunks {
     fn put(&self, id: ChunkId, _: Bytes) -> Reply<'_, ()> {
         Box::pin(async move { Err(StoreError::NotFound(id)) })
     }
@@ -65,9 +65,7 @@ impl Chunks for NoChunks {
     fn confirm(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
         Box::pin(async move { Ok(vec![None; ids.len()]) })
     }
-}
 
-impl NodeChunks for NoChunks {
     fn have(&self, ids: Vec<ChunkId>) -> Reply<'_, Vec<bool>> {
         Box::pin(async move { Ok(vec![false; ids.len()]) })
     }

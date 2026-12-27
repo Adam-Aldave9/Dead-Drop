@@ -11,11 +11,12 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read},
     net::{Ipv4Addr, SocketAddr},
+    ops::Range,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, AtomicU16, Ordering},
     },
     time::Duration,
@@ -46,6 +47,8 @@ use tokio::{
 const LIMIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 const NODES: usize = 3;
+/// The system never picks one of these by itself, so nothing takes the port of a node that is down.
+const PORTS: Range<u16> = 20_000..30_000;
 /// In milliseconds.
 const DAY: u64 = 24 * 60 * 60 * 1000;
 const MIB: usize = 1024 * 1024;
@@ -84,15 +87,12 @@ struct Cluster {
 
 impl Cluster {
     async fn new() -> Self {
-        let network = Env::real().network;
-        let mut listeners = Vec::new();
+        let mut grpc_addresses = Vec::new();
         for _ in 0..NODES {
-            let any = (Ipv4Addr::LOCALHOST, 0).into();
-            listeners.push(network.listen(any).await.unwrap());
+            grpc_addresses.push(free_address().await);
         }
-        let addresses = listeners.iter().map(|listener| listener.local_addr());
         let cluster = Self {
-            grpc_addresses: addresses.map(Result::unwrap).collect(),
+            grpc_addresses,
             folder: tempfile::tempdir().unwrap(),
         };
         for node in 0..NODES {
@@ -129,9 +129,7 @@ impl Cluster {
 
     /// A node without metadata, and its address.
     async fn fourth(&self, data_dir: &Path) -> (Command, String) {
-        let any = (Ipv4Addr::LOCALHOST, 0).into();
-        let free = Env::real().network.listen(any).await.unwrap();
-        let address = free.local_addr().unwrap().to_string();
+        let address = free_address().await.to_string();
         let mut fourth = reeld("4", &self.metadata_nodes());
         fourth.args(["--grpc-listen", &address, "--address", &address]);
         fourth.arg("--data-dir").arg(data_dir);
@@ -145,6 +143,22 @@ impl Cluster {
         }
         nodes
     }
+}
+
+/// Each call returns another one, so that tests which run together do not share any. It only tries
+/// to connect: a node that starts at the same moment could inherit a listener and keep the port.
+async fn free_address() -> SocketAddr {
+    static NEXT: LazyLock<AtomicU16> =
+        LazyLock::new(|| AtomicU16::new(u16::from_le_bytes(Env::real().random_bytes())));
+    let network = Env::real().network;
+    for _ in PORTS {
+        let place = NEXT.fetch_add(1, Ordering::Relaxed) % (PORTS.end - PORTS.start);
+        let port = PORTS.start + place;
+        if network.connect("127.0.0.1", port).await.is_err() {
+            return (Ipv4Addr::LOCALHOST, port).into();
+        }
+    }
+    panic!("no port is free");
 }
 
 fn reeld(node_id: &str, metadata_nodes: &str) -> Command {

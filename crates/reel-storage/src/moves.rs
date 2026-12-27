@@ -59,9 +59,11 @@ impl Repair {
     /// Returns how many of the chunks had to go.
     async fn ask_and_delete(&self, known: &Known, round: &Round, chunks: &[ChunkId]) -> usize {
         let asked_at = self.env.clock.instant();
+        let asked = chunks.iter().map(|id| (*id, known.list.homes(*id)));
+        let asked = asked.collect();
         let asked = tokio::select! {
             biased;
-            asked = self.chunks.copies_on_homes(chunks.to_vec()) => asked,
+            asked = self.chunks.copies_on_homes(asked) => asked,
             // The answers would come too late, or for a map that is no longer the newest.
             () = self.end_of(round) => return 0,
         };

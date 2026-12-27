@@ -9,7 +9,7 @@ use std::{
 
 use futures_util::{Stream, StreamExt};
 use reel_env::Connection;
-use reel_types::{Jobs, LiveLists, Metadata, NodeChunks, StoreError};
+use reel_types::{Analytics, Jobs, LiveLists, Metadata, NodeChunks, StoreError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::{
     Status,
@@ -19,13 +19,14 @@ use tracing::{debug, error};
 
 use crate::{
     CheckIns, KnownMap, Raft,
+    analytics::AnalyticsService,
     chunks::ChunksService,
     jobs::JobsService,
     link::{PING_AFTER, PING_TIME},
     metadata::MetadataService,
     proto::{
-        chunks_server::ChunksServer, jobs_server::JobsServer, metadata_server::MetadataServer,
-        raft_server::RaftServer,
+        analytics_server::AnalyticsServer, chunks_server::ChunksServer, jobs_server::JobsServer,
+        metadata_server::MetadataServer, raft_server::RaftServer,
     },
     raft::{MAX_MESSAGE_SIZE, RaftService},
 };
@@ -69,19 +70,38 @@ pub async fn serve(
     let jobs = jobs.map(|metadata| JobsServer::new(JobsService(Arc::clone(&metadata.jobs))));
     let (raft, metadata) = services.metadata.map(serve_metadata).unzip();
     let chunks = ChunksService::new(services.chunks, services.map);
-    // Without the pings, a caller that vanished would hold its half-sent chunk forever.
-    Server::builder()
-        .http2_keepalive_interval(Some(PING_AFTER))
-        .http2_keepalive_timeout(Some(PING_TIME))
+    server()
         .add_optional_service(raft)
         .add_optional_service(metadata)
         .add_optional_service(jobs)
         .add_service(ChunksServer::new(chunks))
-        .serve_with_incoming_shutdown(
-            connections.map(|connection| Ok::<_, Infallible>(Accepted(connection))),
-            shutdown,
-        )
+        .serve_with_incoming_shutdown(accepted(connections), shutdown)
         .await
+}
+
+/// The same for the node that counts the events. It offers nothing else.
+pub async fn serve_analytics(
+    connections: impl Stream<Item = Connection>,
+    analytics: Arc<dyn Analytics>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), transport::Error> {
+    server()
+        .add_service(AnalyticsServer::new(AnalyticsService(analytics)))
+        .serve_with_incoming_shutdown(accepted(connections), shutdown)
+        .await
+}
+
+/// Without the pings, a caller that vanished would hold its half-sent chunk forever.
+fn server() -> Server {
+    Server::builder()
+        .http2_keepalive_interval(Some(PING_AFTER))
+        .http2_keepalive_timeout(Some(PING_TIME))
+}
+
+fn accepted(
+    connections: impl Stream<Item = Connection>,
+) -> impl Stream<Item = Result<Accepted, Infallible>> {
+    connections.map(|connection| Ok(Accepted(connection)))
 }
 
 fn serve_metadata(

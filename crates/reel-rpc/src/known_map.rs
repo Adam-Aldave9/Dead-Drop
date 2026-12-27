@@ -6,14 +6,14 @@ use std::{
 };
 
 use reel_env::{Env, TimedOut};
-use reel_types::{ClusterMap, Epoch, News, NodeId};
+use reel_types::{ClusterMap, Epoch, HotList, LogPosition, News, NodeId};
 use tokio::sync::{Notify, watch};
 
 /// Long enough for the group to elect a new leader.
 const FETCH_TIME: Duration = Duration::from_secs(3);
 
-/// The newest cluster map that this node has heard of, and who does not respond at the moment. All
-/// parts of a node share one.
+/// The newest cluster map and hot list that this node has heard of, and who does not respond at the
+/// moment. All parts of a node share one.
 pub struct KnownMap {
     env: Env,
     newest: watch::Sender<Newest>,
@@ -27,6 +27,7 @@ pub struct KnownMap {
 struct Newest {
     map: Arc<ClusterMap>,
     is_confirmed: bool,
+    hot: Arc<HotList>,
 }
 
 impl Newest {
@@ -68,11 +69,20 @@ impl KnownMap {
         Arc::clone(&suspects.unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// The videos that the leader named when they last changed.
+    pub fn hot_list(&self) -> Arc<HotList> {
+        Arc::clone(&self.newest.borrow().hot)
+    }
+
     pub fn hear(&self, news: News) {
         self.newest.send_if_modified(|newest| {
             let is_newer = news.newer_map.is_some_and(|map| newest.learn(map));
             let was_confirmed = mem::replace(&mut newest.is_confirmed, true);
-            is_newer || !was_confirmed
+            let is_hot_list_newer = news.hot.version > newest.hot.version;
+            if is_hot_list_newer {
+                newest.hot = Arc::new(news.hot);
+            }
+            is_newer || !was_confirmed || is_hot_list_newer
         });
         let mut suspects = self.suspects.lock().unwrap_or_else(PoisonError::into_inner);
         *suspects = Arc::new(news.suspects);
@@ -88,6 +98,13 @@ impl KnownMap {
         let mut newest = self.newest.subscribe();
         // This only fails if the sender is gone, and `self` has it.
         let _ = newest.wait_for(|newest| newest.map.epoch > epoch).await;
+    }
+
+    /// Completes once this node has a newer hot list than that.
+    pub async fn newer_hot_list(&self, version: LogPosition) {
+        let mut newest = self.newest.subscribe();
+        // This only fails if the sender is gone, and `self` has it.
+        let _ = newest.wait_for(|newest| newest.hot.version > version).await;
     }
 
     /// Completes once this node needs to hear from the leader. Whoever waits here should ask it.
@@ -139,6 +156,8 @@ impl KnownMap {
 
 #[cfg(test)]
 mod tests {
+    use reel_types::VideoId;
+
     use super::*;
 
     fn map(epoch: u64) -> ClusterMap {
@@ -170,5 +189,33 @@ mod tests {
         assert_eq!(*known.confirmed().unwrap(), map(3));
         known.learn(map(4));
         assert_eq!(*known.confirmed().unwrap(), map(4));
+    }
+
+    #[test]
+    fn the_hot_list_never_gets_older() {
+        let known = KnownMap::new(Env::real());
+        let hot = |version, videos: &[u8]| HotList {
+            version: LogPosition::new(version),
+            videos: videos
+                .iter()
+                .map(|byte| VideoId::from_bytes([*byte; 16]))
+                .collect(),
+        };
+        let hear = |hot: &HotList| {
+            known.hear(News {
+                hot: hot.clone(),
+                ..News::default()
+            });
+        };
+        assert_eq!(*known.hot_list(), HotList::default());
+        for (heard, newest) in [
+            (hot(5, &[1, 2]), hot(5, &[1, 2])),
+            (hot(4, &[3]), hot(5, &[1, 2])),
+            (HotList::default(), hot(5, &[1, 2])),
+            (hot(6, &[]), hot(6, &[])),
+        ] {
+            hear(&heard);
+            assert_eq!(*known.hot_list(), newest);
+        }
     }
 }

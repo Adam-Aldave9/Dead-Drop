@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality, Timestamp,
-    ToolVersion, UploadId, VersionNumber, Video, VideoId, WorkerId,
+    ChunkId, ClusterEvent, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality,
+    Timestamp, ToolVersion, UploadId, VersionNumber, Video, VideoId, WorkerId,
 };
 
 /// Names the [`SessionId`](crate::SessionId) of a viewer. Without it, a request is not counted.
@@ -130,6 +130,32 @@ pub struct VideoList {
     pub videos: Vec<VideoInfo>,
 }
 
+/// Answers `GET /v1/videos/{id}/replays`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replays {
+    /// How often each segment was played, from the first one to the last.
+    pub plays: Vec<u64>,
+}
+
+/// Answers `GET /v1/cluster/viewers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotVideoViewers {
+    pub viewers: BTreeMap<VideoId, u64>,
+}
+
+/// Answers `GET /v1/cluster/events`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timeline {
+    /// The oldest comes first.
+    pub events: Vec<TimelineEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineEvent {
+    pub at: Timestamp,
+    pub change: ClusterEvent,
+}
+
 /// Answers `GET /v1/cluster`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterStatus {
@@ -143,6 +169,11 @@ pub struct ClusterStatus {
     /// leaves it out.
     #[serde(default)]
     pub missing: Missing,
+    /// The hot videos, and how many of their fourth and fifth copies all nodes together lack. Empty
+    /// for a video while a node has not looked yet. A node that runs an older version leaves this
+    /// out.
+    #[serde(default)]
+    pub hot_videos: BTreeMap<VideoId, Option<u64>>,
     /// The workers that the leader has heard from lately. A new leader takes a second or two to hear
     /// from all of them. A node that runs an older version leaves this out.
     #[serde(default)]
@@ -159,6 +190,7 @@ impl ClusterStatus {
             leader,
             missing: reports.sum(),
             nodes,
+            hot_videos: BTreeMap::new(),
             workers: Vec::new(),
         }
     }
@@ -435,7 +467,11 @@ mod tests {
             tool: ToolVersion::new("ffmpeg"),
             jobs: vec![job(WorkerTask::Probe), job(WorkerTask::Sound), job(part)],
         };
+        let hot_videos = [(11, Some(12)), (13, None)];
         let status = ClusterStatus {
+            hot_videos: hot_videos
+                .map(|(byte, missing)| (VideoId::from_bytes([byte; 16]), missing))
+                .into(),
             workers: vec![worker],
             ..ClusterStatus::new(
                 Epoch::new(3),
@@ -474,6 +510,7 @@ mod tests {
                 node(4, "down", json!(null)),
             ],
             "missing": {"copies": 6, "lost": 7},
+            "hot_videos": {"0b".repeat(16): 12, "0d".repeat(16): null},
             "workers": [{
                 "id": "0a".repeat(16),
                 "health": "responding",
@@ -497,10 +534,49 @@ mod tests {
     }
 
     #[test]
-    fn an_older_node_says_nothing_about_workers() {
+    fn what_analytics_counts_has_the_names_that_the_web_page_reads() {
+        let video = VideoId::from_bytes([11; 16]);
+        let viewers = HotVideoViewers {
+            viewers: BTreeMap::from([(video, 12)]),
+        };
+        let expected = json!({"viewers": {"0b".repeat(16): 12}});
+        assert_eq!(serde_json::to_value(&viewers).unwrap(), expected);
+        let replays = Replays { plays: vec![3, 0] };
+        let expected = json!({"plays": [3, 0]});
+        assert_eq!(serde_json::to_value(&replays).unwrap(), expected);
+
+        let node = NodeId::new(3);
+        let changes = [
+            (ClusterEvent::NodeAdded { node }, "node_added"),
+            (ClusterEvent::NodeDown { node }, "node_down"),
+            (ClusterEvent::NodeBack { node }, "node_back"),
+            (ClusterEvent::DiskReplaced { node }, "disk_replaced"),
+            (ClusterEvent::VideoHot { video }, "video_hot"),
+            (ClusterEvent::VideoCool { video }, "video_cool"),
+        ];
+        for (change, name) in changes {
+            let timeline = Timeline {
+                events: vec![TimelineEvent {
+                    at: Timestamp::from_millis(7),
+                    change,
+                }],
+            };
+            let about = if name.starts_with("video") {
+                json!({"video": "0b".repeat(16)})
+            } else {
+                json!({"node": 3})
+            };
+            let expected = json!({"events": [{"at": 7, "change": {name: about}}]});
+            assert_eq!(serde_json::to_value(&timeline).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn an_older_node_says_nothing_about_workers_and_hot_videos() {
         let answer = json!({"epoch": 3, "leader": 1, "nodes": []});
         let status: ClusterStatus = serde_json::from_value(answer).unwrap();
         assert_eq!(status.workers, []);
+        assert_eq!(status.hot_videos, BTreeMap::new());
     }
 
     #[test]

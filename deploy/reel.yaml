@@ -1,5 +1,5 @@
-# Five nodes, two gateways and two workers. Reel has no user accounts, so keep port 8080 on a
-# private network.
+# Five nodes, two gateways, two workers, Kafka and an analytics node. Reel has no user accounts, so
+# keep port 8080 on a private network.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -71,6 +71,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: REEL_KAFKA
+              value: kafka:9092
+            - name: REEL_ANALYTICS
+              value: analytics:9000
             # 16 GiB. The rest of the volume is for the metadata.
             - name: REEL_CAPACITY
               value: "17179869184"
@@ -151,6 +155,10 @@ spec:
           env:
             - name: REEL_METADATA_NODES
               value: 1=reeld-1.reeld:9000,2=reeld-2.reeld:9000,3=reeld-3.reeld:9000
+            - name: REEL_KAFKA
+              value: kafka:9092
+            - name: REEL_ANALYTICS
+              value: analytics:9000
           ports:
             - name: http
               containerPort: 8080
@@ -218,6 +226,76 @@ spec:
             limits:
               cpu: "2"
               memory: 3Gi
+---
+# Tells gateways what the analytics node has counted. They work without it, too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics
+  namespace: reel
+spec:
+  clusterIP: None
+  selector: { app: reel, role: analytics }
+  ports:
+    - name: grpc
+      port: 9000
+---
+# Only one may run at a time. A StatefulSet starts a new pod only once the old one is gone, but a
+# Deployment does so only during an update.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: analytics
+  namespace: reel
+spec:
+  serviceName: analytics
+  replicas: 1
+  selector:
+    matchLabels: { app: reel, role: analytics }
+  template:
+    metadata:
+      labels: { app: reel, role: analytics }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: reeld
+          image: reel:dev
+          env:
+            - name: REEL_COUNT_EVENTS
+              value: "true"
+            - name: REEL_METADATA_NODES
+              value: 1=reeld-1.reeld:9000,2=reeld-2.reeld:9000,3=reeld-3.reeld:9000
+            - name: REEL_KAFKA
+              value: kafka:9092
+          ports:
+            - name: grpc
+              containerPort: 9000
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/reel
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
 ---
 # Carries events between the nodes. They work without it, too.
 apiVersion: v1

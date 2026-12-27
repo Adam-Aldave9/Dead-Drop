@@ -2,11 +2,12 @@ use std::{
     io::{self, IsTerminal, Write},
     num::NonZeroU32,
     path::PathBuf,
+    time::Duration,
 };
 
 use anyhow::Context;
 use clap::{Args as Arguments, Parser, Subcommand};
-use reel_cli::{Gateways, Progress};
+use reel_cli::{Crowd, Gateways, Progress};
 use reel_env::Env;
 
 #[derive(Parser)]
@@ -28,14 +29,24 @@ enum Command {
         server: Server,
     },
 
-    /// Let many viewers watch a video at once, from beginning to end, and print how it went.
+    /// Let many viewers watch a video at once, and print how it went. Each one plays it once, from
+    /// beginning to end, unless `--for` says how long this goes on.
     Load {
         /// The ID of the video or its title. If several have the same title, the newest counts.
         video: String,
 
-        /// They start within a few seconds, each at another node if there are several.
+        /// How many watch at a time, each starting at another node if there are several.
         #[arg(long, default_value = "20", value_name = "NUMBER")]
         viewers: NonZeroU32,
+
+        /// How long it takes until all of them have started, for example 90s or 2m.
+        #[arg(long, default_value = "5s", value_name = "TIME", value_parser = duration)]
+        over: Duration,
+
+        /// When everyone leaves, for example after 5m. Until then, a new viewer takes the place of
+        /// each one that reaches the end.
+        #[arg(long = "for", value_name = "TIME", value_parser = duration)]
+        length: Option<Duration>,
 
         #[command(flatten)]
         server: Server,
@@ -75,8 +86,17 @@ async fn main() -> anyhow::Result<()> {
         Command::Load {
             video,
             viewers,
+            over,
+            length,
             server,
-        } => load(&video, viewers, server.gateway).await,
+        } => {
+            let crowd = Crowd {
+                viewers,
+                over,
+                length,
+            };
+            load(&video, crowd, server.gateway).await
+        }
         Command::Cluster(ClusterCommand::Status { server }) => status(server.gateway).await,
     }
 }
@@ -87,11 +107,23 @@ async fn status(gateways: Gateways) -> anyhow::Result<()> {
     print(&reel_cli::table(&status))
 }
 
-async fn load(video: &str, viewers: NonZeroU32, gateways: Gateways) -> anyhow::Result<()> {
-    let load = reel_cli::load(Env::real(), gateways, video, viewers).await;
+fn duration(text: &str) -> Result<Duration, &'static str> {
+    let read = || {
+        let (number, seconds) = match text.strip_suffix('m') {
+            Some(minutes) => (minutes, 60),
+            None => (text.strip_suffix('s')?, 1),
+        };
+        let number: u64 = number.parse().ok()?;
+        number.checked_mul(seconds).map(Duration::from_secs)
+    };
+    read().ok_or("write it as seconds or minutes, for example 90s or 2m")
+}
+
+async fn load(video: &str, crowd: Crowd, gateways: Gateways) -> anyhow::Result<()> {
+    let load = reel_cli::load(Env::real(), gateways, video, crowd).await;
     let load = load.with_context(|| format!("cannot watch {video}"))?;
     print(&reel_cli::summary(&load))?;
-    let gave_up = load.gave_up().count();
+    let (gave_up, viewers) = (load.gave_up().count(), load.viewers.len());
     anyhow::ensure!(gave_up == 0, "{gave_up} of {viewers} viewers gave up");
     Ok(())
 }

@@ -10,7 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use reel_env::{DirEntry, EntryKind};
-use reel_types::{ChunkId, Counters, MAX_CHUNK_SIZE, Missing, NodeChunks, Reply, StoreError};
+use reel_types::{ChunkId, Counters, MAX_CHUNK_SIZE, NodeChunks, Reply, StoreError};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
     decide::Decision,
     disk_check::set_aside,
     index::{Index, LastUse},
+    lacking::Lacking,
 };
 
 const FOLDERS: usize = 256;
@@ -50,7 +51,7 @@ struct Files {
     closed: AtomicBool,
     reads: AtomicU64,
     /// What the last round of repair has left to do.
-    missing: Mutex<Option<Missing>>,
+    lacking: Mutex<Option<Lacking>>,
     #[cfg(feature = "sim")]
     mistake: std::sync::OnceLock<crate::Mistake>,
 }
@@ -171,17 +172,19 @@ impl ChunkStore {
         self.run(move |files| files.forget_unreadable(id)).await
     }
 
-    pub(crate) fn report_missing(&self, missing: Missing) {
-        *lock(&self.files.missing) = Some(missing);
+    pub(crate) fn report_lacking(&self, lacking: Lacking) {
+        *lock(&self.files.lacking) = Some(lacking);
     }
 
     pub fn counters(&self) -> Counters {
+        let lacking = lock(&self.files.lacking).clone();
         let index = self.files.index();
         Counters {
             chunks: index.len() as u64,
             bytes: index.stored(),
             reads: self.files.reads.load(Ordering::Relaxed),
-            missing: *lock(&self.files.missing),
+            missing: lacking.as_ref().map(|lacking| lacking.missing),
+            missing_extra: lacking.map(|lacking| lacking.extra).unwrap_or_default(),
         }
     }
 
@@ -280,7 +283,7 @@ impl Files {
             folders: [const { Mutex::new(()) }; FOLDERS],
             closed: AtomicBool::new(false),
             reads: AtomicU64::new(0),
-            missing: Mutex::default(),
+            lacking: Mutex::default(),
             #[cfg(feature = "sim")]
             mistake: std::sync::OnceLock::new(),
         })

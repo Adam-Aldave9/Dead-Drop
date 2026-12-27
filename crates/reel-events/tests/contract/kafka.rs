@@ -35,7 +35,7 @@ fn with_kafka<F: Future<Output = ()>>(test: impl FnOnce(Env, Log, Broker) -> F) 
         let broker = Broker::create(&env).await;
         let log = Arc::new(KafkaLog::new(env.clone(), &broker.address).unwrap());
         tokio::select! {
-            () = log.keep_topics() => panic!("the loop has ended"),
+            never = log.keep_topics() => match never {},
             ended = env.timeout(LONGEST, test(env.clone(), Arc::clone(&log) as Log, broker)) => {
                 ended.unwrap();
             }

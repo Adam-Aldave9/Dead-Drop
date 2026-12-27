@@ -19,6 +19,9 @@ readonly PLAYED_PER_SECOND=5000000
 # The player buffer of the outline, in seconds. A picture that waits for longer stops.
 readonly PLAYER_BUFFER=12
 readonly LONGEST_REPAIR=300
+readonly ALL=app=reel
+# The others work without these two, so nobody waits for them until the end.
+readonly NEEDED="$ALL,role notin (kafka, analytics)"
 
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -49,16 +52,20 @@ size_of() {
   wc -c < "$1"
 }
 
+count_pods() {
+  kube get pods --selector "$1" --output name | wc -l
+}
+
 ready_pods() {
-  kube get pods --selector app=reel --output json | jq '[.items[]
+  kube get pods --selector "$1" --output json | jq '[.items[]
     | select(.metadata.deletionTimestamp == null)
     | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length'
 }
 
-# Waits for at most $1 seconds until all pods are ready.
+# Waits for at most $3 seconds until all $2 pods with the labels $1 are ready.
 wait_for_pods() {
-  local deadline=$((SECONDS + $1))
-  until [[ $(ready_pods || echo 0) -eq $pods ]]; do
+  local deadline=$((SECONDS + $3))
+  until [[ $(ready_pods "$1" || echo 0) -eq $2 ]]; do
     ((SECONDS < deadline)) || return 1
     sleep 1
   done
@@ -120,18 +127,18 @@ delete_pods() {
   while ! is_over; do
     number=$((number + 1))
     next=$((next + SECONDS_BETWEEN))
-    names=($(kube get pods --selector app=reel --output name))
+    names=($(kube get pods --selector "$ALL" --output name))
     pod=${names[RANDOM % ${#names[@]}]}
     how=(--wait=false)
     ((number % 2)) || how=(--grace-period=0 --force)
     start=$SECONDS
     kube delete "$pod" "${how[@]}" > "$work/deleted" 2>&1 || problem "$(cat "$work/deleted")"
     sleep 1
-    if wait_for_pods $((next - SECONDS)); then
-      echo "$(date +%T) $number: ${pod#pod/} was back after $((SECONDS - start)) s (${how[0]})"
+    if wait_for_pods "$NEEDED" "$needed" $((next - SECONDS)); then
+      echo "$(date +%T) $number: ready $((SECONDS - start)) s after losing ${pod#pod/} (${how[0]})"
     else
-      problem "$pod was not back after $((SECONDS - start)) s"
-      wait_for_pods "$LONGEST_REPAIR" || true
+      problem "not ready $((SECONDS - start)) s after losing $pod"
+      wait_for_pods "$NEEDED" "$needed" "$LONGEST_REPAIR" || true
     fi
     ((next <= SECONDS)) || sleep $((next - SECONDS))
   done
@@ -162,10 +169,11 @@ server=$(kubectl config view --minify --context "$CONTEXT" \
 
 cargo build --quiet --release -p reel-cli
 readonly reel=target/release/reel
-pods=$(kube get pods --selector app=reel --output name | wc -l)
-readonly pods
+pods=$(count_pods "$ALL")
+needed=$(count_pods "$NEEDED")
+readonly pods needed
 ((pods > 0)) || stop "Reel does not run in the namespace $NAMESPACE. Apply deploy/reel.yaml first"
-wait_for_pods 60 || stop "not all of the $pods pods are ready"
+wait_for_pods "$ALL" "$pods" 60 || stop "not all of the $pods pods are ready"
 
 touch "$work/problems"
 played_url=$(put "$work/played" "$PLAYED_SIZE")
@@ -183,7 +191,7 @@ done
 delete_pods
 wait
 
-wait_for_pods "$LONGEST_REPAIR" || problem "not all pods came back"
+wait_for_pods "$ALL" "$pods" "$LONGEST_REPAIR" || problem "not all pods came back"
 deadline=$((SECONDS + LONGEST_REPAIR))
 until missing=$(missing_copies) && [[ $missing == 0 ]]; do
   if ((SECONDS >= deadline)); then

@@ -43,9 +43,22 @@ export type ClusterStatus = {
   leader: number | null;
   nodes: NodeStatus[];
   missing: Missing;
+  /**
+   * How many extra copies of each hot video are missing, by its ID. It is `null` while a node has
+   * not looked yet. A gateway that runs an older version leaves all of it out.
+   */
+  hot_videos?: Record<string, number | null>;
+  /**
+   * It is `null` while nobody publishes events or no leader answers. A gateway that runs an older
+   * version leaves it out.
+   */
+  outbox?: Outbox | null;
   /** A gateway that runs an older version leaves it out. */
   workers?: WorkerStatus[];
 };
+
+/** How many events wait for Kafka, and how many were dropped because too many waited. */
+export type Outbox = { waiting: number; dropped: number };
 
 /** `lost` is the part of the copies that no other node can supply. */
 export type Missing = { copies: number; lost: number };
@@ -83,6 +96,15 @@ export type NodeStatus = {
   } | null;
 };
 
+/** `ClusterEvent` in `crates/reel-types/src/events.rs`. */
+export type ClusterEvent =
+  | { node_added: { node: number } }
+  | { node_down: { node: number } }
+  | { node_back: { node: number } }
+  | { disk_replaced: { node: number } }
+  | { video_hot: { video: string } }
+  | { video_cool: { video: string } };
+
 export type Answer<T> = { ok: true; body: T } | { ok: false; reason: string };
 
 export function listVideos() {
@@ -111,6 +133,21 @@ export function sendReport(id: string, events: PlayerEvent[]) {
 
 export function showCluster() {
   return get<ClusterStatus>("/v1/cluster", CLUSTER_TIME_LIMIT);
+}
+
+/** How many watch each hot video, by its ID. */
+export function showViewers() {
+  return get<{ viewers: Record<string, number> }>("/v1/cluster/viewers");
+}
+
+/** The oldest event comes first. */
+export function showTimeline() {
+  return get<{ events: { at: number; change: ClusterEvent }[] }>("/v1/cluster/events");
+}
+
+/** How often each segment was played, from the first one to the last. */
+export function showReplays(id: string) {
+  return get<{ plays: number[] }>(`/v1/videos/${id}/replays`);
 }
 
 export function masterUrl(id: string) {

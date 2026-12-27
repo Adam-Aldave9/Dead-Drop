@@ -2,6 +2,8 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
+use crate::Timestamp;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("an ID must be {expected} lower-case hex digits")]
 pub struct InvalidId {
@@ -171,6 +173,12 @@ number!(
 );
 
 number!(
+    /// Ten seconds in which viewers are counted. A later one has a higher number.
+    #[derive(Default)]
+    TimeWindow
+);
+
+number!(
     /// Which commands and fields of the metadata log a version of Reel knows. It goes up whenever
     /// there are new ones, because an older node stops at an entry that it cannot read.
     #[derive(Default)]
@@ -199,12 +207,23 @@ macro_rules! next {
 
 next!(Epoch LeaseToken Offset VersionNumber);
 
+impl TimeWindow {
+    const MILLIS: u64 = 10_000;
+
+    /// The one that this time is in.
+    pub const fn of(time: Timestamp) -> Self {
+        Self(time.as_millis() / Self::MILLIS)
+    }
+}
+
 impl CommandSet {
     /// The commands for jobs, and the first job of a new video.
     pub const JOBS: Self = Self(1);
     /// The command that gives waiting jobs to newer tools.
     pub const RENEWED_JOBS: Self = Self(2);
-    pub const NEWEST: Self = Self::RENEWED_JOBS;
+    /// The command that turns a video hot or cool.
+    pub const HOT_VIDEOS: Self = Self(3);
+    pub const NEWEST: Self = Self::HOT_VIDEOS;
 }
 
 impl ChunkId {

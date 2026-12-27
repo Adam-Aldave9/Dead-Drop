@@ -23,13 +23,15 @@ use openraft::{
     raft::VoteRequest,
 };
 use reel_env::{Connection, Env, Listener};
-use reel_rpc::{Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services};
+use reel_rpc::{
+    CheckIns, Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services,
+};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet, Counters, Encoded,
-    Epoch, FailureDomain, FrameRate, GarbageLimits, InstanceId, Job, JobOutput, Jobs, LiveLists,
-    MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks, NodeId, Object, Outcome, Plan,
-    Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing,
-    ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    Epoch, FailureDomain, FrameRate, GarbageLimits, Heat, Homes, HotList, InstanceId, Job,
+    JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks,
+    NodeId, Object, Outcome, Plan, Progress, Quality, Rendition, Reply, RequestId, Segment,
+    StoreError, TimeWindow, Timestamp, Timing, ToolVersion, Upload, UploadId, VideoId, WorkerId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -370,6 +372,25 @@ impl Cluster {
         });
     }
 
+    /// Kills a follower, as if a version of Reel had run there that knows only these commands.
+    fn kill_older_follower(&mut self, request: u8, commands: CommandSet) -> u64 {
+        let old = self.follower();
+        let node_id = NodeId::new(old);
+        self.kill(old);
+        let map = self.running[&self.leader()].map();
+        let node = MapNode {
+            commands,
+            ..map.nodes[&node_id].clone()
+        };
+        let set_node = Command::UpdateClusterMap {
+            epoch: map.epoch,
+            change: MapChange::SetNode { node_id, node },
+        };
+        let updated = Outcome::ClusterMapUpdated(map.epoch.next());
+        assert_eq!(self.write(request, &set_node), updated);
+        old
+    }
+
     /// Has the leader write an entry that no client can ask for.
     fn write(&self, request: u8, command: &Command) -> Outcome {
         self.wait("the leader writes an entry", |cluster| {
@@ -379,6 +400,67 @@ impl Cluster {
                 .write(request_id(request), |_| command.clone());
             leader.runtime.block_on(written).ok()
         })
+    }
+
+    /// Plans the only video and makes its sound, which takes four requests. Returns the new chunks.
+    fn make_sound(&self, request: u8) -> [ChunkId; 2] {
+        let run = |request: u8, job: &Job, output, next_jobs| {
+            let granted = self.write(
+                request,
+                &Command::GrantLease {
+                    job_id: job.id,
+                    worker: WorkerId::from_bytes([1; 16]),
+                    deadline: Timestamp::from_millis(u64::MAX),
+                },
+            );
+            let Outcome::LeaseGranted(token) = granted else {
+                panic!("{granted:?}");
+            };
+            let complete = Command::CompleteJob {
+                job_id: job.id,
+                token,
+                output,
+                next_jobs,
+            };
+            assert_eq!(self.write(request + 1, &complete), Outcome::JobCompleted);
+        };
+        let number = |number| NonZeroU32::new(number).unwrap();
+        let plan = Plan {
+            timing: Timing {
+                origin_micros: 0,
+                frame_rate: FrameRate::Fps30,
+                frames_per_keyframe: number(60),
+                keyframes_per_segment: number(3),
+            },
+            frames: number(1),
+            segments_per_part: number(5),
+            renditions: BTreeMap::from([(
+                Quality::new(360),
+                Rendition {
+                    width: 640,
+                    height: 360,
+                    max_bitrate: 700_000,
+                },
+            )]),
+            sound_bitrate: Some(128_000),
+        };
+        let state = self.settle();
+        let first = state.jobs().next().unwrap().job.clone();
+        let jobs = plan.jobs(first.original, &first.tool);
+        let sound = jobs[0].clone();
+        run(request, &first, JobOutput::Planned(plan), jobs);
+        let [init, segment] = [&b"init"[..], b"segment"].map(ChunkId::of);
+        let encoded = Encoded {
+            init,
+            codec: "mp4a.40.2".into(),
+            segments: vec![Segment {
+                chunk: segment,
+                size: 7,
+                duration_micros: 1,
+            }],
+        };
+        run(request + 2, &sound, JobOutput::Encoded(encoded), Vec::new());
+        [init, segment]
     }
 
     /// Waits until every running node has the state of the leader.
@@ -859,23 +941,7 @@ fn an_upload_ends_12_hours_after_it_was_opened() {
 fn jobs_wait_until_every_metadata_node_knows_them() {
     let mut cluster = Cluster::started(RARELY);
     cluster.all_know_jobs();
-    let old = cluster.follower();
-    let old_id = NodeId::new(old);
-    cluster.kill(old);
-    let map = cluster.running[&cluster.leader()].map();
-    let node = MapNode {
-        commands: CommandSet::default(),
-        ..map.nodes[&old_id].clone()
-    };
-    let set_node = Command::UpdateClusterMap {
-        epoch: map.epoch,
-        change: MapChange::SetNode {
-            node_id: old_id,
-            node,
-        },
-    };
-    let updated = Outcome::ClusterMapUpdated(map.epoch.next());
-    assert_eq!(cluster.write(1, &set_node), updated);
+    let old = cluster.kill_older_follower(1, CommandSet::default());
 
     let upload = cluster.open_upload(2);
     let video_id = cluster.commit_video(3, &upload, 1);
@@ -917,23 +983,7 @@ fn jobs_are_renewed_once_every_metadata_node_knows_the_command() {
     cluster.silence = SilenceLimits::default().with_leases_over_after(lease_over);
     cluster.start(NODES);
     cluster.all_know_jobs();
-    let old = cluster.follower();
-    let old_id = NodeId::new(old);
-    cluster.kill(old);
-    let map = cluster.running[&cluster.leader()].map();
-    let node = MapNode {
-        commands: CommandSet::JOBS,
-        ..map.nodes[&old_id].clone()
-    };
-    let set_node = Command::UpdateClusterMap {
-        epoch: map.epoch,
-        change: MapChange::SetNode {
-            node_id: old_id,
-            node,
-        },
-    };
-    let updated = Outcome::ClusterMapUpdated(map.epoch.next());
-    assert_eq!(cluster.write(1, &set_node), updated);
+    let old = cluster.kill_older_follower(1, CommandSet::JOBS);
 
     let upload = cluster.open_upload(2);
     cluster.commit_video(3, &upload, 1);
@@ -1002,69 +1052,103 @@ fn the_live_list_names_the_output_of_a_job_before_it_is_published() {
     let (before, chunks) = list();
     assert_eq!(chunks, [original].into());
 
-    let run = |request: u8, job: &Job, output, next_jobs| {
-        let granted = cluster.write(
-            request,
-            &Command::GrantLease {
-                job_id: job.id,
-                worker: WorkerId::from_bytes([1; 16]),
-                deadline: Timestamp::from_millis(u64::MAX),
-            },
-        );
-        let Outcome::LeaseGranted(token) = granted else {
-            panic!("{granted:?}");
-        };
-        let complete = Command::CompleteJob {
-            job_id: job.id,
-            token,
-            output,
-            next_jobs,
-        };
-        assert_eq!(cluster.write(request + 1, &complete), Outcome::JobCompleted);
-    };
-    let number = |number| NonZeroU32::new(number).unwrap();
-    let plan = Plan {
-        timing: Timing {
-            origin_micros: 0,
-            frame_rate: FrameRate::Fps30,
-            frames_per_keyframe: number(60),
-            keyframes_per_segment: number(3),
-        },
-        frames: number(1),
-        segments_per_part: number(5),
-        renditions: BTreeMap::from([(
-            Quality::new(360),
-            Rendition {
-                width: 640,
-                height: 360,
-                max_bitrate: 700_000,
-            },
-        )]),
-        sound_bitrate: Some(128_000),
-    };
-    let state = cluster.settle();
-    let first = state.jobs().next().unwrap().job.clone();
-    let jobs = plan.jobs(first.original, &first.tool);
-    let sound = jobs[0].clone();
-    run(10, &first, JobOutput::Planned(plan), jobs);
-    let [init, segment] = [&b"init"[..], b"segment"].map(ChunkId::of);
-    let encoded = Encoded {
-        init,
-        codec: "mp4a.40.2".into(),
-        segments: vec![Segment {
-            chunk: segment,
-            size: 7,
-            duration_micros: 1,
-        }],
-    };
-    run(20, &sound, JobOutput::Encoded(encoded), Vec::new());
-
+    let made = cluster.make_sound(10);
     let (after, chunks) = list();
     assert!(after > before);
-    assert_eq!(chunks, [original, init, segment].into());
+    assert_eq!(chunks, [original].into_iter().chain(made).collect());
     let record = cluster.settle().processing(video).unwrap();
     let Progress::Planned(planned) = &record.progress else {
         panic!("{record:?}");
     };
     assert!(planned.versions.is_empty());
+}
+
+/// During an update, a node may have the list of an older leader, which names no hot videos.
+#[test]
+fn a_video_turns_hot_once_every_metadata_node_knows_the_command() {
+    let mut cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let old = cluster.kill_older_follower(1, CommandSet::RENEWED_JOBS);
+    let upload = cluster.open_upload(2);
+    let video_id = cluster.commit_video(3, &upload, 1);
+    let made = cluster.make_sound(10);
+    let set = |heat, window| Change::SetHot {
+        video_id,
+        heat,
+        window: TimeWindow::new(window),
+    };
+    let refused = cluster.running[&cluster.leader()].propose(20, set(Heat::Hot, 1));
+    // On a busy machine, another node may lead by now.
+    assert!(
+        matches!(
+            refused,
+            Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
+        ),
+        "{refused:?}"
+    );
+    let list =
+        |cluster: &Cluster, known| cluster.ask(cluster.leader(), |node| node.live_list(known));
+    let news = |cluster: &Cluster| {
+        cluster.wait("the leader has news", |cluster| {
+            let leader = &cluster.running[&cluster.leader()];
+            let news = CheckIns::news(&*leader.metadata, Epoch::default());
+            let news = leader.runtime.block_on(news).ok()?;
+            Some((news.last_video_change, news.hot))
+        })
+    };
+    let before = list(&cluster, None).unwrap();
+    let version = before.version();
+    assert_eq!(before.hot_videos().count(), 0);
+    assert_eq!(news(&cluster), (version, HotList::default()));
+
+    cluster.start([old]);
+    cluster.all_know_jobs();
+    assert_eq!(list(&cluster, Some(version)), None);
+    assert_eq!(cluster.propose(21, &set(Heat::Hot, 2)), Outcome::HeatSet);
+    let hot = list(&cluster, Some(version)).unwrap();
+    assert!(hot.version() > version);
+    assert_eq!(hot.as_bytes(), before.as_bytes());
+    assert_eq!(hot.hot_videos().collect::<Vec<_>>(), [video_id]);
+    assert_eq!(made.map(|id| hot.homes(id)), [Homes::Five; 2]);
+    assert_eq!(hot.homes(ChunkId::of(b"chunk")), Homes::Three);
+    let heard = HotList {
+        version: hot.version(),
+        videos: [video_id].into(),
+    };
+    assert_eq!(news(&cluster), (hot.version(), heard));
+
+    let late = cluster.propose(22, &set(Heat::Cool, 1));
+    assert_eq!(late, Outcome::OutdatedWindow);
+    assert_eq!(list(&cluster, Some(hot.version())), None);
+    assert_eq!(cluster.propose(23, &set(Heat::Cool, 3)), Outcome::HeatSet);
+    let cool = list(&cluster, Some(hot.version())).unwrap();
+    assert_eq!(cool.hot_videos().count(), 0);
+    assert_eq!(news(&cluster).1.version, cool.version());
+}
+
+/// It would otherwise block every later decision until its time has come.
+#[test]
+fn a_decision_from_the_future_is_refused_without_an_entry() {
+    let cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let upload = cluster.open_upload(1);
+    let video_id = cluster.commit_video(2, &upload, 1);
+    let now = Env::real().clock.now();
+    let set = |heat, after| Change::SetHot {
+        video_id,
+        heat,
+        window: TimeWindow::of(now.saturating_add(after)),
+    };
+    let before = cluster.settle();
+    let in_an_hour = set(Heat::Hot, Duration::from_hours(1));
+    assert_eq!(cluster.propose(3, &in_an_hour), Outcome::WindowAhead);
+    assert_eq!(cluster.settle(), before);
+
+    let (now, in_a_minute) = (Duration::ZERO, Duration::from_mins(1));
+    // The refused request was not remembered.
+    assert_eq!(cluster.propose(3, &set(Heat::Hot, now)), Outcome::HeatSet);
+    assert_eq!(cluster.settle().hot_list().videos, [video_id].into());
+    let cool = set(Heat::Cool, in_a_minute);
+    assert_eq!(cluster.propose(4, &cool), Outcome::HeatSet);
+    assert_eq!(cluster.settle().hot_list().videos, BTreeSet::new());
 }

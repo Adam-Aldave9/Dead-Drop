@@ -174,7 +174,9 @@ impl Ledger {
                     self.counts.renewed += u32::from(!is_leased);
                 }
             }
-            Command::OpenUpload { .. } | Command::UpdateClusterMap { .. } => {}
+            Command::OpenUpload { .. }
+            | Command::UpdateClusterMap { .. }
+            | Command::SetHot { .. } => {}
         }
     }
 

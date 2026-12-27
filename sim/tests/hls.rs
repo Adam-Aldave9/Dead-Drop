@@ -29,10 +29,10 @@ use reel_gateway::{Services, WebPage};
 use reel_meta::{State, apply};
 use reel_rpc::KnownMap;
 use reel_types::{
-    Change, ChunkCopy, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Homes, Job,
-    JobOutput, LeaseToken, LogPosition, Metadata, NodeId, Object, Outcome, Plan, Processing,
-    Quality, Rendition, Reply, RequestId, RequeueReason, Segment, StoreError, Task, Timing,
-    ToolVersion, Upload, UploadId, VersionNumber, Video, VideoId, WorkerId,
+    Change, ChunkCopy, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Homes,
+    HotList, Job, JobOutput, LeaseToken, LogPosition, Metadata, News, NodeId, Object, Outcome,
+    Plan, Processing, Quality, Rendition, Reply, RequestId, RequeueReason, Segment, StoreError,
+    Task, Timing, ToolVersion, Upload, UploadId, VersionNumber, Video, VideoId, WorkerId,
     api::{ClusterStatus, Failure, ProcessingState, PublishedVersion, VideoDetails},
 };
 
@@ -51,6 +51,10 @@ struct Library {
     chunks: Mutex<BTreeMap<ChunkId, Bytes>>,
     /// As if only older nodes were there to answer.
     knows_no_jobs: AtomicBool,
+    /// What the gateway has heard from the leader.
+    heard: Arc<KnownMap>,
+    /// How many homes the gateway took each chunk to have.
+    asked: Mutex<Vec<Homes>>,
 }
 
 /// Two parts of 30 seconds in two sizes, and the sound.
@@ -101,8 +105,11 @@ fn is_large(task: &Task) -> bool {
 
 impl Library {
     fn new() -> Self {
+        let env = Env::simulated(1, SimDisk::new());
         Self {
-            env: Env::simulated(1, SimDisk::new()),
+            heard: Arc::new(KnownMap::new(env.clone())),
+            asked: Mutex::default(),
+            env,
             state: Mutex::default(),
             entries: AtomicU64::default(),
             chunks: Mutex::default(),
@@ -262,7 +269,9 @@ impl Metadata for Library {
                 Some(Command::DeleteVideo { video_id }),
                 Outcome::NoSuchVideo,
             ),
-            Change::OpenUpload | Change::CommitVideo { .. } => panic!("{change:?}"),
+            Change::OpenUpload | Change::CommitVideo { .. } | Change::SetHot { .. } => {
+                panic!("{change:?}")
+            }
         };
         Box::pin(async move {
             if self.knows_no_jobs.load(Ordering::Relaxed) {
@@ -302,7 +311,8 @@ impl Chunks for Library {
         Box::pin(async { Ok(()) })
     }
 
-    fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
+    fn get(&self, id: ChunkId, homes: Homes) -> Reply<'_, ChunkCopy> {
+        self.asked.lock().unwrap().push(homes);
         let node = NodeId::new(1);
         let data = self.chunks.lock().unwrap().get(&id).cloned();
         let copy = data.map(|data| ChunkCopy { node, data });
@@ -422,7 +432,7 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
             let env = library.env.clone();
             let address = (Ipv4Addr::UNSPECIFIED, 80).into();
             let listener = HttpListener(env.network.listen(address).await?);
-            let map = Arc::new(KnownMap::new(env.clone()));
+            let map = Arc::clone(&library.heard);
             let router = reel_gateway::router(
                 env,
                 Services {
@@ -431,6 +441,7 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
                     cluster: library,
                     map,
                     events: None,
+                    analytics: None,
                 },
                 WebPage::default(),
                 1_000,
@@ -516,6 +527,41 @@ fn only_what_never_changes_may_be_kept() {
                 answer.body.len().to_string()
             );
         }
+    });
+}
+
+/// The gateway hears from the leader which videos are hot.
+#[test]
+fn the_segments_of_a_hot_video_are_read_from_five_homes() {
+    with_gateway(|viewer, library| async move {
+        let videos = ["talk", "song"].map(|original| library.upload(original, true));
+        for part in [is_first, is_sound, is_small] {
+            library.finish(part);
+        }
+        let [hot, other] = videos;
+        let homes_for = async |video: VideoId| {
+            library.asked.lock().unwrap().clear();
+            for file in ["360p/init-0.mp4", "360p/3.m4s", "sound/0.m4s"] {
+                let path = format!("/v1/videos/{video}/hls/1/{file}");
+                assert_eq!(viewer.get(&path).await.status, StatusCode::OK, "{file}");
+            }
+            library.asked.lock().unwrap().clone()
+        };
+        let hear = |version, videos: &[VideoId]| {
+            library.heard.hear(News {
+                hot: HotList {
+                    version: LogPosition::new(version),
+                    videos: videos.iter().copied().collect(),
+                },
+                ..News::default()
+            });
+        };
+        assert_eq!(homes_for(hot).await, [Homes::Three; 3]);
+        hear(1, &[hot]);
+        assert_eq!(homes_for(hot).await, [Homes::Five; 3]);
+        assert_eq!(homes_for(other).await, [Homes::Three; 3]);
+        hear(2, &[]);
+        assert_eq!(homes_for(hot).await, [Homes::Three; 3]);
     });
 }
 

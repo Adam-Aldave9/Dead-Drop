@@ -1,5 +1,7 @@
 //! A Reel node, built from the roles it runs.
 
+mod analytics;
+mod events;
 mod listener;
 mod role;
 mod worker;
@@ -10,15 +12,18 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use axum::Router;
+pub use reel_analytics::Thresholds;
 use reel_env::Env;
 use reel_gateway::WebPage;
 pub use reel_meta::{InvalidLimits, SilenceLimits};
-use reel_rpc::{ClusterChunks, KnownMap};
+use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
 pub use reel_storage::Deletion;
 use reel_types::{FailureDomain, GarbageLimits, NodeId};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
+pub use analytics::{AnalyticsConfig, count_events};
+use events::Events;
 use listener::NodeListener;
 use role::Role;
 pub use worker::{WorkerConfig, work};
@@ -28,8 +33,8 @@ const TIME_TO_FINISH: Duration = Duration::from_secs(10);
 /// How long the calls of other nodes may go on after that.
 const TIME_FOR_CALLS: Duration = Duration::from_secs(3);
 
-/// A node always serves HTTP. The rest of its roles follow from this. Only a worker is different:
-/// see [`WorkerConfig`].
+/// A node always serves HTTP. The rest of its roles follow from this. Only a worker and an analytics
+/// node are different: see [`WorkerConfig`] and [`AnalyticsConfig`].
 pub struct Config {
     /// The gRPC address of each node that keeps metadata. Every node needs the same list.
     pub metadata_nodes: BTreeMap<NodeId, String>,
@@ -39,6 +44,11 @@ pub struct Config {
     pub storage: Option<StorageConfig>,
     /// The folder with the built web page. Without it, the node serves only the API.
     pub web_dir: Option<PathBuf>,
+    /// The hosts and ports of Kafka, with commas between them. Without it, nobody hears what
+    /// happens in the cluster. All else works just the same.
+    pub kafka: Option<String>,
+    /// Where the analytics node answers. Without it, nobody can see how many watch.
+    pub analytics: Option<String>,
     /// The size of every part of an upload but the last.
     pub part_size: u32,
 }
@@ -80,6 +90,10 @@ pub async fn run(
         }
         None => WebPage::default(),
     };
+    let analytics = config
+        .analytics
+        .map(|address| RemoteAnalytics::new(env.clone(), &address));
+    let analytics = analytics.transpose()?;
     let grpc_listen = config.storage.as_ref().map(|storage| storage.grpc_listen);
     let map = Arc::new(KnownMap::new(env.clone()));
     let chunks = Arc::new(ClusterChunks::new(env.clone(), Arc::clone(&map)));
@@ -112,6 +126,7 @@ pub async fn run(
             }
         }
     });
+    let events = Events::connect(&env, config.kafka);
     let (metadata, cluster) = role.metadata();
     let router = reel_gateway::router(
         env.clone(),
@@ -120,7 +135,8 @@ pub async fn run(
             metadata,
             cluster,
             map: Arc::clone(&map),
-            events: None,
+            events: events.log(),
+            analytics: analytics.map(|analytics| Arc::new(analytics) as Arc<_>),
         },
         web_page,
         config.part_size,
@@ -140,6 +156,7 @@ pub async fn run(
             return Err(anyhow!("the server for other nodes has stopped"));
         }
         error = role.work(&env, &map, &chunks) => return Err(error),
+        never = events.work() => match never {},
     }
 
     let _ = stop_grpc.send(());
@@ -148,6 +165,7 @@ pub async fn run(
         Err(_) => warn!("ending the calls of other nodes that still go on"),
     }
     role.shutdown().await;
+    events.shutdown().await;
     info!("stopped");
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Calls between nodes over gRPC. Each `Remote` client talks to one node, and [`serve`] answers
 //! them. [`ClusterChunks`] spreads chunks over all nodes, and [`RangeReader`] reads videos from it.
 
+mod analytics;
 mod chunks;
 mod cluster_chunks;
 mod confirm;
@@ -26,6 +27,7 @@ mod proto {
     tonic::include_proto!("reel");
 }
 
+pub use analytics::RemoteAnalytics;
 pub use chunks::RemoteChunks;
 pub use cluster_chunks::{ClusterChunks, HomeCopies};
 pub use error::{Malformed, RaftError, RpcError};
@@ -34,4 +36,4 @@ pub use link::InvalidAddress;
 pub use metadata::{AsOf, CheckIns, RemoteMetadata};
 pub use raft::{Identity, Json, Raft, RaftReply, RemoteRaft};
 pub use range_reader::RangeReader;
-pub use server::{MetadataServices, Services, serve};
+pub use server::{MetadataServices, Services, serve, serve_analytics};

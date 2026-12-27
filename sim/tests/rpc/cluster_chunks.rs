@@ -733,7 +733,8 @@ fn only_homes_with_the_same_map_say_that_a_copy_may_go() {
             script.only(home).put(id, chunk.clone()).await.unwrap();
             script.was_asked(home, id);
         }
-        let ask = async || script.chunks.copies_on_homes(vec![id, gone]).await.unwrap();
+        let asked = [id, gone].map(|id| (id, Homes::Three));
+        let ask = async || script.chunks.copies_on_homes(asked.into()).await.unwrap();
         let answers = ask().await;
         assert_eq!(answers.epoch, Epoch::new(1));
         assert_eq!(answers.copies[&id], homes.into());
@@ -759,6 +760,24 @@ fn only_homes_with_the_same_map_say_that_a_copy_may_go() {
         let others = homes.into_iter().filter(|home| *home != behind);
         assert_eq!(answers.copies[&id], others.collect());
         assert!(took < FETCH_TIME * 2 + SOON, "{took:?}");
+    });
+}
+
+#[test]
+fn all_five_homes_of_a_hot_chunk_are_asked_whether_they_have_it() {
+    play(NODES, async |script| {
+        let (id, chunk) = data(1_000, 1);
+        let ranked = rank(id, &script.map.current().nodes);
+        let ask = async |homes| {
+            let asked = script.chunks.copies_on_homes(vec![(id, homes)]).await;
+            asked.unwrap().copies.remove(&id).unwrap()
+        };
+        for (stored, home) in (1..).zip(&ranked) {
+            script.only(*home).put(id, chunk.clone()).await.unwrap();
+            let have = |count: usize| ranked[..count].iter().copied().collect();
+            assert_eq!(ask(Homes::Five).await, have(stored));
+            assert_eq!(ask(Homes::Three).await, have(stored.min(3)));
+        }
     });
 }
 

@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, error::Error, iter, num::NonZeroU32, time::Duration};
+use std::{
+    collections::BTreeMap, error::Error, future::pending, iter, num::NonZeroU32, time::Duration,
+};
 
 use reel_env::Env;
 use reel_types::{
@@ -13,14 +15,26 @@ use crate::{
 };
 
 const LIST_PATH: &str = "/v1/videos";
-/// The last viewer starts this long after the first.
-const TIME_TO_START: Duration = Duration::from_secs(5);
 /// As often as the web page.
 const REPORT_PERIOD: Duration = Duration::from_secs(10);
+
+/// How many viewers there are, and when they come and go.
+#[derive(Debug, Clone, Copy)]
+pub struct Crowd {
+    /// So many watch at a time.
+    pub viewers: NonZeroU32,
+    /// All of them have started after this time.
+    pub over: Duration,
+    /// After this time everyone leaves. Until then, a new viewer takes the place of each one that
+    /// reaches the end, but not of one that gives up. If empty, each viewer plays the video once.
+    pub length: Option<Duration>,
+}
 
 #[derive(Debug)]
 pub struct Load {
     pub video: VideoInfo,
+    pub crowd: Crowd,
+    /// Also those that took the place of another.
     pub viewers: Vec<Viewed>,
 }
 
@@ -34,7 +48,7 @@ pub struct Viewed {
     pub longest_wait: Duration,
     /// How many segments, of picture and sound, and init segments came from each node.
     pub served: BTreeMap<NodeId, usize>,
-    /// Why the viewer did not see the end.
+    /// Why the viewer gave up.
     pub problem: Option<WatchError>,
     pub unreported: Option<Unreported>,
 }
@@ -55,31 +69,51 @@ impl Load {
     }
 }
 
-/// Lets this many viewers watch the largest size of a video, and takes as long as the video does.
-/// Each one tells its gateway what it plays, like the web page.
+/// Lets a crowd watch the largest size of a video. Each viewer tells its gateway what it plays, like
+/// the web page.
 pub async fn load(
     env: Env,
     gateways: Gateways,
     name: &str,
-    viewers: NonZeroU32,
+    crowd: Crowd,
 ) -> Result<Load, LoadError> {
+    if crowd.length.is_some_and(|length| length < crowd.over) {
+        return Err(LoadError::TooShort);
+    }
     let video = find(&env, &gateways, name).await?;
+    let start = env.clock.instant();
     let mut watching = JoinSet::new();
-    for number in 0..viewers.get() {
+    for number in 0..crowd.viewers.get() {
         let (env, gateways, id) = (env.clone(), gateways.clone(), video.id);
-        let delay = TIME_TO_START * number / viewers.get();
+        let delay = crowd.over / crowd.viewers.get() * number;
         watching.spawn(async move {
             env.clock.sleep(delay).await;
-            let client = Client::for_viewer(env.clone(), gateways, number as usize);
-            view(env, client, id).await
+            let mut viewers = Vec::new();
+            loop {
+                let time_left = crowd.length.map(|length| {
+                    let passed = env.clock.instant().saturating_duration_since(start);
+                    length.saturating_sub(passed)
+                });
+                if !viewers.is_empty() && time_left.is_none_or(|left| left.is_zero()) {
+                    return viewers;
+                }
+                let client = Client::for_viewer(env.clone(), gateways.clone(), number as usize);
+                let viewed = view(&env, client, id, time_left).await;
+                let has_given_up = viewed.problem.is_some();
+                viewers.push(viewed);
+                if has_given_up {
+                    return viewers;
+                }
+            }
         });
     }
     let mut load = Load {
         video,
+        crowd,
         viewers: Vec::new(),
     };
-    while let Some(viewed) = watching.join_next().await {
-        load.viewers.push(viewed?);
+    while let Some(viewers) = watching.join_next().await {
+        load.viewers.extend(viewers?);
     }
     Ok(load)
 }
@@ -104,13 +138,19 @@ async fn find(env: &Env, gateways: &Gateways, name: &str) -> Result<VideoInfo, L
     }
 }
 
-async fn view(env: Env, client: Client, video: VideoId) -> Viewed {
+/// The viewer leaves when its time is over, or else at the end of the video.
+async fn view(env: &Env, client: Client, video: VideoId, time_left: Option<Duration>) -> Viewed {
     let viewer = Viewer::new(env.clone(), client, |_, _| {});
     let is_over = Notify::new();
     let playing = async {
-        let result = viewer.play(video, None).await;
+        let problem = tokio::select! {
+            biased;
+            () = leave(env, time_left) => None,
+            result = viewer.play(video, None) => result.err(),
+        };
+        viewer.stop();
         is_over.notify_one();
-        result
+        problem
     };
     // It runs beside the player instead of being dropped with it, so no report is cut off.
     let reporting = async {
@@ -128,14 +168,21 @@ async fn view(env: Env, client: Client, video: VideoId) -> Viewed {
             }
         }
     };
-    let (result, reports) = tokio::join!(playing, reporting);
+    let (problem, reports) = tokio::join!(playing, reporting);
     Viewed {
         plays: reports.plays,
         stalls: viewer.stalls(),
         longest_wait: viewer.longest_wait(),
         served: viewer.served(),
-        problem: result.err(),
+        problem,
         unreported: reports.unreported,
+    }
+}
+
+async fn leave(env: &Env, time_left: Option<Duration>) {
+    match time_left {
+        Some(time_left) => env.clock.sleep(time_left).await,
+        None => pending().await,
     }
 }
 
@@ -174,11 +221,11 @@ impl Reports {
 pub fn summary(load: &Load) -> String {
     let viewers = &load.viewers;
     let plays: usize = viewers.iter().map(|viewer| viewer.plays).sum();
-    let mut text = format!(
-        "{} viewers of {}\nsegments played: {plays}\n",
-        viewers.len(),
-        load.video.title
-    );
+    let mut text = format!("{} viewers of {}", viewers.len(), load.video.title);
+    if load.crowd.length.is_some() {
+        text += &format!(", {} at a time", load.crowd.viewers);
+    }
+    text += &format!("\nsegments played: {plays}\n");
     let stalls = viewers.iter().flat_map(|viewer| &viewer.stalls);
     text += &format!("stalls: {}", stalls.clone().count());
     if let Some(longest) = stalls.map(|stall| stall.lasted).max() {

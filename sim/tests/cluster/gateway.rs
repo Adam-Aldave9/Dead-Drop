@@ -111,6 +111,7 @@ impl Gateway {
                 cluster,
                 map,
                 events: None,
+                analytics: None,
             },
             WebPage::default(),
             self.part_size,

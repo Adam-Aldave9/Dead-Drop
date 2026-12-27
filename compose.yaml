@@ -27,6 +27,8 @@ x-environment: &environment
   REEL_DOWN_AFTER: ${REEL_DOWN_AFTER:-20}
   # `report` only logs the chunks that a node no longer needs, and `off` keeps them silently.
   REEL_DELETION: ${REEL_DELETION:-delete}
+  REEL_KAFKA: &kafka kafka:9092
+  REEL_ANALYTICS: analytics:9000
 
 services:
   reeld-1:
@@ -92,6 +94,23 @@ services:
       REEL_METADATA_NODES: *metadata_nodes
     develop: *rebuild
 
+  # Counts who watches what, and proposes which videos are hot. The nodes work without it, too, so
+  # nothing waits for it. Never start a second one.
+  analytics:
+    build: .
+    environment:
+      REEL_COUNT_EVENTS: "true"
+      REEL_METADATA_NODES: *metadata_nodes
+      REEL_KAFKA: *kafka
+      # A window is 10 seconds long. `demo.env` has lower numbers.
+      REEL_HOT_VIEWERS: ${REEL_HOT_VIEWERS:-50}
+      REEL_HOT_WINDOWS: ${REEL_HOT_WINDOWS:-12}
+      REEL_QUIET_VIEWERS: ${REEL_QUIET_VIEWERS:-15}
+      REEL_QUIET_WINDOWS: ${REEL_QUIET_WINDOWS:-90}
+    volumes:
+      - analytics:/var/lib/reel
+    develop: *rebuild
+
   # Carries events between the nodes. They work without it, too, so nothing waits for it.
   kafka:
     image: apache/kafka:4.4.0
@@ -145,4 +164,5 @@ volumes:
   data-3:
   data-4:
   data-5:
+  analytics:
   kafka:

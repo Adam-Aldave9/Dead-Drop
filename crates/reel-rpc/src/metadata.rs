@@ -1,6 +1,5 @@
 use std::{iter, sync::Arc};
 
-use bytes::Bytes;
 use futures_util::{
     StreamExt,
     stream::{self, BoxStream},
@@ -20,9 +19,9 @@ use crate::{
     proto::{
         self, CheckInReply, CheckInRequest, ClusterStatusRequest, GetProcessingReply,
         GetProcessingRequest, GetUploadReply, GetUploadRequest, GetVideoReply, GetVideoRequest,
-        ListVideosPart, ListVideosRequest, LiveListHeader, LiveListPart, LiveListRequest,
-        NewsRequest, ProposeReply, ProposeRequest, Unchanged, list_videos_part, live_list_part,
-        metadata_client::MetadataClient, metadata_server,
+        HotChunks, ListVideosPart, ListVideosRequest, LiveListHeader, LiveListPart,
+        LiveListRequest, NewsRequest, ProposeReply, ProposeRequest, Unchanged, list_videos_part,
+        live_list_part, metadata_client::MetadataClient, metadata_server,
     },
     raft::MAX_MESSAGE_SIZE,
     server::failure,
@@ -189,29 +188,43 @@ impl RemoteMetadata {
     }
 
     async fn live_list(&self, known: Option<LogPosition>) -> Result<Option<LiveList>, RpcError> {
-        let known = known.map(LogPosition::get);
+        let request = LiveListRequest {
+            known: known.map(LogPosition::get),
+            with_hot: true,
+        };
         self.link
-            .call(LiveListRequest { known }, |channel, request| async move {
+            .call(request, |channel, request| async move {
                 let reply = MetadataClient::new(channel).get_live_list(request).await?;
                 let mut parts = reply.into_inner();
                 let first = parts.message().await?.and_then(|part| part.part);
-                let LiveListHeader { version, size } = match first {
+                let LiveListHeader { version, size, hot } = match first {
                     Some(live_list_part::Part::Header(header)) => header,
                     Some(live_list_part::Part::Unchanged(Unchanged {})) => return Ok(None),
                     Some(live_list_part::Part::Data(_)) | None => {
                         return Err(Malformed::Missing("header").into());
                     }
                 };
-                let size = usize::try_from(size).map_err(|_| Malformed::LiveList)?;
-                let chunks =
-                    pieces::join::<_, RpcError>(&mut parts, size, |part| match part.part {
+                let sizes = iter::once(size).chain(hot.iter().map(|video| video.size));
+                let sizes: Option<Vec<_>> = sizes.map(|size| usize::try_from(size).ok()).collect();
+                let sizes = sizes.ok_or(Malformed::LiveList)?;
+                let mut all = sizes.iter();
+                let total = all.try_fold(0_usize, |total, size| total.checked_add(*size));
+                let total = total.ok_or(Malformed::LiveList)?;
+                let joined =
+                    pieces::join::<_, RpcError>(&mut parts, total, |part| match part.part {
                         Some(live_list_part::Part::Data(data)) => Some(data),
                         Some(
                             live_list_part::Part::Header(_) | live_list_part::Part::Unchanged(_),
                         )
                         | None => None,
                     });
-                let list = LiveList::from_bytes(LogPosition::new(version), chunks.await?);
+                let mut rest = joined.await?;
+                let mut lists = sizes.into_iter().map(|size| rest.split_to(size));
+                let chunks = lists.next().unwrap_or_default();
+                let videos = hot.iter().map(|video| video_id(&video.video));
+                let videos = videos.collect::<Result<Vec<_>, _>>()?;
+                let hot = videos.into_iter().zip(lists).collect();
+                let list = LiveList::from_bytes(LogPosition::new(version), chunks, hot);
                 Ok(Some(list.ok_or(Malformed::LiveList)?))
             })
             .await
@@ -399,22 +412,55 @@ impl metadata_server::Metadata for MetadataService {
         &self,
         request: Request<LiveListRequest>,
     ) -> Result<Response<Self::GetLiveListStream>, Status> {
-        let known = request.into_inner().known.map(LogPosition::new);
-        let list = self.live_lists.live_list(known).await;
-        let (first, chunks) = match list.map_err(|error| failure(&error))? {
-            Some(list) => {
-                let chunks = list.as_bytes().clone();
-                let header = LiveListHeader {
-                    version: list.version().get(),
-                    size: chunks.len() as u64,
-                };
-                (live_list_part::Part::Header(header), chunks)
-            }
-            None => (live_list_part::Part::Unchanged(Unchanged {}), Bytes::new()),
-        };
-        let parts = iter::once(first)
-            .chain(pieces::split(chunks).map(live_list_part::Part::Data))
+        let LiveListRequest { known, with_hot } = request.into_inner();
+        let list = self.live_lists.live_list(known.map(LogPosition::new)).await;
+        let list = list.map_err(|error| failure(&error))?;
+        let parts = parts_of(list.as_ref(), with_hot)
+            .into_iter()
             .map(|part| Ok(LiveListPart { part: Some(part) }));
         Ok(Response::new(stream::iter(parts).boxed()))
+    }
+}
+
+/// An older node would refuse a list with more bytes than it expects, so it gets no hot chunks.
+fn parts_of(list: Option<&LiveList>, with_hot: bool) -> Vec<live_list_part::Part> {
+    let Some(list) = list else {
+        return vec![live_list_part::Part::Unchanged(Unchanged {})];
+    };
+    let hot = list.hot_as_bytes().iter().filter(|_| with_hot);
+    let header = LiveListHeader {
+        version: list.version().get(),
+        size: list.as_bytes().len() as u64,
+        hot: hot
+            .clone()
+            .map(|(video, chunks)| HotChunks {
+                video: bytes(video.as_bytes()),
+                size: chunks.len() as u64,
+            })
+            .collect(),
+    };
+    let data = iter::once(list.as_bytes()).chain(hot.map(|(_, chunks)| chunks));
+    let data = data.cloned().flat_map(pieces::split);
+    iter::once(live_list_part::Part::Header(header))
+        .chain(data.map(live_list_part::Part::Data))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use reel_types::ChunkId;
+
+    use super::*;
+
+    #[test]
+    fn an_older_node_gets_the_list_without_the_hot_chunks() {
+        let ids = [1, 2, 3].map(|byte| ChunkId::from_bytes([byte; 32]));
+        let version = LogPosition::new(7);
+        let plain = LiveList::new(version, ids.into());
+        let video = VideoId::from_bytes([4; 16]);
+        let hot = plain.clone().with_hot([(video, vec![ids[1]])].into());
+        assert_eq!(parts_of(Some(&hot), false), parts_of(Some(&plain), true));
+        assert_eq!(parts_of(Some(&plain), true).len(), 2);
+        assert_eq!(parts_of(Some(&hot), true).len(), 3);
     }
 }

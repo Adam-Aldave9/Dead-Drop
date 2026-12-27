@@ -115,7 +115,11 @@ pub(crate) async fn delete(
         | Outcome::JobRequeued
         | Outcome::JobFailed
         | Outcome::LeaseOver
-        | Outcome::OutputRefused => return Err(ApiError::ReusedKey),
+        | Outcome::OutputRefused
+        | Outcome::HeatSet
+        | Outcome::OutdatedWindow
+        | Outcome::HotListFull
+        | Outcome::WindowAhead => return Err(ApiError::ReusedKey),
     }
     info!(video = %video_id, "video deleted");
     Ok(StatusCode::NO_CONTENT)
@@ -146,7 +150,11 @@ pub(crate) async fn process(
         | Outcome::JobRequeued
         | Outcome::JobFailed
         | Outcome::LeaseOver
-        | Outcome::OutputRefused => return Err(ApiError::ReusedKey),
+        | Outcome::OutputRefused
+        | Outcome::HeatSet
+        | Outcome::OutdatedWindow
+        | Outcome::HotListFull
+        | Outcome::WindowAhead => return Err(ApiError::ReusedKey),
     }
     info!(video = %video_id, "processing requested");
     Ok(StatusCode::ACCEPTED)

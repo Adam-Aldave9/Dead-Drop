@@ -1,13 +1,16 @@
+mod heat;
 mod work;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use reel_types::{
-    ClusterMap, Command, Entry, Epoch, Job, JobId, LeaseToken, LogPosition, MapChange, Object,
-    ObjectId, Outcome, Processing, RequestId, Timestamp, Upload, UploadId, Video, VideoId,
+    ClusterMap, Command, Entry, Epoch, Heat, HotList, Job, JobId, LeaseToken, LogPosition,
+    MapChange, Object, ObjectId, Outcome, Processing, RequestId, TimeWindow, Timestamp, Upload,
+    UploadId, Video, VideoId,
 };
 use serde::{Deserialize, Serialize};
 
+use heat::HotVideos;
 use work::Work;
 pub use work::{JobState, Lease, QueuedJob};
 
@@ -22,13 +25,16 @@ pub struct State {
     videos: BTreeMap<VideoId, Arc<Video>>,
     answers: BTreeMap<RequestId, Answer>,
     cluster_map: ClusterMap,
-    /// The last change to a video or to what was made of it. Snapshots from before milestone 3 do
-    /// not have it.
+    /// The last change to a video, to what was made of it or to the hot videos. Snapshots from
+    /// before milestone 3 do not have it.
     #[serde(default)]
     last_video_change: LogPosition,
     /// Snapshots from before milestone 4 do not have it.
     #[serde(default)]
     work: Work,
+    /// Snapshots from before milestone 5 do not have it.
+    #[serde(default)]
+    heat: HotVideos,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +118,11 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             Outcome::JobsRenewed
         }
         Command::UpdateClusterMap { epoch, change } => state.update_cluster_map(epoch, change),
+        Command::SetHot {
+            video_id,
+            heat,
+            window,
+        } => state.set_hot(position, video_id, heat, window),
     };
     let answer = Answer {
         outcome: outcome.clone(),
@@ -201,6 +212,16 @@ impl State {
         self.last_video_change
     }
 
+    pub fn hot_list(&self) -> HotList {
+        self.heat.list()
+    }
+
+    /// What was made of each hot video. `None` if its processing has not started.
+    pub fn hot_processing(&self) -> BTreeMap<VideoId, Option<Arc<Processing>>> {
+        let hot = self.heat.hot();
+        hot.map(|id| (id, self.processing(id))).collect()
+    }
+
     #[cfg(feature = "sim")]
     pub(crate) fn forget_answer(&mut self, request_id: RequestId) {
         self.answers.remove(&request_id);
@@ -266,6 +287,7 @@ impl State {
         if !self.is_used(video.original.id()) {
             self.work.forget(video.original.id());
         }
+        self.heat.forget(position, id);
         self.last_video_change = position;
         Outcome::VideoDeleted(id)
     }
@@ -283,6 +305,26 @@ impl State {
             self.last_video_change = position;
         }
         Outcome::ProcessingStarted
+    }
+
+    /// Raises the version of the list of live chunks if a video turns hot or cool. No node would
+    /// otherwise learn how many copies its chunks need.
+    fn set_hot(
+        &mut self,
+        position: LogPosition,
+        video: VideoId,
+        heat: Heat,
+        window: TimeWindow,
+    ) -> Outcome {
+        if !self.videos.contains_key(&video) {
+            return Outcome::NoSuchVideo;
+        }
+        let before = self.heat.version();
+        let outcome = self.heat.set(position, video, heat, window);
+        if self.heat.version() != before {
+            self.last_video_change = position;
+        }
+        outcome
     }
 
     fn is_used(&self, original: ObjectId) -> bool {

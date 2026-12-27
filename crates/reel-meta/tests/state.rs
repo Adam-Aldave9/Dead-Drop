@@ -8,10 +8,10 @@ use std::time::Duration;
 use proptest::prelude::*;
 use reel_meta::State;
 use reel_types::{
-    ChunkId, Command, CommandSet, Encoded, Entry, Epoch, FailureDomain, InstanceId, Job, JobId,
-    JobOutput, LeaseToken, LogPosition, MapChange, Node, NodeId, NodeState, Object, ObjectId,
-    Outcome, RequestId, RequeueReason, Segment, Task, Timestamp, ToolVersion, Upload, UploadId,
-    VideoId, WorkerId,
+    ChunkId, Command, CommandSet, Encoded, Entry, Epoch, FailureDomain, Heat, HotList, InstanceId,
+    Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node, NodeId, NodeState, Object,
+    ObjectId, Outcome, RequestId, RequeueReason, Segment, Task, TimeWindow, Timestamp, ToolVersion,
+    Upload, UploadId, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -134,6 +134,18 @@ fn requeue(video: u8, token: u64, reason: RequeueReason) -> Command {
     }
 }
 
+fn set_hot(video: u8, heat: Heat, window: u64) -> Command {
+    Command::SetHot {
+        video_id: video_id(video),
+        heat,
+        window: TimeWindow::new(window),
+    }
+}
+
+fn heats() -> impl Strategy<Value = Heat> {
+    prop_oneof![Just(Heat::Hot), Just(Heat::Cool)]
+}
+
 fn times() -> impl Strategy<Value = Timestamp> {
     prop_oneof![
         8 => (0..48_u32).prop_map(at),
@@ -152,6 +164,8 @@ fn logs() -> impl Strategy<Value = Vec<Entry>> {
         (0..10_u8, times()).prop_map(|(video, deadline)| grant(video, deadline)),
         (0..10_u8, 0..10_u64).prop_map(|(video, token)| complete(video, token)),
         (0..10_u8, 0..10_u64).prop_map(|(video, token)| requeue(video, token, RequeueReason::Lost)),
+        (0..20_u8, heats(), 0..6_u64)
+            .prop_map(|(video, heat, window)| set_hot(video, heat, window)),
         (0..6_u64, 0..4_u64, 0..4_u64)
             .prop_map(|(epoch, number, instance)| set_node(epoch, number, instance)),
     ];
@@ -200,12 +214,20 @@ proptest! {
     fn the_state_knows_where_a_video_last_changed(log in logs()) {
         let (mut state, mut last_change) = (State::default(), LogPosition::default());
         for (position, entry) in positions(&log) {
-            let before = (state.videos(), state.all_processing());
+            let known = |state: &State| {
+                (state.videos(), state.all_processing(), state.hot_list().videos)
+            };
+            let (before, hot_before) = (known(&state), state.hot_list());
             reel_meta::apply(&mut state, position, entry);
-            if (state.videos(), state.all_processing()) != before {
+            if known(&state) != before {
                 last_change = position;
             }
             prop_assert_eq!(state.last_video_change(), last_change);
+            let hot = state.hot_list();
+            let is_same = hot.videos == hot_before.videos;
+            let version = if is_same { hot_before.version } else { position };
+            prop_assert_eq!(hot.version, version);
+            prop_assert!(hot.videos.iter().all(|id| state.video(*id).is_some()));
         }
     }
 
@@ -429,6 +451,11 @@ fn entries_are_still_written_and_read_as_before() {
                 },
             },
         ),
+        entry(
+            7,
+            Timestamp::from_millis(1_800_000_360_000),
+            set_hot(0xb2, Heat::Hot, 180_000_036),
+        ),
     ];
     let written: String = entries
         .iter()
@@ -466,4 +493,5 @@ fn a_log_and_a_snapshot_from_milestone_3_still_load() {
     assert_eq!(state.unprocessed(), None);
     assert!(state.processing(first.id).is_some());
     assert_eq!(state.processing(first.id), state.processing(second.id));
+    assert_eq!(state.hot_list(), HotList::default());
 }

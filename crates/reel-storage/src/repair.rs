@@ -2,19 +2,32 @@
 //! write that it missed, and when it is new. Each round then deletes the copies that other nodes have
 //! taken over, and those that no video uses any more.
 
-use std::{collections::BTreeSet, error::Error, future::ready, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    future::ready,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::{StreamExt, stream};
 use reel_env::Env;
 use reel_rpc::{ClusterChunks, KnownMap};
-use reel_types::{ChunkId, Epoch, GarbageLimits, LiveLists, Missing, NodeId, StoreError};
+use reel_types::{ChunkId, Epoch, GarbageLimits, LiveLists, LogPosition, NodeId, StoreError};
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use crate::{ChunkStore, decide::Decision, known::Known, sweep::sweep};
+use crate::{
+    ChunkStore,
+    decide::Decision,
+    known::Known,
+    lacking::{Lacking, Need},
+    sweep::sweep,
+};
 
-/// A round starts this often, and whenever the cluster map changes. One that has more to fetch
-/// than fits into this time leaves the rest to the next, which looks at the newest list again.
+/// A round starts this often, and whenever the cluster map or the hot list changes. A new hot list
+/// waits for the end of the running round. One that has more to fetch than fits into this time
+/// leaves the rest to the next, which looks at the newest list again.
 const EVERY: Duration = Duration::from_secs(30);
 /// How often a node asks that has just started and has no list yet.
 const UNTIL_FIRST_LIST: Duration = Duration::from_secs(1);
@@ -50,6 +63,7 @@ impl Repair {
         loop {
             let started_at = self.env.clock.instant();
             let started_in = self.map.current().epoch;
+            let hot_since = self.map.hot_list().version;
             self.refresh(&mut known, started_in).await;
             let lasts = if known.is_some() {
                 EVERY
@@ -67,7 +81,16 @@ impl Repair {
             }
             // The map can have changed while this node asked for the list.
             let epoch = started_in;
-            self.end_of(&Round { epoch, ..round }).await;
+            self.pause(&Round { epoch, ..round }, hot_since).await;
+        }
+    }
+
+    /// Only the time between two rounds ends with a new hot list. Whoever sends one after another
+    /// could otherwise keep this node from repairing anything.
+    async fn pause(&self, round: &Round, hot_since: LogPosition) {
+        tokio::select! {
+            () = self.end_of(round) => {}
+            () = self.map.newer_hot_list(hot_since) => {}
         }
     }
 
@@ -115,36 +138,44 @@ impl Repair {
         let Some(missing) = self.missing(known).await else {
             return;
         };
-        let mut left = Missing {
-            copies: missing.len() as u64,
-            lost: 0,
-        };
+        let mut left = Lacking::new(&known.list, &missing);
         if missing.is_empty() {
-            self.store.report_missing(left);
+            self.store.report_lacking(left);
             return;
         }
-        let copies = self.chunks.copies(self.node_id, &missing).await;
+        let ids: Vec<_> = missing.keys().copied().collect();
+        let copies = self.chunks.copies(self.node_id, &ids).await;
+        let copies = missing.into_iter().map(|(id, need)| {
+            let nodes = copies.get(&id).cloned().unwrap_or_default();
+            (id, need, nodes)
+        });
         let (mut found, lost): (Vec<_>, Vec<_>) =
-            copies.into_iter().partition(|(_, nodes)| !nodes.is_empty());
-        found.sort_by_key(|(_, nodes)| nodes.len());
-        left.lost = lost.len() as u64;
-        self.store.report_missing(left);
-        info!(missing = missing.len(), "this node lacks chunks");
-        if !lost.is_empty() {
-            error!(chunks = lost.len(), "no node that answers has these chunks");
+            copies.partition(|(_, _, nodes)| !nodes.is_empty());
+        found.sort_by_key(|(_, need, nodes)| (nodes.len(), *need));
+        // The first three homes count such a chunk as well, so the others need not.
+        let lost = lost.iter().filter(|(_, need, _)| *need == Need::Always);
+        let lost = lost.count();
+        left.missing.lost = lost as u64;
+        self.store.report_lacking(left.clone());
+        info!(missing = ids.len(), "this node lacks chunks");
+        if lost > 0 {
+            error!(chunks = lost, "no node that answers has these chunks");
         }
 
         let mut fetches = stream::iter(found)
             .take_while(|_| ready(self.goes_on(round)))
-            .map(|(id, nodes)| self.fetch(id, nodes))
+            .map(|(id, need, nodes)| async move {
+                let fetched = self.fetch(id, nodes).await;
+                fetched.map(|()| (id, need))
+            })
             .buffer_unordered(FETCHES);
         let mut fetched = 0_usize;
         while let Some(result) = fetches.next().await {
             match result {
-                Ok(()) => {
+                Ok((id, need)) => {
                     fetched += 1;
-                    left.copies = left.copies.saturating_sub(1);
-                    self.store.report_missing(left);
+                    left.fetched(&known.list, id, need);
+                    self.store.report_lacking(left.clone());
                 }
                 Err(Failure::NoSource) => {}
                 // The next chunk would be sent for nothing as well.
@@ -163,13 +194,14 @@ impl Repair {
     }
 
     /// The chunks that belong on this node and are not here, unless the comparison fails.
-    async fn missing(&self, known: &Known) -> Option<Vec<ChunkId>> {
+    async fn missing(&self, known: &Known) -> Option<BTreeMap<ChunkId, Need>> {
         let (store, known) = (self.store.clone(), known.clone());
         let comparing = self.env.blocking(move || {
             let is_missing = |id: &ChunkId| {
                 store.unused_for(*id).is_none() && known.decide(*id, None, None) == Decision::Fetch
             };
-            known.list.chunks().filter(is_missing).collect()
+            let missing = known.list.chunks().filter(is_missing);
+            missing.map(|id| (id, known.need(id))).collect()
         });
         let compared = comparing.await.inspect_err(|error| {
             warn!(%error, "cannot compare the list of live chunks with the disk");

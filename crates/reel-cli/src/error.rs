@@ -57,6 +57,8 @@ pub enum LoadError {
     NoList(#[from] StatusError),
     #[error("no video has the ID or the title {0}")]
     NoSuchVideo(String),
+    #[error("everyone would leave before all viewers have started")]
+    TooShort,
     #[error("a viewer broke off")]
     Lost(#[from] JoinError),
 }

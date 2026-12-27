@@ -79,14 +79,16 @@ impl RaftMetadata {
     async fn news(&self, epoch: Epoch) -> Result<News, RaftMetadataError> {
         self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
         let term = self.leading_term()?;
-        let (map, last_video_change) = self
-            .state
-            .read(|state| (state.cluster_map().clone(), state.last_video_change()));
+        let (map, last_video_change, hot) = self.state.read(|state| {
+            let map = state.cluster_map().clone();
+            (map, state.last_video_change(), state.hot_list())
+        });
         let clock = &*self.env.clock;
         Ok(News {
             suspects: self.attendance.suspects(term, self.node_id, &map, clock),
             newer_map: (map.epoch > epoch).then_some(map),
             last_video_change,
+            hot,
         })
     }
 
@@ -105,12 +107,13 @@ impl RaftMetadata {
         self.raft.ensure_linearizable(ReadPolicy::LeaseRead).await?;
         let term = self.leading_term()?;
         let clock = &*self.env.clock;
-        let (map, workers) = self.state.read(|state| {
+        let (map, hot, workers) = self.state.read(|state| {
             let workers = self.leases.workers(term, state, clock);
-            (state.cluster_map().clone(), workers)
+            (state.cluster_map().clone(), state.hot_list(), workers)
         });
         Ok(ClusterStatus {
             workers,
+            hot_videos: self.attendance.missing_extra(term, &map, &hot, clock),
             ..self.attendance.status(term, self.node_id, &map, clock)
         })
     }

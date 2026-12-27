@@ -10,6 +10,7 @@
 mod counts;
 mod crashes;
 mod disk_checks;
+mod heat;
 mod limits;
 mod moves;
 mod orders;
@@ -42,7 +43,7 @@ use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
 use reel_sim::CrashKind;
 use reel_storage::{ChunkStore, DataDir, Decision, Deletion, DiskCheck, Mistake, Repair};
 use reel_types::{
-    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, GarbageLimits, Homes,
+    ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, GarbageLimits, Homes, HotList,
     InstanceId, LiveList, LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks,
     NodeId, NodeState, Reply, StoreError, Timestamp,
 };
@@ -99,16 +100,13 @@ fn map(epoch: u64, up: &[u64], down: &[u64]) -> ClusterMap {
     }
 }
 
-fn news(map: &ClusterMap) -> News {
-    News {
-        newer_map: Some(map.clone()),
-        ..News::default()
-    }
+fn homes(map: &ClusterMap, id: ChunkId) -> Vec<u64> {
+    homes_of(map, id, Homes::Three)
 }
 
-fn homes(map: &ClusterMap, id: ChunkId) -> Vec<u64> {
+fn homes_of(map: &ClusterMap, id: ChunkId, homes: Homes) -> Vec<u64> {
     let ranked = rank(id, &map.nodes).into_iter();
-    ranked.take(3).map(NodeId::get).collect()
+    ranked.take(homes.count()).map(NodeId::get).collect()
 }
 
 /// Every node asks this one, over no network.
@@ -117,6 +115,13 @@ struct Leader {
     list: Mutex<Option<LiveList>>,
     /// How many milliseconds an answer takes, after the leader has built the list.
     delay: AtomicU64,
+    /// These nodes cannot reach it.
+    cut_off: Mutex<BTreeSet<u64>>,
+}
+
+struct LineToLeader {
+    node: u64,
+    leader: Arc<Leader>,
 }
 
 impl Leader {
@@ -125,6 +130,7 @@ impl Leader {
             clock: Arc::clone(&env.clock),
             list: Mutex::default(),
             delay: AtomicU64::default(),
+            cut_off: Mutex::default(),
         }
     }
 
@@ -143,13 +149,16 @@ impl Leader {
     }
 }
 
-impl LiveLists for Leader {
+impl LiveLists for LineToLeader {
     fn live_list(&self, known: Option<LogPosition>) -> Reply<'_, Option<LiveList>> {
-        let list = self.list.lock().unwrap().clone();
-        let delay = Duration::from_millis(self.delay.load(Ordering::Relaxed));
+        let leader = &self.leader;
+        let is_cut_off = leader.cut_off.lock().unwrap().contains(&self.node);
+        let list = leader.list.lock().unwrap().clone();
+        let list = list.filter(|_| !is_cut_off);
+        let delay = Duration::from_millis(leader.delay.load(Ordering::Relaxed));
         Box::pin(async move {
             if !delay.is_zero() {
-                self.clock.sleep(delay).await;
+                leader.clock.sleep(delay).await;
             }
             let list = list.ok_or_else(|| StoreError::Unavailable("there is no leader".into()))?;
             Ok((known != Some(list.version())).then_some(list))
@@ -254,6 +263,7 @@ struct Node {
     first_age: Duration,
     /// Learned at every start.
     newest_map: RefCell<ClusterMap>,
+    hot_list: RefCell<HotList>,
     /// Otherwise it only learns maps from other nodes.
     hears_the_leader: Cell<bool>,
     leader: Arc<Leader>,
@@ -330,7 +340,10 @@ impl Node {
             env: storage_env,
             node_id: NodeId::new(self.number),
             store: store.clone(),
-            live_lists: Arc::clone(&self.leader) as Arc<_>,
+            live_lists: Arc::new(LineToLeader {
+                node: self.number,
+                leader: Arc::clone(&self.leader),
+            }),
             chunks: Arc::new(ClusterChunks::new(self.env.clone(), Arc::clone(&map))),
             map: Arc::clone(&map),
             limits: self.sweeping.limits,
@@ -352,7 +365,11 @@ impl Node {
     fn tell(&self, known: &KnownMap) {
         let map = self.newest_map.borrow().clone();
         if self.hears_the_leader.get() {
-            known.hear(news(&map));
+            known.hear(News {
+                newer_map: Some(map),
+                hot: self.hot_list.borrow().clone(),
+                ..News::default()
+            });
         } else {
             known.learn(map);
         }
@@ -541,6 +558,7 @@ impl Setup {
                 first_chunks: RefCell::new(first_chunks),
                 first_age: self.age,
                 newest_map: RefCell::new(self.map.clone()),
+                hot_list: RefCell::default(),
                 hears_the_leader: Cell::new(true),
                 leader: Arc::clone(&leader),
                 log: Arc::clone(&log),
@@ -655,8 +673,23 @@ impl Script {
 
     /// Whether these nodes have exactly the chunks that they are homes of.
     fn only_homes_have(&self, on: &[u64], map: &ClusterMap) -> bool {
+        self.only_homes_have_while_hot(on, map, &BTreeSet::new())
+    }
+
+    /// The hot chunks have five homes.
+    fn only_homes_have_while_hot(
+        &self,
+        on: &[u64],
+        map: &ClusterMap,
+        hot: &BTreeSet<ChunkId>,
+    ) -> bool {
         self.chunks.iter().all(|id| {
-            let homes = homes(map, *id);
+            let count = if hot.contains(id) {
+                Homes::Five
+            } else {
+                Homes::Three
+            };
+            let homes = homes_of(map, *id, count);
             let mut on = on.iter();
             on.all(|node| self.node(*node).has(*id) == homes.contains(node))
         })

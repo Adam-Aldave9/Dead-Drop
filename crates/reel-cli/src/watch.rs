@@ -115,6 +115,12 @@ impl<F: Fn(&str, &Bytes)> Viewer<F> {
         self.playhead().news(is_leaving, now)
     }
 
+    /// Call this when nobody watches any longer. Otherwise the video would play on.
+    pub(crate) fn stop(&self) {
+        let now = self.env.clock.instant();
+        self.playhead().stop(now);
+    }
+
     pub(crate) fn client(&self) -> &Client {
         &self.client
     }
@@ -196,7 +202,8 @@ fn starts(segments: &[Segment]) -> Vec<Duration> {
 #[derive(Default)]
 struct Playhead {
     position: Duration,
-    /// When it was there. Empty until every track has begun, because only then a player starts.
+    /// When it was there. Empty until every track has begun, because only then a player starts, and
+    /// after the viewer has stopped.
     seen: Option<Instant>,
     /// How far each track can be played. A track that is complete no longer holds up the others.
     playable: Vec<Duration>,
@@ -233,6 +240,11 @@ impl Playhead {
             }
         }
         self.position
+    }
+
+    fn stop(&mut self, now: Instant) {
+        self.position(now);
+        self.seen = None;
     }
 
     fn arrived(&mut self, track: usize, end: Duration, now: Instant) {

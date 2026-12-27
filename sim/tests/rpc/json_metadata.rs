@@ -66,6 +66,15 @@ impl Metadata for JsonMetadata {
                 object,
             },
             Change::DeleteVideo { video_id } => Command::DeleteVideo { video_id },
+            Change::SetHot {
+                video_id,
+                heat,
+                window,
+            } => Command::SetHot {
+                video_id,
+                heat,
+                window,
+            },
             Change::StartProcessing { video_id } => {
                 let Some(video) = self.state.lock().unwrap().video(video_id) else {
                     return Box::pin(async { Ok(Outcome::NoSuchVideo) });

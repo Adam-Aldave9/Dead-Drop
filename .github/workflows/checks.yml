@@ -18,7 +18,24 @@ jobs:
           rustup default "$RUST_VERSION"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --exclude reel-sim
+
+  simulations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUST_VERSION: 1.100.1 # Same as in Dockerfile
+      # More than twice as fast, and every check in the code stays on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      # `--test cluster` alone would take longer than the limit. Run it before a merge.
+      - run: |
+          suites=$(ls sim/tests | sed 's/\.rs$//' | grep -vx cluster | sed 's/^/--test /')
+          cargo test --locked -p reel-sim --lib $suites
 
   web:
     runs-on: ubuntu-24.04

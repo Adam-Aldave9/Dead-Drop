@@ -9,12 +9,13 @@
 #   deploy/test-worker-kills.sh talk.mp4
 #
 # SECONDS_BETWEEN and a short file make it shorter for a first try. MINUTES is the longest time for
-# each of the two runs, and GATEWAY is the node that it asks.
+# each of the two runs, GATEWAY is the node that it asks, and ADMIN is the admin port of one.
 set -euo pipefail
 
 export MINUTES=${MINUTES:-30}
 readonly SECONDS_BETWEEN=${SECONDS_BETWEEN:-10}
 readonly GATEWAY=${GATEWAY:-http://127.0.0.1:8081}
+readonly ADMIN=${ADMIN:-http://127.0.0.1:8091}
 
 stop() {
   echo "$*" >&2
@@ -54,7 +55,7 @@ upload() {
 }
 
 delete_video() {
-  fetch --request DELETE "$url" && url=
+  fetch --request DELETE "$ADMIN/v1/videos/${link##*/}" && url=
 }
 
 clean_up() {

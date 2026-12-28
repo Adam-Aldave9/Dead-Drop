@@ -26,7 +26,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use turmoil::{Sim, hold, release, sim_elapsed};
 
 use crate::{
-    GATEWAY, NO_LIMIT, NODES, PART, builder,
+    GATEWAY, NO_LIMIT, NODES, PART, PORT, builder,
     client::{Client, commit, mp4, original},
     file, start_nodes,
     watched::{Exchanges, WatchedNetwork},
@@ -59,7 +59,7 @@ impl Cli {
             network: env.network,
             exchanges: Arc::clone(&exchanges),
         });
-        let gateways = gateways.iter().map(|node| format!("http://{node}:8080"));
+        let gateways = gateways.iter().map(|node| format!("http://{node}:{PORT}"));
         Self {
             env,
             exchanges,
@@ -586,7 +586,7 @@ fn an_upload_goes_on_when_the_network_is_back_in_time() {
 
 async fn listen() -> Box<dyn Listener> {
     let env = Env::simulated(1, SimDisk::new());
-    let address = (Ipv4Addr::UNSPECIFIED, 8080).into();
+    let address = (Ipv4Addr::UNSPECIFIED, PORT).into();
     env.network.listen(address).await.unwrap()
 }
 

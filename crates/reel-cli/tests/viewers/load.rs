@@ -29,6 +29,7 @@ fn talk() -> BTreeMap<String, Bytes> {
             created_at: Timestamp::from_millis(0),
         },
         processing: None,
+        yours: None,
     };
     let details = serde_json::to_vec(&details).unwrap();
     let mut files = files(Some(SEGMENT));

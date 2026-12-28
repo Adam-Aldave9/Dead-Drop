@@ -38,7 +38,7 @@ async fn node(status: &str, body: &str) -> (String, JoinHandle<()>) {
 
 fn cluster_status(gateways: &[&str], stdout: Stdio) -> Output {
     Command::new(env!("CARGO_BIN_EXE_reel"))
-        .args(["cluster", "status", "--gateway", &gateways.join(",")])
+        .args(["cluster", "status", "--admin", &gateways.join(",")])
         .stdout(stdout)
         .output()
         .unwrap()

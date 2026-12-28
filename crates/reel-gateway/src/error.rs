@@ -35,6 +35,12 @@ pub(crate) enum ApiError {
     ReusedKey,
     #[error("Reel-Session must be 32 lower-case hex digits")]
     InvalidSession,
+    #[error("Reel-Owner-Key must be 32 lower-case hex digits")]
+    InvalidOwnerKey,
+    #[error("only whoever uploaded this video can do this")]
+    NotTheUploader,
+    #[error("this port cannot be used with a domain name")]
+    DomainName,
     #[error("the upload is unknown or has expired")]
     NoSuchUpload,
     #[error("there is no such video")]
@@ -91,9 +97,12 @@ impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Malformed { status, .. } => *status,
-            Self::InvalidKey | Self::InvalidSession | Self::CutOff(_) | Self::EmptyPart => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::InvalidKey
+            | Self::InvalidSession
+            | Self::InvalidOwnerKey
+            | Self::CutOff(_)
+            | Self::EmptyPart => StatusCode::BAD_REQUEST,
+            Self::NotTheUploader | Self::DomainName => StatusCode::FORBIDDEN,
             Self::NoSuchAddress
             | Self::NoSuchUpload
             | Self::NoSuchVideo

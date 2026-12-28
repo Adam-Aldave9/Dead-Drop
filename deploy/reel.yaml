@@ -1,5 +1,8 @@
-# Five nodes, two gateways, two workers, Kafka and an analytics node. Reel has no user accounts, so
-# keep port 8080 on a private network.
+# Five nodes, two gateways, two workers, Kafka and an analytics node. Anyone who reaches port 8080
+# can upload, so keep it on a private network. The admin page has no port here, because only the pod
+# itself may reach it:
+#
+#   kubectl --context rancher-desktop -n reel port-forward deploy/gateway 8090
 apiVersion: v1
 kind: Namespace
 metadata:

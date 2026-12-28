@@ -15,7 +15,7 @@ use axum::{
 use hyper::body::Bytes;
 use reel_env::{Disk, EntryKind, Env, JobLost};
 
-use crate::{FOR_GOOD, Gateway, error::ApiError};
+use crate::{FOR_GOOD, Gateway, error::ApiError, port::Port};
 
 /// Every page is this file, and looks at its own address to find out what to show.
 const START: &str = "/index.html";
@@ -106,6 +106,7 @@ pub(crate) async fn show(
     address: Uri,
 ) -> Result<Response, ApiError> {
     let path = match address.path() {
+        ADMIN if gateway.port == Port::Public => return Err(ApiError::NoSuchAddress),
         "/" | ADMIN => START,
         path if path.starts_with(VIDEOS) => START,
         path => path,

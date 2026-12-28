@@ -106,9 +106,14 @@ struct Args {
     #[arg(long, env = "REEL_ANALYTICS", value_name = "HOST:PORT")]
     analytics: Option<String>,
 
-    /// Address to serve HTTP on. Reel has no user accounts, so keep it private.
+    /// Address to serve HTTP on. Anyone who reaches it can upload, so keep it private.
     #[arg(long, env = "REEL_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
+
+    /// Address of the admin page. It lists and deletes every video and has no password, so nobody
+    /// but you may reach it.
+    #[arg(long, env = "REEL_ADMIN_LISTEN", default_value = "127.0.0.1:8090")]
+    admin_listen: SocketAddr,
 
     /// Address to serve the other nodes on. They trust each other, so keep it private too.
     #[arg(long, env = "REEL_GRPC_LISTEN", default_value = "127.0.0.1:9000")]
@@ -322,6 +327,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config {
         metadata_nodes,
         listen: args.listen,
+        admin_listen: args.admin_listen,
         storage,
         web_dir: args.web_dir,
         kafka: args.kafka,

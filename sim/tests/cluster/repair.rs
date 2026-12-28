@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 use http_body_util::BodyExt;
-use hyper::{Method, StatusCode, body::Bytes};
+use hyper::{Method, StatusCode};
 use reel_env::{Env, sim::SimDisk};
 use reel_meta::SilenceLimits;
 use reel_placement::rank;
@@ -154,7 +154,7 @@ impl Library {
     pub async fn delete_last(&mut self) -> BTreeSet<ChunkId> {
         let (video, data) = self.videos.pop().unwrap();
         let path = format!("/v1/videos/{}", video.id);
-        let answer = self.putter.send(Method::DELETE, &path, Bytes::new()).await;
+        let answer = self.putter.send_to_admin(Method::DELETE, &path).await;
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
         answer.into_body().collect().await.unwrap();
         chunks_of(&data).collect()
@@ -178,7 +178,7 @@ impl Library {
     /// What the web page of this node shows, once every node that is not Down has counted.
     async fn missing(&mut self, gateway: NodeId) -> Option<Missing> {
         self.putter.gateway = gateway;
-        let answer = self.putter.send(Method::GET, "/v1/cluster", Bytes::new());
+        let answer = self.putter.send_to_admin(Method::GET, "/v1/cluster");
         let body = answer.await.into_body().collect().await.unwrap().to_bytes();
         let status: ClusterStatus = serde_json::from_slice(&body).unwrap();
         let mut homes = status

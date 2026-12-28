@@ -76,6 +76,7 @@ const TIME_AWAY: Duration = Duration::from_secs(3);
 struct Node {
     process: Child,
     port: u16,
+    admin_port: u16,
     /// Kept open, because the node goes on logging.
     log: BufReader<ChildStdout>,
 }
@@ -174,7 +175,8 @@ async fn free_address() -> SocketAddr {
 fn reeld(node_id: &str, metadata_nodes: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_reeld"));
     command
-        .args(["--listen", "127.0.0.1:0", "--capacity", "2000000000"])
+        .args(["--listen", "127.0.0.1:0", "--admin-listen", "127.0.0.1:0"])
+        .args(["--capacity", "2000000000"])
         .args(["--node-id", node_id, "--metadata-nodes", metadata_nodes])
         .env_remove("RUST_LOG");
     command
@@ -184,16 +186,33 @@ impl Node {
     fn start(mut command: Command) -> Self {
         let mut process = command.stdout(Stdio::piped()).spawn().unwrap();
         let mut log = BufReader::new(process.stdout.take().unwrap());
-        let port = log
-            .by_ref()
-            .lines()
-            .find_map(|line| {
+        let mut port_after = |text: &str| {
+            let mut lines = log.by_ref().lines();
+            let port = lines.find_map(|line| {
                 let line = line.unwrap();
-                let (_, port) = line.split_once("listening address=127.0.0.1:")?;
+                let (_, port) = line.split_once(text)?;
                 Some(port.parse().unwrap())
-            })
-            .unwrap();
-        Self { process, port, log }
+            });
+            port.unwrap()
+        };
+        let admin_port = port_after("listening for the admin address=127.0.0.1:");
+        let port = port_after("listening address=127.0.0.1:");
+        Self {
+            process,
+            port,
+            admin_port,
+            log,
+        }
+    }
+
+    fn public(&self) -> Site {
+        Site { port: self.port }
+    }
+
+    fn admin(&self) -> Site {
+        Site {
+            port: self.admin_port,
+        }
     }
 
     /// Waits until this node finds a leader and at least three nodes are on the map.
@@ -201,7 +220,7 @@ impl Node {
         let env = Env::real();
         let waiting = async {
             loop {
-                let (_, body) = self.send(Method::GET, "/v1/cluster", "").await;
+                let body = self.admin().body("/v1/cluster").await;
                 let status: ClusterStatus = serde_json::from_slice(&body).unwrap();
                 if status.leader.is_some() && status.nodes.len() >= NODES {
                     return status;
@@ -257,6 +276,42 @@ impl Node {
         (self.process.wait().unwrap(), log)
     }
 
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: impl Into<Bytes>,
+    ) -> (StatusCode, Bytes) {
+        self.public().send(method, path, body).await
+    }
+
+    async fn body(&self, path: &str) -> Bytes {
+        self.public().body(path).await
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: impl Into<Bytes>,
+    ) -> (Response<Incoming>, JoinHandle<hyper::Result<()>>) {
+        self.public().exchange(method, path, body).await
+    }
+
+    async fn exchange_request(
+        &self,
+        request: Request<Full<Bytes>>,
+    ) -> (Response<Incoming>, JoinHandle<hyper::Result<()>>) {
+        self.public().exchange_request(request).await
+    }
+}
+
+/// One of the two ports of a node.
+struct Site {
+    port: u16,
+}
+
+impl Site {
     /// Asks again while the node cannot answer yet, as every client has to. A node hears of a new
     /// cluster map up to a second after the leader.
     async fn send(
@@ -461,7 +516,7 @@ async fn a_node_deletes_the_chunks_of_a_deleted_video_unless_it_is_told_to_keep_
         nodes[2].wait_for_chunks(node, 2).await;
     }
     let deleted = format!("/v1/videos/{}", videos[0]);
-    let (status, _) = nodes[2].send(Method::DELETE, &deleted, "").await;
+    let (status, _) = nodes[2].admin().send(Method::DELETE, &deleted, "").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let other = nodes.pop().unwrap();
@@ -604,7 +659,8 @@ fn settings_that_do_not_fit_together_are_refused() {
         ),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reeld"));
-        command.args(["--listen", "127.0.0.1:0", "--grpc-listen", "127.0.0.1:0"]);
+        command.args(["--listen", "127.0.0.1:0", "--admin-listen", "127.0.0.1:0"]);
+        command.args(["--grpc-listen", "127.0.0.1:0"]);
         command.args(["--metadata-nodes", "1=a:1"]).args(settings);
         let output = command.output().unwrap();
         assert!(!output.status.success());
@@ -620,7 +676,7 @@ async fn a_node_without_metadata_and_a_gateway_join_a_cluster() {
     let folder = tempfile::tempdir().unwrap();
     let (fourth, address) = cluster.fourth(folder.path()).await;
     let mut gateway = Command::new(env!("CARGO_BIN_EXE_reeld"));
-    gateway.args(["--listen", "127.0.0.1:0"]);
+    gateway.args(["--listen", "127.0.0.1:0", "--admin-listen", "127.0.0.1:0"]);
     gateway.args(["--metadata-nodes", &cluster.metadata_nodes()]);
     // The container image sets this for every node.
     gateway.env("REEL_DATA_DIR", "/missing");
@@ -630,7 +686,7 @@ async fn a_node_without_metadata_and_a_gateway_join_a_cluster() {
     let env = Env::real();
     let joined = async {
         loop {
-            let (_, body) = gateway.send(Method::GET, "/v1/cluster", "").await;
+            let body = gateway.admin().body("/v1/cluster").await;
             let status: ClusterStatus = serde_json::from_slice(&body).unwrap();
             if let Some(last) = status.nodes.get(NODES) {
                 return (last.address.clone(), status.nodes.len());
@@ -701,7 +757,7 @@ async fn a_node_is_ready_once_it_has_the_current_map() {
     let env = Env::real();
     let alone = async {
         loop {
-            let (_, body) = first.send(Method::GET, "/v1/cluster", "").await;
+            let body = first.admin().body("/v1/cluster").await;
             let cluster: ClusterStatus = serde_json::from_slice(&body).unwrap();
             if cluster.leader.is_none() {
                 return;
@@ -737,7 +793,6 @@ async fn a_node_serves_the_web_page_beside_its_api() {
     for (path, media_type, lifetime, text) in [
         ("/", html, "no-cache", "<h1>Reel</h1>"),
         ("/index.html", html, "no-cache", "<h1>Reel</h1>"),
-        ("/admin", html, "no-cache", "<h1>Reel</h1>"),
         (
             "/f/00112233445566778899aabbccddeeff",
             html,
@@ -769,7 +824,10 @@ async fn a_node_serves_the_web_page_beside_its_api() {
             text
         );
     }
+    let (response, _) = node.admin().exchange(Method::GET, "/admin", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
     for (method, path, expected) in [
+        (Method::GET, "/admin", StatusCode::NOT_FOUND),
         (Method::HEAD, "/", StatusCode::OK),
         (Method::POST, "/", StatusCode::METHOD_NOT_ALLOWED),
         (Method::DELETE, "/f/1", StatusCode::METHOD_NOT_ALLOWED),
@@ -857,6 +915,7 @@ async fn a_worker_that_is_told_to_stop_gives_its_job_to_the_next_one() {
     let slow = Node {
         process: slow,
         port: 0,
+        admin_port: 0,
         log,
     };
     let nodes = cluster.start_all().await;
@@ -957,7 +1016,8 @@ async fn an_analytics_node_answers_gateways_even_without_kafka() {
         assert_eq!(ready, StatusCode::OK);
     }
     let ask = async |path: &str| {
-        let (response, _connection) = nodes[1].exchange(Method::GET, path, "").await;
+        let admin = nodes[1].admin();
+        let (response, _connection) = admin.exchange(Method::GET, path, "").await;
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8(body.to_vec()).unwrap())
@@ -978,6 +1038,7 @@ async fn an_analytics_node_answers_gateways_even_without_kafka() {
     let counting = Node {
         process,
         port: 0,
+        admin_port: 0,
         log,
     };
     let answered = async {
@@ -1200,7 +1261,7 @@ async fn one_viewer_makes_a_video_hot_and_counts_as_one_even_after_a_kill() {
     };
     let node = &streaming.nodes[0];
     let is_hot = async || {
-        let status = node.body("/v1/cluster").await;
+        let status = node.admin().body("/v1/cluster").await;
         let status: ClusterStatus = serde_json::from_slice(&status).unwrap();
         status.hot_videos.contains_key(&video)
     };
@@ -1220,7 +1281,7 @@ async fn one_viewer_makes_a_video_hot_and_counts_as_one_even_after_a_kill() {
         assert!(waited.is_ok(), "{:?}, not {plays:?}", counted().await);
     };
     let viewers = async || {
-        let viewers = node.body("/v1/cluster/viewers").await;
+        let viewers = node.admin().body("/v1/cluster/viewers").await;
         serde_json::from_slice::<HotVideoViewers>(&viewers).unwrap()
     };
     let one = HotVideoViewers {
@@ -1318,7 +1379,7 @@ async fn every_change_reaches_kafka_and_the_timeline_whoever_dies() {
     };
     let delete = async |node: &Node, video: VideoId| {
         let path = format!("/v1/videos/{video}");
-        let (deleted, _) = node.send(Method::DELETE, &path, "").await;
+        let (deleted, _) = node.admin().send(Method::DELETE, &path, "").await;
         assert!(deleted.is_success(), "{deleted}");
     };
     let leader = async |node: &Node| {
@@ -1420,7 +1481,7 @@ async fn every_change_reaches_kafka_and_the_timeline_whoever_dies() {
     let happened: Vec<_> = changes.iter().map(|event| event.change).collect();
     assert_eq!(happened, expected);
 
-    let timeline = nodes[0].body("/v1/cluster/events").await;
+    let timeline = nodes[0].admin().body("/v1/cluster/events").await;
     let timeline: Timeline = serde_json::from_slice(&timeline).unwrap();
     let changes = changes.into_iter().map(|event| TimelineEvent {
         at: event.at,

@@ -6,7 +6,7 @@ use reel_types::{
     Reply, StoreError, Timestamp, VideoId,
 };
 
-use crate::library::{Answer, NEW, TALK, UNKNOWN, send, send_to};
+use crate::library::{Answer, NEW, TALK, UNKNOWN, send_to_admin};
 
 const VIEWERS: &str = "/v1/cluster/viewers";
 const TIMELINE: &str = "/v1/cluster/events";
@@ -82,7 +82,7 @@ async fn ask(counted: Counted, hot: &[VideoId], path: &str) -> Answer {
             ..News::default()
         });
     };
-    send_to(add, request(path)).await
+    send_to_admin(add, request(path)).await
 }
 
 #[tokio::test]
@@ -124,7 +124,7 @@ async fn the_timeline_starts_with_the_oldest_event() {
 async fn without_counts_there_is_no_answer_but_a_reason() {
     let clock = Env::real().clock;
     for path in [VIEWERS, TIMELINE, &replays(TALK)] {
-        let answer = send(request(path)).await;
+        let answer = send_to_admin(|_| {}, request(path)).await;
         answer.assert_refused(503, "has no analytics node");
         for (counted, reason, seconds) in [
             (Counted::TooLittle, "no current numbers", 0),

@@ -62,8 +62,15 @@ enum Command {
 enum ClusterCommand {
     /// Show which node leads, which nodes respond, and what each one stores.
     Status {
-        #[command(flatten)]
-        server: Server,
+        /// Admin address of a Reel node, or of several with commas between them. When one fails,
+        /// the next one takes over.
+        #[arg(
+            long,
+            env = "REEL_ADMIN",
+            default_value = "http://127.0.0.1:8090",
+            value_name = "URL"
+        )]
+        admin: Gateways,
     },
 }
 
@@ -98,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
             };
             load(video.id, crowd, server.gateway).await
         }
-        Command::Cluster(ClusterCommand::Status { server }) => status(server.gateway).await,
+        Command::Cluster(ClusterCommand::Status { admin }) => status(admin).await,
     }
 }
 

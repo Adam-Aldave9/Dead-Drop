@@ -156,7 +156,7 @@ fn an_idle_node_stops_at_once_and_a_leader_hands_over_first() {
 }
 
 #[test]
-fn open_streams_get_10_seconds_to_finish() {
+fn open_streams_on_both_ports_share_10_seconds_to_finish() {
     let mut sim = builder(1).tcp_capacity(TINY_BUFFERS).build();
     let [node, ..] = start_stoppable_nodes(&mut sim);
     let client = Client::new();
@@ -164,15 +164,24 @@ fn open_streams_get_10_seconds_to_finish() {
         client.ready().await;
         let data = file(LARGE_VIDEO);
         let video = client.upload("Video", &data).await;
-        let play = || client.start(request(Method::GET, &original(video.id), ""));
-        let slow = play().await;
-        let _never_read = play().await;
+        let (whole, admin) = (
+            request(Method::GET, &original(video.id), ""),
+            client.admin(),
+        );
+        let mut slow = Vec::new();
+        let mut never_read = Vec::new();
+        for port in [&client, &admin] {
+            slow.push(port.start(whole.clone()).await);
+            never_read.push(port.start(whole.clone()).await);
+        }
 
         let start = turmoil::sim_elapsed().unwrap();
         node.stop.notify_one();
         client.wait(5).await;
-        assert!(!client.can_connect().await);
-        assert!(slow.collect().await.unwrap().to_bytes() == data);
+        assert!(!client.can_connect().await && !admin.can_connect().await);
+        for slow in slow {
+            assert!(slow.collect().await.unwrap().to_bytes() == data);
+        }
         assert_eq!(node.ended.get(), None);
         client.wait(10).await;
         let end = node.ended.get().unwrap();

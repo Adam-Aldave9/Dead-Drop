@@ -32,7 +32,7 @@ use turmoil::Sim;
 
 use crate::{
     faults::{self, Crash, Event, Fault},
-    gateway::{HTTP_PORT, PART, Proposals},
+    gateway::{ADMIN_PORT, HTTP_PORT, PART, Proposals},
     nodes::{Cluster, FIVE, NODES, Node, Running, host},
     repair::{all_homes_have, chunks_of, extra_copies},
     run_log::{RunLog, Sent},
@@ -97,6 +97,11 @@ impl Putter {
         self.try_send(method, path, body).await.unwrap()
     }
 
+    pub async fn send_to_admin(&self, method: Method, path: &str) -> Response<Incoming> {
+        let answer = self.try_send_to(ADMIN_PORT, method, path, Bytes::new());
+        answer.await.unwrap()
+    }
+
     /// `None` if the node does not answer.
     pub async fn try_send(
         &self,
@@ -104,8 +109,18 @@ impl Putter {
         path: &str,
         body: Bytes,
     ) -> Option<Response<Incoming>> {
+        self.try_send_to(HTTP_PORT, method, path, body).await
+    }
+
+    async fn try_send_to(
+        &self,
+        port: u16,
+        method: Method,
+        path: &str,
+        body: Bytes,
+    ) -> Option<Response<Incoming>> {
         let host = host(self.gateway);
-        let connected = self.env.network.connect(&host, HTTP_PORT).await;
+        let connected = self.env.network.connect(&host, port).await;
         let stream = TokioIo::new(connected.ok()?);
         let (mut sender, connection) = http1::handshake(stream).await.ok()?;
         tokio::spawn(connection);

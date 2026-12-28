@@ -14,6 +14,8 @@ pub const SESSION_HEADER: &str = "reel-session";
 /// Names the node that had the chunk, on every segment and init segment. A browser keeps them for
 /// good, so there it can be the node of an earlier request.
 pub const NODE_HEADER: &str = "reel-node";
+/// Has the [`OwnerKey`](crate::OwnerKey) of whoever uploads a video, or wants to change it later.
+pub const OWNER_HEADER: &str = "reel-owner-key";
 /// A [`PlaybackReport`] with more events is refused.
 pub const MOST_REPORTED_EVENTS: usize = 100;
 
@@ -63,6 +65,9 @@ pub struct VideoDetails {
     pub video: VideoInfo,
     /// Empty if the gateway cannot find out right now.
     pub processing: Option<ProcessingStatus>,
+    /// Whether the key of the request is that of the uploader. Empty if it had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yours: Option<bool>,
 }
 
 /// How far a video is on its way to being streamed.
@@ -393,6 +398,7 @@ mod tests {
                 jobs: Some(6),
                 problem: Some("no sound".into()),
             }),
+            yours: Some(true),
         };
         let expected = json!({
             "id": id,
@@ -407,6 +413,7 @@ mod tests {
                 "jobs": 6,
                 "problem": "no sound",
             },
+            "yours": true,
         });
         let json = serde_json::to_value(&details).unwrap();
         assert_eq!(json, expected);

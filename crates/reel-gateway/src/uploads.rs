@@ -9,7 +9,7 @@ use axum::{
 use http_body_util::BodyExt;
 use reel_env::Env;
 use reel_types::{
-    Change, ChunkId, MAX_CHUNKS, Object, Outcome, RequestId, UploadId,
+    Change, ChunkId, MAX_CHUNKS, Object, Outcome, OwnerHash, RequestId, UploadId,
     api::{CommitUpload, OpenedUpload, StoredPart, VideoInfo},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -18,6 +18,7 @@ use tracing::{debug, info};
 use crate::{
     BODY_TIME, Gateway,
     error::{ApiError, MAX_TEXT},
+    owner,
 };
 
 pub(crate) async fn open(
@@ -87,6 +88,7 @@ pub(crate) async fn commit(
 ) -> Result<Json<VideoInfo>, ApiError> {
     let Path(upload_id) = path?;
     let request_id = gateway.request_id(&headers)?;
+    let owner = owner::key(&headers)?.map(|key| OwnerHash::of(&key));
     let body = Json::<CommitUpload>::from_request(request, &());
     let Json(commit) = gateway.env.timeout(BODY_TIME, body).await??;
     check_text("title", &commit.title)?;
@@ -98,7 +100,7 @@ pub(crate) async fn commit(
         title: commit.title,
         media_type: commit.media_type,
         object,
-        owner: None,
+        owner,
     };
     let id = match gateway.metadata.propose(request_id, change).await? {
         Outcome::VideoCommitted(id) => id,

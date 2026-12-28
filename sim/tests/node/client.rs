@@ -15,13 +15,14 @@ use reel_types::{
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{GATEWAY, NODES};
+use crate::{ADMIN_PORT, GATEWAY, NODES, PORT};
 
 const POLL: Duration = Duration::from_millis(100);
 
 pub struct Client {
     pub env: Env,
     gateway: &'static str,
+    port: u16,
 }
 
 pub struct Answer {
@@ -100,6 +101,16 @@ impl Client {
         Self {
             env: Env::simulated(2, SimDisk::new()),
             gateway,
+            port: PORT,
+        }
+    }
+
+    /// The same client at the admin port.
+    pub fn admin(&self) -> Self {
+        Self {
+            env: self.env.clone(),
+            gateway: self.gateway,
+            port: ADMIN_PORT,
         }
     }
 
@@ -113,7 +124,7 @@ impl Client {
     }
 
     pub async fn cluster(&self) -> ClusterStatus {
-        self.get("/v1/cluster").await.json()
+        self.admin().get("/v1/cluster").await.json()
     }
 
     /// Which node leads, counted from zero.
@@ -124,11 +135,12 @@ impl Client {
     /// The gateway lists what it has applied, which can be a moment behind the leader.
     pub async fn videos(&self) -> Vec<VideoInfo> {
         self.wait(1).await;
-        self.get("/v1/videos").await.json::<VideoList>().videos
+        let answer = self.admin().get("/v1/videos").await;
+        answer.json::<VideoList>().videos
     }
 
     pub async fn can_connect(&self) -> bool {
-        let connecting = self.env.network.connect(self.gateway, 8080);
+        let connecting = self.env.network.connect(self.gateway, self.port);
         let connected = self.env.timeout(Duration::from_secs(1), connecting).await;
         matches!(connected, Ok(Ok(_)))
     }
@@ -139,7 +151,8 @@ impl Client {
 
     /// Uses a new connection, and leaves the body for the caller to read.
     pub async fn start(&self, request: Request<Full<Bytes>>) -> Response<Incoming> {
-        let stream = self.env.network.connect(self.gateway, 8080).await.unwrap();
+        let connecting = self.env.network.connect(self.gateway, self.port);
+        let stream = connecting.await.unwrap();
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         tokio::spawn(connection);
         sender.send_request(request).await.unwrap()
@@ -185,7 +198,8 @@ impl Client {
 
     /// Sends a part exactly as written, and returns everything that comes back.
     pub async fn store_raw(&self, upload: UploadId, length: &str, body: &str) -> String {
-        let mut stream = self.env.network.connect(self.gateway, 8080).await.unwrap();
+        let connecting = self.env.network.connect(self.gateway, self.port);
+        let mut stream = connecting.await.unwrap();
         let request = format!(
             "PUT /v1/uploads/{upload}/parts/0 HTTP/1.1\r\nhost: {GATEWAY}\r\nconnection: close\r\n{length}\r\n\r\n{body}"
         );

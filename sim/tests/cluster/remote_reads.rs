@@ -3,10 +3,10 @@
 
 use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
-use reel_meta::RemoteGroup;
-use reel_rpc::KnownMap;
-use reel_sim::runs::on_every_core;
-use reel_types::{Change, Metadata, NodeId, NodeState, Outcome, StoreError, Video, VideoId};
+use video_meta::RemoteGroup;
+use video_rpc::KnownMap;
+use video_sim::runs::on_every_core;
+use video_types::{Change, Metadata, NodeId, NodeState, Outcome, StoreError, Video, VideoId};
 
 use crate::{
     lost_nodes::{DOWN, ROUND, SUSPECT, play_five},

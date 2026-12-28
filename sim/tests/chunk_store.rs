@@ -14,12 +14,12 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_env::{
+use video_env::{
     Env,
     sim::{Fault, SimDisk},
 };
-use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
-use reel_types::{ChunkId, NodeChunks, StoreError};
+use video_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
+use video_types::{ChunkId, NodeChunks, StoreError};
 
 const ROOT: &str = "/data";
 const BLOCK: u64 = 512;
@@ -187,7 +187,7 @@ async fn check_after_the_power_cut(env: &Env, case: Case, promised: bool) {
 
 /// Returns whether the case reached its fault.
 fn run(case: Case) -> bool {
-    let mut builder = reel_sim::builder(case.calls);
+    let mut builder = video_sim::builder(case.calls);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
 
@@ -277,7 +277,7 @@ fn a_fault_while_a_chunk_is_sent_again_loses_nothing_that_was_promised() {
 
 #[test]
 fn sending_a_chunk_again_replaces_a_copy_that_cannot_be_read() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let disk = SimDisk::new();
     let env = Env::simulated(1, disk.clone());
     sim.client("node", async move {
@@ -302,7 +302,7 @@ fn sending_a_chunk_again_replaces_a_copy_that_cannot_be_read() {
 
 #[test]
 fn a_write_to_a_full_disk_fails_and_leaves_nothing_behind() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let env = Env::simulated(1, SimDisk::with_capacity(3_000));
     let checked = Rc::new(RefCell::new(Vec::new()));
     let output = Rc::clone(&checked);

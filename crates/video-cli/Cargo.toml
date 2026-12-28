@@ -1,0 +1,30 @@
+[package]
+name = "video-cli"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+description = "Command line for a cluster that stores videos"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "video"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+clap.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+video-env.workspace = true
+video-types.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

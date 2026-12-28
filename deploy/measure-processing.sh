@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Waits until a video is processed, and says how long that took since its upload. Start it right
-# after the upload, with the link that `reel put` prints.
+# after the upload, with the link that `video put` prints.
 #
 # MINUTES is the longest time that it waits.
 set -euo pipefail

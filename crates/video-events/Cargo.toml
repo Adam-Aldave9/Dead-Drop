@@ -1,0 +1,28 @@
+[package]
+name = "video-events"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Adds the log that keeps its events in memory, and changes nothing else.
+sim = []
+
+[dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+rdkafka.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+video-env.workspace = true
+video-types.workspace = true
+
+[dev-dependencies]
+turmoil.workspace = true
+video-env = { workspace = true, features = ["sim"] }
+video-events = { path = ".", features = ["sim"] }
+video-sim.workspace = true

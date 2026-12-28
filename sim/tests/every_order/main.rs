@@ -2,7 +2,7 @@
 //! each node does with it.
 //!
 //! The search with map changes takes minutes, so it only runs when asked:
-//! `cargo test --release -p reel-sim --test every_order -- --ignored --nocapture`
+//! `cargo test --release -p video-sim --test every_order -- --ignored --nocapture`
 
 #![allow(
     clippy::unwrap_used,
@@ -15,7 +15,7 @@ mod search;
 
 use std::{collections::BTreeSet, iter};
 
-use reel_storage::Mistake;
+use video_storage::Mistake;
 
 use crate::{
     model::{Model, NODES, Nodes, contains, name},

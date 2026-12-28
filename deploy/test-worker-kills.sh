@@ -50,7 +50,7 @@ make_unique() {
 }
 
 upload() {
-  link=$("$reel" put --gateway "$GATEWAY" "$work/worker-kills.mp4")
+  link=$("$cli" put --gateway "$GATEWAY" "$work/worker-kills.mp4")
   url=${link/\/f\///v1/videos/}
 }
 
@@ -103,8 +103,8 @@ done
 count=$(workers | wc -l)
 # One worker alone might never have enough time between two kills for the sound.
 ((count >= 2)) || stop "this test needs at least two workers"
-cargo build --quiet --release -p reel-cli
-readonly reel=target/release/reel
+cargo build --quiet --release -p video-cli
+readonly cli=target/release/video
 
 make_unique > "$work/worker-kills.mp4"
 

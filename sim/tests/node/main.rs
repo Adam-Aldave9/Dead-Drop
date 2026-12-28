@@ -1,4 +1,4 @@
-//! Three whole nodes in the simulator: their HTTP API, how they stop and come back, `reel put`,
+//! Three whole nodes in the simulator: their HTTP API, how they stop and come back, `video put`,
 //! crashes at random moments, and videos that play while one node after another is lost.
 
 #![allow(
@@ -27,15 +27,15 @@ use std::{
     time::Duration,
 };
 
-use reel_env::{
+use tracing::subscriber::{NoSubscriber, with_default};
+use turmoil::Sim;
+use video_env::{
     Env,
     sim::{Fault, SimDisk},
 };
-use reel_sim::CrashKind;
-use reel_types::{ChunkId, GarbageLimits, NodeId};
-use reeld::{Config, Deletion, SilenceLimits, StorageConfig};
-use tracing::subscriber::{NoSubscriber, with_default};
-use turmoil::Sim;
+use video_node::{Config, Deletion, SilenceLimits, StorageConfig};
+use video_sim::CrashKind;
+use video_types::{ChunkId, GarbageLimits, NodeId};
 
 use clock::SettableClock;
 
@@ -55,7 +55,7 @@ const LONGEST_DELAY: Duration = Duration::from_millis(20);
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
 fn builder(seed: u64) -> turmoil::Builder {
-    let mut builder = reel_sim::builder(seed);
+    let mut builder = video_sim::builder(seed);
     builder
         .max_message_latency(LONGEST_DELAY)
         .simulation_duration(TEN_MINUTES);
@@ -129,7 +129,7 @@ fn start_nodes(sim: &mut Sim<'_>, capacity: u64, part_size: u32) -> [Machine; 3]
             let env = env.clone();
             async move {
                 create_data_dir(&env);
-                Ok(reeld::run(env, config(node, capacity, part_size), pending()).await?)
+                Ok(video_node::run(env, config(node, capacity, part_size), pending()).await?)
             }
         });
     }

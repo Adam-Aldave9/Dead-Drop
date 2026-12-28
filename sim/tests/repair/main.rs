@@ -34,21 +34,21 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::stream;
-use reel_env::{
+use tokio::time::Instant;
+use turmoil::Sim;
+use video_env::{
     Clock, EntryKind, Env,
     sim::{Fault, SimDisk},
 };
-use reel_placement::rank;
-use reel_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
-use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, DataDir, Decision, Deletion, DiskCheck, Mistake, Repair};
-use reel_types::{
+use video_placement::rank;
+use video_rpc::{ClusterChunks, KnownMap, RemoteChunks, Services};
+use video_sim::CrashKind;
+use video_storage::{ChunkStore, DataDir, Decision, Deletion, DiskCheck, Mistake, Repair};
+use video_types::{
     ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, GarbageLimits, Homes, HotList,
     InstanceId, LiveList, LiveLists, LogPosition, Missing, News, Node as MapNode, NodeChunks,
     NodeId, NodeState, Reply, StoreError, Timestamp,
 };
-use tokio::time::Instant;
-use turmoil::Sim;
 
 const NODES: [u64; 5] = [1, 2, 3, 4, 5];
 const ROOT: &str = "/data";
@@ -355,7 +355,7 @@ impl Node {
         };
         self.running.replace(Some(Running { store, map }));
         tokio::select! {
-            served = reel_rpc::serve(connections, services, pending()) => Ok(served?),
+            served = video_rpc::serve(connections, services, pending()) => Ok(served?),
             never = repair.keep_repairing() => never,
             never = disk_check.keep_checking() => never,
             never = self.keep_meddling() => never,
@@ -526,7 +526,7 @@ impl Setup {
     }
 
     fn play(mut self, test: impl AsyncFnOnce(Rc<Script>) + 'static) {
-        let mut sim = reel_sim::builder(self.seed)
+        let mut sim = video_sim::builder(self.seed)
             .min_message_latency(Duration::ZERO)
             .max_message_latency(self.longest_delay)
             .simulation_duration(Duration::from_secs(600))

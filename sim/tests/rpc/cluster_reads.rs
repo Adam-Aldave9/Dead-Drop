@@ -8,8 +8,8 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_sim::runs;
-use reel_types::{
+use video_sim::runs;
+use video_types::{
     ChunkId, Chunks, ClusterMap, Homes, MAX_CHUNK_SIZE, News, NodeChunks, NodeId, NodeState,
     StoreError,
 };
@@ -330,7 +330,7 @@ fn a_chunk_that_keeps_arriving_is_not_asked_for_twice() {
 /// Kills the node that sends the chunk, this long after the read began. Returns how long the read
 /// took, and whether the node was needed until then.
 fn die_while_sending(after: Duration) -> (Duration, bool) {
-    let mut sim = reel_sim::builder(1).max_message_latency(DELAY).build();
+    let mut sim = video_sim::builder(1).max_message_latency(DELAY).build();
     let nodes = start_nodes(&mut sim, 3);
     let (reading, took) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
     let (started, output) = (Rc::clone(&reading), Rc::clone(&took));

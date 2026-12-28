@@ -1,4 +1,4 @@
-//! The real `reel put` uploads videos through one node while any of them can fail.
+//! The real `video put` uploads videos through one node while any of them can fail.
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,16 +19,16 @@ use hyper::{
     client::conn::http1,
 };
 use hyper_util::rt::TokioIo;
-use reel_cli::PutError;
-use reel_env::{Env, sim::SimDisk};
-use reel_sim::{
+use turmoil::Sim;
+use video_cli::PutError;
+use video_env::{Env, sim::SimDisk};
+use video_sim::{
     CrashKind,
     dice::Dice,
     runs::{self, Run},
     trace,
 };
-use reel_types::{ChunkId, NodeId, api::VideoInfo};
-use turmoil::Sim;
+use video_types::{ChunkId, NodeId, api::VideoInfo};
 
 use crate::{
     faults::{self, Crash, Event, Fault},
@@ -47,13 +47,13 @@ const SAFE_COPIES: usize = 2;
 const BLOCK: u64 = 512;
 const POLL: Duration = Duration::from_millis(20);
 pub const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
-/// `reel put` gives up after two minutes without progress.
+/// `video put` gives up after two minutes without progress.
 const PATIENCE: Duration = Duration::from_secs(150);
 const PUTTERS: u64 = 3;
 /// Every node reads all its chunks this often.
 const CHECK_PERIOD: Duration = Duration::from_secs(10);
 
-/// A machine that runs `reel put` and then plays what it has uploaded.
+/// A machine that runs `video put` and then plays what it has uploaded.
 pub struct Putter {
     pub env: Env,
     pub gateway: NodeId,
@@ -73,7 +73,7 @@ impl Putter {
             .iter()
             .map(|node| format!("http://{}:{HTTP_PORT}", host(*node)));
         let gateways = gateways.collect::<Vec<_>>().join(",").parse().unwrap();
-        let video = reel_cli::put(self.env.clone(), gateways, Path::new(VIDEO), |_| {}).await;
+        let video = video_cli::put(self.env.clone(), gateways, Path::new(VIDEO), |_| {}).await;
         let video = match video {
             Err(PutError::Refused(refusal))
                 if refusal.status == StatusCode::INSUFFICIENT_STORAGE =>
@@ -199,7 +199,7 @@ struct Upload {
 /// Uploads a video while the victim dies, and cuts the power of all nodes at the moment when the
 /// manifest is first proposed. Returns whether the victim died before that.
 fn upload(upload: &Upload) -> bool {
-    let mut builder = reel_sim::builder(upload.seed);
+    let mut builder = video_sim::builder(upload.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
@@ -295,7 +295,7 @@ fn an_upload_completes_with_any_one_node_down() {
         }
     }
     runs::on_every_core(&runs, |&(down, gateway, kind)| {
-        let mut builder = reel_sim::builder(1);
+        let mut builder = video_sim::builder(1);
         let mut sim = builder.simulation_duration(PATIENCE).build();
         let proposals = Proposals::default();
         let mut cluster = Cluster::start_with_gateways(&mut sim, 1, PART, &proposals);
@@ -349,7 +349,7 @@ fn draw_for_five(seed: u64) -> Vec<Fault> {
 /// Several clients upload one video after another until the faults end. The cluster has three or
 /// five nodes, and all of them are gateways. Also returns what the leaders published.
 fn run(run: &Run<Fault>, gateways: &'static [NodeId]) -> (Moved, Sent) {
-    let mut builder = reel_sim::builder(run.seed);
+    let mut builder = video_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();

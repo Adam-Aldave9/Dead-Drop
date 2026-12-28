@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 
-use reel_storage::{Answers, Decision, Knowledge, List, Mistake, decide};
-use reel_types::{Epoch, GarbageLimits, Heat, NodeId};
+use video_storage::{Answers, Decision, Knowledge, List, Mistake, decide};
+use video_types::{Epoch, GarbageLimits, Heat, NodeId};
 
 pub const NODES: usize = 5;
 const MAPS: usize = 3;

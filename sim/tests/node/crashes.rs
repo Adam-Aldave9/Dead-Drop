@@ -1,4 +1,4 @@
-//! The real `reel put` uploads a file while one node after another crashes.
+//! The real `video put` uploads a file while one node after another crashes.
 //!
 //! A seed draws a list of crashes, and the run then follows that list.
 
@@ -11,19 +11,19 @@ use std::{
     time::Duration,
 };
 
-use reel_env::sim::Fault;
-use reel_sim::{
+use serde::{Deserialize, Serialize};
+use turmoil::Sim;
+use video_env::sim::Fault;
+use video_sim::{
     CrashKind,
     dice::Dice,
     millis,
     runs::{self, Run},
 };
-use reel_types::{
+use video_types::{
     ChunkId,
     api::{MissingParts, VideoInfo},
 };
-use serde::{Deserialize, Serialize};
-use turmoil::Sim;
 
 use crate::{
     Machine, NO_LIMIT, NODES, builder, chunk_path,
@@ -109,7 +109,7 @@ impl Node {
         }
         self.started.set(true);
         let config = config(self.number, NO_LIMIT, PART);
-        let result = reeld::run(env.clone(), config, pending()).await;
+        let result = video_node::run(env.clone(), config, pending()).await;
         assert!(disk.fault_reached(), "the node gave up: {result:?}");
         pending().await
     }

@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reel_meta::State;
-use reel_types::{Outcome, UploadId, Video, VideoId};
+use video_meta::State;
+use video_types::{Outcome, UploadId, Video, VideoId};
 
 use crate::{
     clients::{object, owner, title},
@@ -168,7 +168,7 @@ fn is_original(upload: UploadId, id: VideoId, video: &Video) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use reel_types::{Timestamp, Upload};
+    use video_types::{Timestamp, Upload};
 
     use super::*;
 

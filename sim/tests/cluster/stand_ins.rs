@@ -2,9 +2,9 @@
 
 use std::{rc::Rc, time::Duration};
 
-use reel_rpc::{KnownMap, RemoteChunks};
-use reel_sim::runs::on_every_core;
-use reel_types::{ChunkId, NodeChunks, NodeId, StoreError};
+use video_rpc::{KnownMap, RemoteChunks};
+use video_sim::runs::on_every_core;
+use video_types::{ChunkId, NodeChunks, NodeId, StoreError};
 
 use crate::{
     lost_nodes::{DOWN, ROUND, SUSPECT},

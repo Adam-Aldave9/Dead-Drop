@@ -1367,256 +1367,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "reel-analytics"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "proptest",
- "redb",
- "reel-env",
- "reel-events",
- "reel-rpc",
- "reel-sim",
- "reel-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "turmoil",
-]
-
-[[package]]
-name = "reel-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "http-body-util",
- "hyper",
- "hyper-util",
- "reel-env",
- "reel-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "reel-env"
-version = "0.1.0"
-dependencies = [
- "rand 0.10.5",
- "redb",
- "reel-types",
- "tempfile",
- "thiserror",
- "tokio",
- "turmoil",
-]
-
-[[package]]
-name = "reel-events"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "rdkafka",
- "reel-env",
- "reel-events",
- "reel-sim",
- "reel-types",
- "thiserror",
- "tokio",
- "tracing",
- "turmoil",
-]
-
-[[package]]
-name = "reel-gateway"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "http-body-util",
- "hyper",
- "reel-env",
- "reel-events",
- "reel-rpc",
- "reel-types",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "reel-meta"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "openraft",
- "proptest",
- "redb",
- "reel-env",
- "reel-rpc",
- "reel-types",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "reel-placement"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "libm",
- "proptest",
- "reel-types",
-]
-
-[[package]]
-name = "reel-rpc"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "hyper-util",
- "prost",
- "protox",
- "reel-env",
- "reel-placement",
- "reel-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
- "tracing",
-]
-
-[[package]]
-name = "reel-sim"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "openraft",
- "proptest",
- "reel-analytics",
- "reel-cli",
- "reel-env",
- "reel-events",
- "reel-gateway",
- "reel-meta",
- "reel-placement",
- "reel-rpc",
- "reel-storage",
- "reel-types",
- "reel-worker",
- "reeld",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "turmoil",
-]
-
-[[package]]
-name = "reel-storage"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "reel-env",
- "reel-placement",
- "reel-rpc",
- "reel-types",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "reel-types"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "bytes",
- "proptest",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "reel-worker"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "proptest",
- "reel-env",
- "reel-rpc",
- "reel-types",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "reeld"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "reel-analytics",
- "reel-cli",
- "reel-env",
- "reel-events",
- "reel-gateway",
- "reel-meta",
- "reel-rpc",
- "reel-storage",
- "reel-types",
- "reel-worker",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2235,6 +1985,256 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "video-analytics"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "proptest",
+ "redb",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "turmoil",
+ "video-env",
+ "video-events",
+ "video-rpc",
+ "video-sim",
+ "video-types",
+]
+
+[[package]]
+name = "video-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "video-env",
+ "video-types",
+]
+
+[[package]]
+name = "video-env"
+version = "0.1.0"
+dependencies = [
+ "rand 0.10.5",
+ "redb",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "turmoil",
+ "video-types",
+]
+
+[[package]]
+name = "video-events"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "rdkafka",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "turmoil",
+ "video-env",
+ "video-events",
+ "video-sim",
+ "video-types",
+]
+
+[[package]]
+name = "video-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "video-env",
+ "video-events",
+ "video-rpc",
+ "video-types",
+]
+
+[[package]]
+name = "video-meta"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "openraft",
+ "proptest",
+ "redb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "video-env",
+ "video-rpc",
+ "video-types",
+]
+
+[[package]]
+name = "video-node"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "video-analytics",
+ "video-cli",
+ "video-env",
+ "video-events",
+ "video-gateway",
+ "video-meta",
+ "video-rpc",
+ "video-storage",
+ "video-types",
+ "video-worker",
+]
+
+[[package]]
+name = "video-placement"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libm",
+ "proptest",
+ "video-types",
+]
+
+[[package]]
+name = "video-rpc"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "hyper-util",
+ "prost",
+ "protox",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tracing",
+ "video-env",
+ "video-placement",
+ "video-types",
+]
+
+[[package]]
+name = "video-sim"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "openraft",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "turmoil",
+ "video-analytics",
+ "video-cli",
+ "video-env",
+ "video-events",
+ "video-gateway",
+ "video-meta",
+ "video-node",
+ "video-placement",
+ "video-rpc",
+ "video-storage",
+ "video-types",
+ "video-worker",
+]
+
+[[package]]
+name = "video-storage"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "video-env",
+ "video-placement",
+ "video-rpc",
+ "video-types",
+]
+
+[[package]]
+name = "video-types"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "video-worker"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "video-env",
+ "video-rpc",
+ "video-types",
+]
 
 [[package]]
 name = "wait-timeout"

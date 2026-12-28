@@ -1,4 +1,4 @@
-//! What `reel-env` promises, checked against both the real and the simulated version.
+//! What `video-env` promises, checked against both the real and the simulated version.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,11 +16,11 @@ use std::{
     time::Duration,
 };
 
-use reel_env::{DirEntry, EntryKind, Env, TimedOut, sim::SimDisk};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::oneshot,
 };
+use video_env::{DirEntry, EntryKind, Env, TimedOut, sim::SimDisk};
 
 fn on_both<F: Future<Output = ()> + 'static>(contract: fn(Env, PathBuf) -> F) {
     let folder = tempfile::tempdir().unwrap();
@@ -30,7 +30,7 @@ fn on_both<F: Future<Output = ()> + 'static>(contract: fn(Env, PathBuf) -> F) {
         .unwrap()
         .block_on(contract(Env::real(), folder.path().to_owned()));
 
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let env = Env::simulated(1, SimDisk::new());
     sim.client("node", async move {
         env.disk.create_dir(Path::new("/data"))?;
@@ -257,7 +257,7 @@ fn connections_carry_bytes_both_ways() {
 /// Real time goes by while a busy computer starts one machine after another.
 #[test]
 fn simulated_machines_read_the_same_time_whenever_they_start() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let times = Rc::new(RefCell::new(BTreeSet::new()));
     for name in ["early", "late"] {
         let (env, times) = (Env::simulated(1, SimDisk::new()), Rc::clone(&times));

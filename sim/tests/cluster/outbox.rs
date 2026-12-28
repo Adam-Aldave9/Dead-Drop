@@ -15,20 +15,20 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_env::{Env, sim::SimDisk};
-use reel_events::{Faults, MemoryLog};
-use reel_meta::{LogEvent, Mistake, State, apply};
-use reel_sim::{
+use serde::{Deserialize, Serialize};
+use video_env::{Env, sim::SimDisk};
+use video_events::{Faults, MemoryLog};
+use video_meta::{LogEvent, Mistake, State, apply};
+use video_sim::{
     dice::Dice,
     millis,
     runs::{self, Run, on_every_core},
     trace,
 };
-use reel_types::{
+use video_types::{
     Change, ClusterEvent, Command, Event, EventLog, EventNumber, LogPosition, Logged, NodeId,
     Offset, Outcome, Partition, Record, Reply, Target, Topic, VideoEvent, VideoId,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
     clients::Clients,
@@ -223,7 +223,7 @@ fn new_log(seed: u64, faults: Faults) -> Arc<MemoryLog> {
 }
 
 fn run(run: &Run<Happening>, mistake: Option<Mistake>) -> Arrivals {
-    let mut builder = reel_sim::builder(run.seed);
+    let mut builder = video_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
@@ -285,10 +285,10 @@ fn run(run: &Run<Happening>, mistake: Option<Mistake>) -> Arrivals {
     output.take().unwrap()
 }
 
-/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+/// `VIDEO_MISTAKE` plants a mistake, to find a run that exposes it.
 #[test]
 fn a_reader_sees_every_event_once_and_in_order() {
-    let mistake = env::var("REEL_MISTAKE").ok();
+    let mistake = env::var("VIDEO_MISTAKE").ok();
     let mistake = mistake.map(|name| serde_json::from_value(name.into()).unwrap());
     let total = Mutex::new(Arrivals::default());
     let runs = runs::check("outbox", 0..60, draw, |drawn| {
@@ -327,7 +327,7 @@ struct Stage {
 /// Five nodes that all publish to `log`.
 fn play(seed: u64, log: Arc<dyn EventLog>, test: impl AsyncFnOnce(Stage) + 'static) {
     let all = Rc::new(RefCell::new(AllEvents::default()));
-    let silence = reel_meta::SilenceLimits::new(SUSPECT, DOWN).unwrap();
+    let silence = video_meta::SilenceLimits::new(SUSPECT, DOWN).unwrap();
     let start = |sim: &mut turmoil::Sim<'_>| {
         let mut cluster = Cluster::start_five_with_events(sim, seed, silence, &log, None);
         cluster.all_events = Some(Rc::clone(&all));

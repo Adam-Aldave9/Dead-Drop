@@ -73,7 +73,7 @@ export function UploadPanel({ upload, onChoose, onClose }: Props) {
       </p>
       {phase.name === "sending" && progress.isTooSlow && (
         <p role="alert">
-          This connection is too slow. Reel needs about 70 kilobytes per second to receive a video.
+          This connection is too slow. An upload needs about 70 kilobytes per second.
         </p>
       )}
       {phase.name === "needs_file" && (

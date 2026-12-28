@@ -14,7 +14,7 @@ const LONGEST = 65_000;
 /** A part that takes longer than this, and far longer than the last one, is stuck. */
 const SHORTEST = 10_000;
 const FAR_LONGER = 3;
-/** The same as in `reel put`. */
+/** The same as in `video put`. */
 const PATIENCE = 120_000;
 /** Two that get stuck on a slow connection would use up all of that time. */
 const FEWEST_TRIES = 5;
@@ -306,7 +306,7 @@ export class Upload {
 
   private fail({ status, reason }: Refusal) {
     if (status === 507) {
-      this.pause("Reel has no room left for this video right now.");
+      this.pause("There is no room left for this video right now.");
       return;
     }
     if (status !== undefined && status < 500 && ![408, 409, 429].includes(status)) {

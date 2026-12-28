@@ -1,8 +1,8 @@
 use std::{ops::Range, time::Duration};
 
-use reel_sim::{CrashKind, dice::Dice, millis};
-use reel_types::NodeId;
 use serde::{Deserialize, Serialize};
+use video_sim::{CrashKind, dice::Dice, millis};
+use video_types::NodeId;
 
 use crate::nodes::{FIVE, NODES, SIX};
 

@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use reel_types::{Outcome, Upload, UploadId, Video, VideoId};
+use video_types::{Outcome, Upload, UploadId, Video, VideoId};
 
 #[derive(Debug, Clone)]
 pub enum Question {

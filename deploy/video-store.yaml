@@ -1,0 +1,397 @@
+# Five nodes, two gateways, two workers, Kafka and an analytics node. Anyone who reaches port 8080
+# can upload, so keep it on a private network. The admin page has no port here, because only the pod
+# itself may reach it:
+#
+#   kubectl --context rancher-desktop -n video-store port-forward deploy/gateway 8090
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: video-store
+---
+# Gives each node a name that stays the same: node-1.node, node-2.node and so on.
+apiVersion: v1
+kind: Service
+metadata:
+  name: node
+  namespace: video-store
+spec:
+  clusterIP: None
+  # The nodes have to find each other before any of them is ready.
+  publishNotReadyAddresses: true
+  selector: { app: video-store, role: storage }
+  ports:
+    - name: grpc
+      port: 9000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: node
+  namespace: video-store
+spec:
+  serviceName: node
+  replicas: 5
+  # Pod node-3 is node 3.
+  ordinals:
+    start: 1
+  # Node 1 is ready only once the group has a leader, so it cannot start alone.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: { app: video-store, role: storage }
+  template:
+    metadata:
+      labels: { app: video-store, role: storage }
+    spec:
+      affinity:
+        podAntiAffinity:
+          # Preferred, because a local cluster has only one machine.
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: video-store, role: storage }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        # Otherwise every start would go through all chunk files of a large volume.
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: video-node
+          image: video-store:dev
+          env:
+            - name: VIDEO_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: VIDEO_ADDRESS
+              value: node-$(VIDEO_NODE_ID).node:9000
+            - name: VIDEO_METADATA_NODES
+              value: 1=node-1.node:9000,2=node-2.node:9000,3=node-3.node:9000
+            - name: VIDEO_FAILURE_DOMAIN
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: VIDEO_KAFKA
+              value: kafka:9092
+            - name: VIDEO_ANALYTICS
+              value: analytics:9000
+            # 5 GiB, so that one video cannot fill the cluster.
+            - name: VIDEO_MAX_FILE_SIZE
+              value: "5368709120"
+            # 16 GiB. The rest of the volume is for the metadata.
+            - name: VIDEO_CAPACITY
+              value: "17179869184"
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 9000
+          # There is no liveness probe, because it could restart a node that is only slow to sync.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/video-store
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: node
+  namespace: video-store
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: video-store, role: storage }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: video-store
+spec:
+  type: LoadBalancer
+  selector: { app: video-store, role: gateway }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: video-store
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: video-store, role: gateway }
+  template:
+    metadata:
+      labels: { app: video-store, role: gateway }
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: video-store, role: gateway }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: video-node
+          image: video-store:dev
+          env:
+            - name: VIDEO_METADATA_NODES
+              value: 1=node-1.node:9000,2=node-2.node:9000,3=node-3.node:9000
+            - name: VIDEO_KAFKA
+              value: kafka:9092
+            - name: VIDEO_ANALYTICS
+              value: analytics:9000
+            # 5 GiB, so that one video cannot fill the cluster.
+            - name: VIDEO_MAX_FILE_SIZE
+              value: "5368709120"
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          lifecycle:
+            preStop:
+              # New requests stop only once every machine knows that this pod is going.
+              sleep:
+                seconds: 3
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+  namespace: video-store
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: video-store, role: gateway }
+---
+# A worker opens no port and keeps nothing, so it needs no Service, no probe and no volume.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: video-store
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: video-store, role: worker }
+  template:
+    metadata:
+      labels: { app: video-store, role: worker }
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: video-store, role: worker }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+      containers:
+        - name: video-node
+          image: video-store:dev
+          env:
+            - name: VIDEO_WORKER
+              value: "true"
+            - name: VIDEO_METADATA_NODES
+              value: 1=node-1.node:9000,2=node-2.node:9000,3=node-3.node:9000
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            # A worker runs one job for every two CPUs. Each may use 2 GiB, and the worker itself
+            # needs some too.
+            limits:
+              cpu: "2"
+              memory: 3Gi
+---
+# Tells gateways what the analytics node has counted. They work without it, too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics
+  namespace: video-store
+spec:
+  clusterIP: None
+  selector: { app: video-store, role: analytics }
+  ports:
+    - name: grpc
+      port: 9000
+---
+# Only one may run at a time. A StatefulSet starts a new pod only once the old one is gone, but a
+# Deployment does so only during an update.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: analytics
+  namespace: video-store
+spec:
+  serviceName: analytics
+  replicas: 1
+  selector:
+    matchLabels: { app: video-store, role: analytics }
+  template:
+    metadata:
+      labels: { app: video-store, role: analytics }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: video-node
+          image: video-store:dev
+          env:
+            - name: VIDEO_COUNT_EVENTS
+              value: "true"
+            - name: VIDEO_METADATA_NODES
+              value: 1=node-1.node:9000,2=node-2.node:9000,3=node-3.node:9000
+            - name: VIDEO_KAFKA
+              value: kafka:9092
+          ports:
+            - name: grpc
+              containerPort: 9000
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/video-store
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+---
+# Carries events between the nodes. They work without it, too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: video-store
+spec:
+  clusterIP: None
+  selector: { app: video-store, role: kafka }
+  ports:
+    - name: kafka
+      port: 9092
+---
+# One broker. With three, the events would survive the loss of one.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: video-store
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels: { app: video-store, role: kafka }
+  template:
+    metadata:
+      labels: { app: video-store, role: kafka }
+    spec:
+      # Otherwise Kubernetes sets variables such as KAFKA_PORT, which Kafka takes for settings.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: kafka
+          image: apache/kafka:4.4.0
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 1@localhost:9093
+            - name: KAFKA_LISTENERS
+              value: PLAINTEXT://:9092,CONTROLLER://:9093
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: PLAINTEXT://kafka-0.kafka:9092
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            # Not the volume itself, which can have a folder `lost+found`.
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data/events
+            # Kafka makes this topic itself, and wants three brokers for it unless told otherwise.
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            # The nodes create their topics. Otherwise a typo could create another one.
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_HEAP_OPTS
+              value: -Xms384m -Xmx384m
+          ports:
+            - name: kafka
+              containerPort: 9092
+          readinessProbe:
+            tcpSocket:
+              port: kafka
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 768Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 5Gi

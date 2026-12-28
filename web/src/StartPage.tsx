@@ -120,7 +120,7 @@ function isAnswered(answer: Answer<unknown>) {
 }
 
 function refuse({ name, size }: File, mediaType: string | undefined, largest = Infinity) {
-  if (!mediaType) return `${name} is no video. Reel takes only videos.`;
+  if (!mediaType) return `${name} is no video. Only videos can be uploaded.`;
   if (size === 0) return `${name} is empty.`;
   if (size > largest) {
     return `${name} has ${formatSize(size)}, but a video can have at most ${formatSize(largest)}.`;

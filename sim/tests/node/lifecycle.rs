@@ -7,13 +7,13 @@ use std::{
 
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode};
-use reel_env::sim::Fault;
-use reel_types::{
+use tokio::sync::Notify;
+use turmoil::Sim;
+use video_env::sim::Fault;
+use video_types::{
     ChunkId, UploadId,
     api::{Health, MissingParts, VideoInfo},
 };
-use tokio::sync::Notify;
-use turmoil::Sim;
 
 use crate::{
     LARGE_PART, LARGE_VIDEO, LONGEST_DELAY, Machine, NO_LIMIT, NODES, PART, builder,
@@ -97,7 +97,8 @@ fn start_stoppable_nodes(sim: &mut Sim<'_>) -> [Stoppable; 3] {
             async move {
                 create_data_dir(&env);
                 let shutdown = async move { stopping.notified().await };
-                let result = reeld::run(env, config(node, NO_LIMIT, LARGE_PART), shutdown).await;
+                let result =
+                    video_node::run(env, config(node, NO_LIMIT, LARGE_PART), shutdown).await;
                 output.set(Some(End {
                     time: turmoil::sim_elapsed().unwrap(),
                     ok: result.is_ok(),

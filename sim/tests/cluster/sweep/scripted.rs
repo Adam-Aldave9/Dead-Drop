@@ -6,10 +6,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_meta::SilenceLimits;
-use reel_sim::{runs::on_every_core, trace};
-use reel_storage::{Deletion, Mistake};
-use reel_types::{Change, Chunks, GarbageLimits, Object, Outcome};
+use video_meta::SilenceLimits;
+use video_sim::{runs::on_every_core, trace};
+use video_storage::{Deletion, Mistake};
+use video_types::{Change, Chunks, GarbageLimits, Object, Outcome};
 
 use super::*;
 use crate::{
@@ -153,7 +153,7 @@ fn the_chunks_of_a_deleted_video_leave_every_node_after_a_day() {
             deletion,
             ..Sweeping::default()
         };
-        let lines = trace::logged("reel_storage=info", || {
+        let lines = trace::logged("video_storage=info", || {
             let fewest = play(1, sweeping, async move |mut library| {
                 library.upload(FIVE[0]).await;
                 library.upload(FIVE[1]).await;

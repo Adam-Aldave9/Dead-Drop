@@ -5,13 +5,13 @@
 
 use std::{cell::RefCell, net::Ipv4Addr, path::Path, rc::Rc};
 
-use reel_env::{Env, sim::SimDisk};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use video_env::{Env, sim::SimDisk};
 
 /// Two hosts exchange messages, and each reply depends on a random choice inside tokio.
 fn trace(seed: u64) -> Vec<String> {
     let trace = Rc::new(RefCell::new(Vec::new()));
-    let mut sim = reel_sim::builder(seed).build();
+    let mut sim = video_sim::builder(seed).build();
 
     let server = Env::simulated(seed, SimDisk::new());
     sim.host("server", move || {

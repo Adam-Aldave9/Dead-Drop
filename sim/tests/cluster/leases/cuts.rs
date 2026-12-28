@@ -2,8 +2,8 @@
 
 use std::{rc::Rc, time::Duration};
 
-use reel_types::NodeId;
 use turmoil::Sim;
+use video_types::NodeId;
 
 use crate::nodes::{Node, host};
 

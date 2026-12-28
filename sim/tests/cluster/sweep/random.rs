@@ -10,14 +10,14 @@ use std::{
     },
 };
 
-use reel_env::{Env, sim::SimDisk};
-use reel_sim::{
+use video_env::{Env, sim::SimDisk};
+use video_sim::{
     dice::Dice,
     runs::{self, Run},
     trace,
 };
-use reel_storage::{Deletion, Mistake};
-use reel_types::{Change, Outcome, RequestId, api::VideoInfo};
+use video_storage::{Deletion, Mistake};
+use video_types::{Change, Outcome, RequestId, api::VideoInfo};
 
 use super::*;
 use crate::{
@@ -78,16 +78,16 @@ pub fn all_chunks() -> BTreeSet<ChunkId> {
 #[derive(Clone, Copy, Default)]
 pub struct Planted {
     pub in_sweep: Option<Mistake>,
-    pub in_list: Option<reel_meta::Mistake>,
-    pub in_gateway: Option<reel_gateway::Mistake>,
+    pub in_list: Option<video_meta::Mistake>,
+    pub in_gateway: Option<video_gateway::Mistake>,
 }
 
 impl Planted {
     pub fn from_env() -> Self {
-        let Ok(name) = env::var("REEL_MISTAKE") else {
+        let Ok(name) = env::var("VIDEO_MISTAKE") else {
             return Self::default();
         };
-        let in_gateway = (name == "wait_for_log").then_some(reel_gateway::Mistake::WaitForLog);
+        let in_gateway = (name == "wait_for_log").then_some(video_gateway::Mistake::WaitForLog);
         let name = serde_json::Value::from(name);
         let planted = Self {
             in_sweep: serde_json::from_value(name.clone()).ok(),
@@ -168,7 +168,7 @@ impl Client {
 /// Returns how many copies the nodes deleted before the faults were over, and what the leaders
 /// published.
 fn run(run: &Run<Fault>, planted: Planted) -> (Deleted, Sent) {
-    let mut builder = reel_sim::builder(run.seed);
+    let mut builder = video_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
@@ -309,7 +309,7 @@ pub async fn check_the_end(
     }
 }
 
-/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+/// `VIDEO_MISTAKE` plants a mistake, to find a run that exposes it.
 #[test]
 fn no_sweep_takes_a_chunk_that_a_video_needs() {
     let planted = Planted::from_env();

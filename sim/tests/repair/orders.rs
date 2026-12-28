@@ -5,7 +5,7 @@
 //! deleted. Then an upload of the same bytes relies on two of the old copies, while the other nodes
 //! still sweep theirs with a list from before the new video.
 
-use reel_sim::runs::on_every_core;
+use video_sim::runs::on_every_core;
 
 use super::*;
 

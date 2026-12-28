@@ -1,0 +1,29 @@
+[package]
+name = "video-storage"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Lets a simulation plant mistakes, and changes nothing else.
+sim = []
+
+[dependencies]
+bytes.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+video-env.workspace = true
+video-placement.workspace = true
+video-rpc.workspace = true
+video-types.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

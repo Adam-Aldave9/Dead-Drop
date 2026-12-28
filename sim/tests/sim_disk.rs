@@ -13,7 +13,7 @@ use std::{
     rc::Rc,
 };
 
-use reel_env::{
+use video_env::{
     Env,
     sim::{Fault, SimDisk},
 };
@@ -26,7 +26,7 @@ fn across_a_power_cut<T: 'static>(
     before: impl Fn(&Env) + 'static,
     after: impl Fn(&Env) -> T + 'static,
 ) -> T {
-    let mut builder = reel_sim::builder(seed);
+    let mut builder = video_sim::builder(seed);
     builder.fs().block_size(BLOCK as u64);
     let mut sim = builder.build();
 
@@ -55,7 +55,7 @@ fn across_a_power_cut<T: 'static>(
 }
 
 fn on_a_host(disk: SimDisk, test: impl FnOnce(&Env) + 'static) {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     sim.client("node", async move {
         test(&Env::simulated(1, disk));
         Ok(())

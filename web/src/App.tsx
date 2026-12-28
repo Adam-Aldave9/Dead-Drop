@@ -14,7 +14,7 @@ export function App() {
   return (
     <>
       <header>
-        <a href="/">Reel</a>
+        <a href="/">Dead Drop</a>
       </header>
       <main>{page()}</main>
     </>

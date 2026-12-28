@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use reel_types::{
+use video_types::{
     Command, Entry, Job, JobId, LeaseToken, LogPosition, ObjectId, Outcome, RequestId,
     RequeueReason, Timestamp, VideoId,
 };

@@ -24,11 +24,11 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
 use hyper::{HeaderMap, Method, Request, StatusCode, client::conn::http1};
 use hyper_util::rt::TokioIo;
-use reel_env::{Connection, Env, Listener, sim::SimDisk};
-use reel_gateway::{Services, Sizes, WebPage};
-use reel_meta::{State, apply};
-use reel_rpc::KnownMap;
-use reel_types::{
+use video_env::{Connection, Env, Listener, sim::SimDisk};
+use video_gateway::{Services, Sizes, WebPage};
+use video_meta::{State, apply};
+use video_rpc::KnownMap;
+use video_types::{
     Change, ChunkCopy, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Homes,
     HotList, Job, JobOutput, LeaseToken, LogPosition, Metadata, News, NodeId, Object, Outcome,
     Plan, Processing, Quality, Rendition, Reply, RequestId, RequeueReason, Segment, StoreError,
@@ -434,7 +434,7 @@ impl Viewer {
 fn with_gateway<F: Future<Output = ()> + 'static>(
     test: impl FnOnce(Viewer, Arc<Library>) -> F + 'static,
 ) {
-    let mut sim = reel_sim::builder(1)
+    let mut sim = video_sim::builder(1)
         .simulation_duration(LENGTH * 10)
         .build();
     let library = Arc::new(Library::new());
@@ -449,7 +449,7 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
             };
             let (public, admin) = (listen(PORT).await?, listen(ADMIN_PORT).await?);
             let map = Arc::clone(&library.heard);
-            let routers = reel_gateway::routers(
+            let routers = video_gateway::routers(
                 env.clone(),
                 Services {
                     chunks: library.clone(),
@@ -503,7 +503,7 @@ fn every_size_of_a_processed_video_can_be_watched() {
                 assert_eq!(received.insert(file.to_owned(), data.clone()), None);
             };
             let env = viewer.env.clone();
-            let watched = reel_cli::watch(env, gateways, video, Some(quality), note);
+            let watched = video_cli::watch(env, gateways, video, Some(quality), note);
             let watched = watched.await.unwrap();
             assert_eq!(watched.qualities, BTreeSet::from([SMALL, LARGE]));
             assert!(watched.has_sound);

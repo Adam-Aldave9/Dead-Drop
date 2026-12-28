@@ -1,6 +1,6 @@
 //! A disk damages copies, and the cluster replaces them although nobody plays the video.
 
-use reel_sim::runs::on_every_core;
+use video_sim::runs::on_every_core;
 
 use super::*;
 

@@ -24,12 +24,12 @@ use openraft::{
     testing::log_id,
     type_config::alias::{EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, VoteOf},
 };
-use reel_env::{
+use video_env::{
     Env,
     sim::{Fault, SimDisk},
 };
-use reel_meta::{Member, RaftStorage, State, TypeConfig, apply};
-use reel_types::{
+use video_meta::{Member, RaftStorage, State, TypeConfig, apply};
+use video_types::{
     ChunkId, Command, Entry, InstanceId, LogPosition, NodeId, Object, RequestId, Timestamp,
     UploadId, VideoId,
 };
@@ -114,7 +114,7 @@ fn entry_of_term(term: u64, index: u64) -> LogEntry {
 fn members() -> Membership<InstanceId, Member> {
     let member = Member {
         node_id: NodeId::new(1),
-        address: "reeld-1:7000".into(),
+        address: "node-1:7000".into(),
     };
     let voters = BTreeSet::from([LEADER]);
     Membership::new(vec![voters], BTreeMap::from([(LEADER, member)])).unwrap()
@@ -407,7 +407,7 @@ async fn take(step: &Step, storage: &mut RaftStorage) -> io::Result<()> {
 /// reached its fault.
 fn survives(lives: &[Life]) -> bool {
     let seed = lives.iter().fold(0, |seed, life| seed * 1_000 + life.calls);
-    let mut builder = reel_sim::builder(seed);
+    let mut builder = video_sim::builder(seed);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
 
@@ -447,7 +447,7 @@ fn survives(lives: &[Life]) -> bool {
 }
 
 fn on_a_host<F: Future<Output = ()> + 'static>(test: impl FnOnce(Node) -> F + 'static) {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     sim.client("node", async move {
         let node = Node::new(1);
         node.create_root();

@@ -10,8 +10,8 @@ use std::{
 };
 
 use futures_util::future::join_all;
-use reel_sim::runs::on_every_core;
-use reel_types::{
+use video_sim::runs::on_every_core;
+use video_types::{
     Change, ChunkId, LiveList, LogPosition, NodeId, Outcome, StoreError, UploadId, VideoId,
 };
 

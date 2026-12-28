@@ -1,13 +1,13 @@
 use std::{collections::BTreeMap, num::NonZeroU32, ops::Range, path::Path, time::Duration};
 
 use bytes::Bytes;
-use reel_env::{BoxFuture, Env};
-use reel_sim::dice::Dice;
-use reel_types::{
+use video_env::{BoxFuture, Env};
+use video_sim::dice::Dice;
+use video_types::{
     ChunkId, Encoded, FrameRate, Job, Object, ObjectId, Plan, Quality, Rendition, Segment, Task,
     Timing, ToolVersion,
 };
-use reel_worker::{EncodedFiles, MediaTools, Reason, SegmentFile, ToolFailure, ToolOutput};
+use video_worker::{EncodedFiles, MediaTools, Reason, SegmentFile, ToolFailure, ToolOutput};
 
 const SMALL: Quality = Quality::new(360);
 const LARGE: Quality = Quality::new(720);

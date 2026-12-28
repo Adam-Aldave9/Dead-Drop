@@ -37,8 +37,8 @@ use std::{
     time::Duration,
 };
 
-use reel_meta::{Mistake, SilenceLimits, State};
-use reel_sim::{
+use video_meta::{Mistake, SilenceLimits, State};
+use video_sim::{
     runs::{self, Run},
     trace,
 };
@@ -86,7 +86,7 @@ pub fn short_silence() -> SilenceLimits {
 
 /// Returns how many disk jobs were cut short, and what all nodes know in the end.
 fn play(run: &Run<Fault>, start: impl FnOnce(&mut Sim<'_>) -> Cluster) -> (usize, State) {
-    let mut builder = reel_sim::builder(run.seed);
+    let mut builder = video_sim::builder(run.seed);
     builder.simulation_duration(Duration::MAX);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
@@ -130,10 +130,10 @@ fn play(run: &Run<Fault>, start: impl FnOnce(&mut Sim<'_>) -> Cluster) -> (usize
 
 const MAIN_TEST: &str = "nothing_is_lost_when_nodes_fail_at_random_moments";
 
-/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+/// `VIDEO_MISTAKE` plants a mistake, to find a run that exposes it.
 #[test]
 fn nothing_is_lost_when_nodes_fail_at_random_moments() {
-    let mistake = env::var("REEL_MISTAKE").ok();
+    let mistake = env::var("VIDEO_MISTAKE").ok();
     let mistake = mistake.map(|name| serde_json::from_value(name.into()).unwrap());
     let disk_jobs_cut_short = AtomicUsize::new(0);
     let runs = runs::check("cluster", 0..100, faults::draw_with_lost_disks, |drawn| {
@@ -209,9 +209,9 @@ fn check_mistake(test: &str, name: &str, symptom: &str) {
         let mut replay = Command::new(env::current_exe().unwrap());
         replay
             .args(["--exact", test, "--nocapture"])
-            .env("REEL_RUN", format!("mistakes/{name}"))
-            .env_remove("REEL_MISTAKE")
-            .envs(mistake.map(|mistake| ("REEL_MISTAKE", mistake)));
+            .env("VIDEO_RUN", format!("mistakes/{name}"))
+            .env_remove("VIDEO_MISTAKE")
+            .envs(mistake.map(|mistake| ("VIDEO_MISTAKE", mistake)));
         let output = replay.output().unwrap();
         let log = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.success(), log)

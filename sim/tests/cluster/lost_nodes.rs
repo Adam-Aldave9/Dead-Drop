@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use reel_meta::SilenceLimits;
-use reel_sim::runs::on_every_core;
-use reel_types::{Change, ClusterMap, Epoch, NodeId, NodeState, api::Health};
+use video_meta::SilenceLimits;
+use video_sim::runs::on_every_core;
+use video_types::{Change, ClusterMap, Epoch, NodeId, NodeState, api::Health};
 
 use crate::{
     membership::{Act, FOREVER, Script, health_of, play_with},

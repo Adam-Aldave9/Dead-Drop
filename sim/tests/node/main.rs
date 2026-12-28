@@ -87,6 +87,7 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
         kafka: None,
         analytics: None,
         part_size,
+        largest_file: u64::MAX,
     }
 }
 

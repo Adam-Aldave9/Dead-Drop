@@ -68,6 +68,7 @@ async fn both_ports_take_uploads_and_play_videos() {
     let video = details(TALK);
     for port in BOTH {
         for (path, status) in [
+            ("/v1/limits", 200),
             (&*video, 200),
             (&format!("{video}/original"), 200),
             (&format!("{video}/master.m3u8"), 200),

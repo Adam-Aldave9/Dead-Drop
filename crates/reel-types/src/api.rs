@@ -19,6 +19,13 @@ pub const OWNER_HEADER: &str = "reel-owner-key";
 /// A [`PlaybackReport`] with more events is refused.
 pub const MOST_REPORTED_EVENTS: usize = 100;
 
+/// Answers `GET /v1/limits`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// In bytes.
+    pub largest_file: u64,
+}
+
 /// Answers `POST /v1/uploads`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenedUpload {

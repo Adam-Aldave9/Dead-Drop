@@ -15,7 +15,7 @@ use axum::Router;
 use futures_util::future;
 pub use reel_analytics::Thresholds;
 use reel_env::Env;
-use reel_gateway::WebPage;
+use reel_gateway::{Sizes, WebPage};
 pub use reel_meta::{InvalidLimits, SilenceLimits};
 use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
 pub use reel_storage::Deletion;
@@ -55,6 +55,8 @@ pub struct Config {
     pub analytics: Option<String>,
     /// The size of every part of an upload but the last.
     pub part_size: u32,
+    /// Files with more bytes are refused.
+    pub largest_file: u64,
 }
 
 /// For a node that stores chunks. If it is on the list of metadata nodes, it keeps metadata too.
@@ -145,7 +147,10 @@ pub async fn run(
             analytics: analytics.map(|analytics| Arc::new(analytics) as Arc<_>),
         },
         web_page,
-        config.part_size,
+        Sizes {
+            part: config.part_size,
+            largest_file: config.largest_file,
+        },
     );
 
     let serve_clients = async {

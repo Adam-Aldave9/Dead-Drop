@@ -172,6 +172,82 @@ progress {
   margin-inline-start: 0.5rem;
 }
 
+.drop {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  padding: 2.5rem 1rem;
+  border: 2px dashed var(--line);
+  border-radius: 0.5rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.drop.over,
+.drop:hover,
+.drop:focus-within {
+  border-color: var(--reads);
+}
+
+/* Still reached with the keyboard. */
+.drop input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.upload label:not(.drop) {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+
+.upload input[type="text"],
+.link {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  font: inherit;
+}
+
+.uploads {
+  margin-top: 2rem;
+}
+
+.uploads h2 {
+  margin-bottom: 0.25rem;
+}
+
+.uploads ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.uploads li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.uploads .title {
+  width: auto;
+  max-width: none;
+}
+
+.owner {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.owner p:last-child {
+  margin-bottom: 0;
+}
+
 .state {
   min-width: 18ch;
   max-width: 40ch;

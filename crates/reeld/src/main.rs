@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Parser, ValueEnum, builder::NonEmptyStringValueParser};
 use reel_env::Env;
-use reel_types::{FailureDomain, GarbageLimits, MAX_CHUNK_SIZE, NodeId};
+use reel_types::{FailureDomain, GarbageLimits, MAX_CHUNK_SIZE, MAX_CHUNKS, NodeId};
 use reeld::{
     AnalyticsConfig, Config, Deletion, SilenceLimits, StorageConfig, Thresholds, WorkerConfig,
 };
@@ -114,6 +114,15 @@ struct Args {
     /// but you may reach it.
     #[arg(long, env = "REEL_ADMIN_LISTEN", default_value = "127.0.0.1:8090")]
     admin_listen: SocketAddr,
+
+    /// The most bytes that an uploaded file can have. At most 64 GiB are possible.
+    #[arg(
+        long,
+        env = "REEL_MAX_FILE_SIZE",
+        value_name = "BYTES",
+        default_value_t = u64::from(MAX_CHUNK_SIZE) * MAX_CHUNKS as u64
+    )]
+    max_file_size: u64,
 
     /// Address to serve the other nodes on. They trust each other, so keep it private too.
     #[arg(long, env = "REEL_GRPC_LISTEN", default_value = "127.0.0.1:9000")]
@@ -333,6 +342,7 @@ async fn main() -> anyhow::Result<()> {
         kafka: args.kafka,
         analytics: args.analytics,
         part_size: MAX_CHUNK_SIZE,
+        largest_file: args.max_file_size,
     };
     reeld::run(Env::real(), config, shutdown).await
 }

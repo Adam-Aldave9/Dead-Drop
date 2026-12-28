@@ -78,6 +78,9 @@ spec:
               value: kafka:9092
             - name: REEL_ANALYTICS
               value: analytics:9000
+            # 5 GiB, so that one video cannot fill the cluster.
+            - name: REEL_MAX_FILE_SIZE
+              value: "5368709120"
             # 16 GiB. The rest of the volume is for the metadata.
             - name: REEL_CAPACITY
               value: "17179869184"
@@ -162,6 +165,9 @@ spec:
               value: kafka:9092
             - name: REEL_ANALYTICS
               value: analytics:9000
+            # 5 GiB, so that one video cannot fill the cluster.
+            - name: REEL_MAX_FILE_SIZE
+              value: "5368709120"
           ports:
             - name: http
               containerPort: 8080

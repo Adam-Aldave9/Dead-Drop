@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Context;
 use clap::{Args as Arguments, Parser, Subcommand};
-use reel_cli::{Crowd, Gateways, Progress, VideoLink};
+use reel_cli::{Crowd, Gateways, Progress, Uploaded, VideoLink};
 use reel_env::Env;
 use reel_types::VideoId;
 
@@ -21,7 +21,8 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     /// Upload a video and print the link to its page. If this is interrupted, run it again: it sends
-    /// only the parts that the server lacks.
+    /// only the parts that the server lacks. A second link goes to stderr. Keep it, because only with
+    /// that one can you delete the video later.
     Put {
         /// The video. Its name becomes the title.
         file: PathBuf,
@@ -145,7 +146,12 @@ async fn put(file: PathBuf, gateways: Gateways) -> anyhow::Result<()> {
     let link = VideoLink {
         id: uploaded.video.id,
     };
-    print(&format!("{}\n", link.at(&uploaded.gateway)))
+    let Uploaded { gateway, key, .. } = uploaded;
+    eprintln!(
+        "To delete the video later: {}",
+        link.to_manage(&gateway, &key)
+    );
+    print(&format!("{}\n", link.at(&gateway)))
 }
 
 /// Unlike `print!`, it does not panic if nobody reads the output.

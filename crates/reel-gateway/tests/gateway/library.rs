@@ -9,7 +9,7 @@ use axum::{Router, body::Bytes, serve::Listener};
 use futures_util::FutureExt;
 use reel_env::Env;
 use reel_events::{Faults, MemoryLog};
-use reel_gateway::{Routers, Services, WebPage};
+use reel_gateway::{Routers, Services, Sizes, WebPage};
 use reel_rpc::KnownMap;
 use reel_types::{
     Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog as _, FrameRate, Homes,
@@ -26,6 +26,7 @@ pub const TALK: VideoId = VideoId::from_bytes([1; 16]);
 pub const NEW: VideoId = VideoId::from_bytes([2; 16]);
 pub const UNKNOWN: VideoId = VideoId::from_bytes([3; 16]);
 pub const SEGMENTS: u32 = 3;
+pub const LARGEST_FILE: u64 = 2_500;
 /// The uploader of the talk has it. Nobody has one for the new video.
 pub const KEY: OwnerKey = OwnerKey::from_bytes([9; 16]);
 pub const SESSION: &str = "0123456789abcdef0123456789abcdef";
@@ -241,7 +242,11 @@ pub fn routers(add: impl FnOnce(&mut Services)) -> Routers {
         analytics: None,
     };
     add(&mut services);
-    reel_gateway::routers(env, services, WebPage::default(), 1_000)
+    let sizes = Sizes {
+        part: 1_000,
+        largest_file: LARGEST_FILE,
+    };
+    reel_gateway::routers(env, services, WebPage::default(), sizes)
 }
 
 pub async fn exchange(router: Router, request: String) -> Answer {

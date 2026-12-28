@@ -17,7 +17,7 @@ use std::{
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_gateway::{Mistake, Services, WebPage};
+use reel_gateway::{Mistake, Services, Sizes, WebPage};
 use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
@@ -129,7 +129,10 @@ impl Gateway {
                 analytics: analytics.map(|analytics| Arc::new(analytics) as Arc<_>),
             },
             WebPage::default(),
-            self.part_size,
+            Sizes {
+                part: self.part_size,
+                largest_file: u64::MAX,
+            },
             self.mistake.get(),
         );
         tokio::spawn(axum::serve(public, routers.public).into_future());

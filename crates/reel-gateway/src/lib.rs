@@ -29,7 +29,7 @@ use axum::{
 };
 use reel_env::Env;
 use reel_rpc::KnownMap;
-use reel_types::{Analytics, Chunks, Cluster, EventLog, Metadata};
+use reel_types::{Analytics, Chunks, Cluster, EventLog, MAX_CHUNKS, Metadata};
 use tokio::sync::Semaphore;
 
 use error::ApiError;
@@ -55,7 +55,7 @@ struct Gateway {
     events: Option<Arc<dyn EventLog>>,
     analytics: Option<Arc<dyn Analytics>>,
     web_page: Arc<WebPage>,
-    part_size: u32,
+    sizes: Sizes,
     part_slots: Arc<Semaphore>,
     #[cfg(feature = "sim")]
     mistake: Option<Mistake>,
@@ -73,8 +73,17 @@ pub struct Services {
     pub analytics: Option<Arc<dyn Analytics>>,
 }
 
+/// The sizes that uploads can have, in bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Sizes {
+    /// Every part but the last has exactly this many.
+    pub part: u32,
+    /// A larger file is refused. A file can also not have more than [`MAX_CHUNKS`] parts.
+    pub largest_file: u64,
+}
+
 impl Gateway {
-    fn new(env: Env, services: Services, web_page: WebPage, part_size: u32) -> Self {
+    fn new(env: Env, services: Services, web_page: WebPage, sizes: Sizes) -> Self {
         let Services {
             chunks,
             metadata,
@@ -83,6 +92,7 @@ impl Gateway {
             events,
             analytics,
         } = services;
+        let most_parts = u64::from(sizes.part).saturating_mul(MAX_CHUNKS as u64);
         Self {
             env,
             port: Port::Public,
@@ -93,7 +103,10 @@ impl Gateway {
             events,
             analytics,
             web_page: Arc::new(web_page),
-            part_size,
+            sizes: Sizes {
+                largest_file: sizes.largest_file.min(most_parts),
+                ..sizes
+            },
             part_slots: Arc::new(Semaphore::new(PARTS_IN_MEMORY)),
             #[cfg(feature = "sim")]
             mistake: None,
@@ -110,9 +123,8 @@ pub struct Routers {
     pub admin: Router,
 }
 
-/// Every part of an upload but the last must have exactly `part_size` bytes.
-pub fn routers(env: Env, services: Services, web_page: WebPage, part_size: u32) -> Routers {
-    Gateway::new(env, services, web_page, part_size).routers()
+pub fn routers(env: Env, services: Services, web_page: WebPage, sizes: Sizes) -> Routers {
+    Gateway::new(env, services, web_page, sizes).routers()
 }
 
 /// The same for a gateway that makes this mistake, if any.
@@ -121,12 +133,12 @@ pub fn routers_with_mistake(
     env: Env,
     services: Services,
     web_page: WebPage,
-    part_size: u32,
+    sizes: Sizes,
     mistake: Option<Mistake>,
 ) -> Routers {
     let gateway = Gateway {
         mistake,
-        ..Gateway::new(env, services, web_page, part_size)
+        ..Gateway::new(env, services, web_page, sizes)
     };
     gateway.routers()
 }
@@ -153,6 +165,7 @@ impl Gateway {
 
 fn shared_routes() -> Router<Gateway> {
     Router::new()
+        .route("/v1/limits", get(uploads::limits))
         .route("/v1/uploads", post(uploads::open))
         .route("/v1/uploads/{id}/parts/{n}", put(uploads::store_part))
         .route("/v1/uploads/{id}/commit", post(uploads::commit))

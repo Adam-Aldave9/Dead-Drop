@@ -60,6 +60,15 @@ export function formatTime(millis: number, signDisplay: "auto" | "exceptZero" = 
   }).format(millis / length);
 }
 
+/** Only roughly, because nobody knows it better. */
+export function formatTimeLeft(seconds: number) {
+  if (seconds < 60) return "less than a minute left";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60
+    ? `about ${formatTime(minutes * 60_000)} left`
+    : `about ${formatTime(Math.round(seconds / 360) * 360_000)} left`;
+}
+
 export function formatAge(millis: number) {
   return millis < JUST_NOW ? "just now" : `${formatTime(millis)} ago`;
 }

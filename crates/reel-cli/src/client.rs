@@ -18,8 +18,8 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use reel_env::Env;
 use reel_types::{
-    MAX_CHUNK_SIZE, NodeId, RequestId, SessionId,
-    api::{Failure, NODE_HEADER, SESSION_HEADER},
+    MAX_CHUNK_SIZE, NodeId, OwnerKey, RequestId, SessionId,
+    api::{Failure, NODE_HEADER, OWNER_HEADER, SESSION_HEADER},
 };
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
@@ -202,9 +202,18 @@ impl Client {
         request_id: RequestId,
         json: Bytes,
     ) -> Result<Answer, PutError> {
-        let request = request(Method::POST, path)
-            .header("idempotency-key", request_id.to_string())
-            .header(CONTENT_TYPE, "application/json");
+        let request = json_request(path, request_id);
+        self.send(request.body(Full::new(json))?).await
+    }
+
+    pub(crate) async fn commit(
+        &self,
+        path: &str,
+        request_id: RequestId,
+        key: &OwnerKey,
+        json: Bytes,
+    ) -> Result<Answer, PutError> {
+        let request = json_request(path, request_id).header(OWNER_HEADER, key.to_string());
         self.send(request.body(Full::new(json))?).await
     }
 
@@ -324,6 +333,12 @@ impl Client {
 
 fn request(method: Method, path: &str) -> http::request::Builder {
     Request::builder().method(method).uri(path)
+}
+
+fn json_request(path: &str, request_id: RequestId) -> http::request::Builder {
+    request(Method::POST, path)
+        .header("idempotency-key", request_id.to_string())
+        .header(CONTENT_TYPE, "application/json")
 }
 
 fn cut(error: hyper::Error) -> RequestError {

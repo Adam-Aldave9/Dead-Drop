@@ -36,11 +36,11 @@ use reel_env::{BoxFuture, Connection, Env, File, Listener, Network};
 use reel_events::KafkaLog;
 use reel_types::{
     ChunkId, ClusterEvent, Event, EventLog, FFMPEG_VERSION, Logged, MAX_CHUNK_SIZE, NodeId, Offset,
-    Partition, PlaybackEvent, Quality, SessionId, Topic, VideoEvent, VideoId,
+    OwnerKey, Partition, PlaybackEvent, Quality, SessionId, Topic, VideoEvent, VideoId,
     api::{
-        ClusterStatus, CommitUpload, Health, HotVideoViewers, MissingParts, NODE_HEADER,
-        OpenedUpload, PlaybackReport, PlayerEvent, ProcessingState, ProcessingStatus, Replays,
-        SESSION_HEADER, StoredPart, Timeline, TimelineEvent, VideoDetails, VideoInfo,
+        ClusterStatus, CommitUpload, Health, HotVideoViewers, Limits, MissingParts, NODE_HEADER,
+        OWNER_HEADER, OpenedUpload, PlaybackReport, PlayerEvent, ProcessingState, ProcessingStatus,
+        Replays, SESSION_HEADER, StoredPart, Timeline, TimelineEvent, VideoDetails, VideoInfo,
     },
 };
 use tempfile::TempDir;
@@ -582,6 +582,46 @@ async fn a_node_that_lost_its_disk_gets_its_place_back() {
         nodes[down] = cluster.start(down);
         nodes[lost].wait_for(down, Health::Responding).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_has_to_be_small_enough_and_belongs_to_its_uploader() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = [5, 6].map(|mebibytes| {
+        let folder = folder.path().join(mebibytes.to_string());
+        Env::real().disk.create_dir(&folder).unwrap();
+        create_file(&folder, mebibytes).0
+    });
+    let cluster = Cluster::new().await;
+    let limit = 5 * MIB;
+    let settings = ["--max-file-size", &limit.to_string()];
+    let nodes: Vec<_> = (0..NODES)
+        .map(|node| cluster.start_with(node, &settings))
+        .collect();
+    let node = &nodes[0];
+    node.wait_for_cluster().await;
+    let limits: Limits = serde_json::from_slice(&node.body("/v1/limits").await).unwrap();
+    assert_eq!(limits.largest_file, limit as u64);
+
+    let gateway: reel_cli::Gateways = format!("http://127.0.0.1:{}", node.port).parse().unwrap();
+    let put = async |file: &Path| reel_cli::put(Env::real(), gateway.clone(), file, |_| {}).await;
+    let refused = put(&files[1]).await.unwrap_err().to_string();
+    assert!(refused.contains("at most 5242880 bytes"), "{refused}");
+    let uploaded = put(&files[0]).await.unwrap();
+
+    let path = format!("/v1/videos/{}", uploaded.video.id);
+    let delete = async |key: OwnerKey| {
+        let request = Request::delete(&path)
+            .header("host", "node")
+            .header(OWNER_HEADER, key.to_string());
+        let request = request.body(Full::default()).unwrap();
+        let (response, connection) = nodes[1].exchange_request(request).await;
+        connection.abort();
+        response.status()
+    };
+    let other = OwnerKey::from_bytes([1; 16]);
+    assert_eq!(delete(other).await, StatusCode::FORBIDDEN);
+    assert_eq!(delete(uploaded.key).await, StatusCode::NO_CONTENT);
 }
 
 #[test]

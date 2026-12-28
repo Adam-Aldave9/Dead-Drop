@@ -25,7 +25,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::{HeaderMap, Method, Request, StatusCode, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use reel_env::{Connection, Env, Listener, sim::SimDisk};
-use reel_gateway::{Services, WebPage};
+use reel_gateway::{Services, Sizes, WebPage};
 use reel_meta::{State, apply};
 use reel_rpc::KnownMap;
 use reel_types::{
@@ -460,7 +460,10 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
                     analytics: None,
                 },
                 WebPage::default(),
-                1_000,
+                Sizes {
+                    part: 1_000,
+                    largest_file: u64::MAX,
+                },
             );
             let public = axum::serve(public, routers.public).into_future();
             let admin = axum::serve(admin, routers.admin).into_future();

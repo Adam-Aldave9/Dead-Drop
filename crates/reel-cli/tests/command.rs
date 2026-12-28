@@ -12,6 +12,7 @@ use std::{
 };
 
 use reel_env::Env;
+use reel_types::OwnerKey;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     task::JoinHandle,
@@ -22,16 +23,36 @@ const NOBODY: &str = "http://127.0.0.1:1";
 const ALONE: &str = r#"{"epoch":0,"leader":null,"nodes":[]}"#;
 
 /// Starts a node that gives this answer to one request.
-async fn node(status: &str, body: &str) -> (String, JoinHandle<()>) {
+async fn node(status: &str, body: &str) -> (String, JoinHandle<Vec<String>>) {
+    node_with(&[(status, body)]).await
+}
+
+/// Starts a node that gives these answers, each to a connection of its own. It returns what it was
+/// asked.
+async fn node_with(answers: &[(&str, &str)]) -> (String, JoinHandle<Vec<String>>) {
     let any = (Ipv4Addr::LOCALHOST, 0).into();
     let listener = Env::real().network.listen(any).await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
-    let size = body.len();
-    let answer = format!("HTTP/1.1 {status}\r\ncontent-length: {size}\r\n\r\n{body}");
+    let answers: Vec<_> = answers
+        .iter()
+        .map(|(status, body)| {
+            let size = body.len();
+            format!("HTTP/1.1 {status}\r\ncontent-length: {size}\r\n\r\n{body}")
+        })
+        .collect();
     let answering = tokio::spawn(async move {
-        let (mut connection, _) = listener.accept().await.unwrap();
-        let _ = connection.read(&mut [0; 1_024]).await.unwrap();
-        connection.write_all(answer.as_bytes()).await.unwrap();
+        let mut asked = Vec::new();
+        for answer in answers {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 1_024];
+            let size = connection.read(&mut request).await.unwrap();
+            request.truncate(size);
+            connection.write_all(answer.as_bytes()).await.unwrap();
+            // The client leaves once it has the answer.
+            let _ = connection.read_to_end(&mut request).await;
+            asked.push(String::from_utf8(request).unwrap());
+        }
+        asked
     });
     (gateway, answering)
 }
@@ -58,6 +79,32 @@ fn a_failed_upload_is_reported() {
         "{message}"
     );
     assert!(message.contains("cannot read the file"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_prints_its_link_and_tells_the_key_apart_from_it() {
+    let id = "00112233445566778899aabbccddeeff";
+    let opened = format!(r#"{{"id":"{id}","deadline":0,"part_size":4194304}}"#);
+    let saved = format!(
+        r#"{{"id":"{id}","title":"Cargo","media_type":"video/mp4","size":4,"created_at":0}}"#
+    );
+    let answers = [("201 Created", &*opened), ("200 OK", &*saved)];
+    let (gateway, answering) = node_with(&answers).await;
+    let output = Command::new(env!("CARGO_BIN_EXE_reel"))
+        .args(["put", "Cargo.toml", "--gateway", &gateway])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{shown}");
+    let link = format!("{gateway}/f/{id}");
+    assert_eq!(output.stdout, format!("{link}\n").as_bytes());
+
+    let (_, key) = shown.split_once(&format!("{link}#key=")).unwrap();
+    let key: OwnerKey = key.trim_end().parse().unwrap();
+    let asked = answering.await.unwrap();
+    assert!(!asked[0].contains("reel-owner-key"), "{}", asked[0]);
+    let sent = format!("reel-owner-key: {key}\r\n");
+    assert!(asked[1].contains(&sent), "{}", asked[1]);
 }
 
 #[test]

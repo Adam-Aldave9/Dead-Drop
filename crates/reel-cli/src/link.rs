@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use reel_types::VideoId;
+use reel_types::{OwnerKey, VideoId};
 
 use crate::Gateway;
 
@@ -17,6 +17,11 @@ pub struct InvalidLink;
 impl VideoLink {
     pub fn at(&self, gateway: &Gateway) -> String {
         format!("{gateway}/f/{}", self.id)
+    }
+
+    /// For the uploader. A browser never sends what follows the `#`.
+    pub fn to_manage(&self, gateway: &Gateway, key: &OwnerKey) -> String {
+        format!("{}#key={key}", self.at(gateway))
     }
 }
 
@@ -43,9 +48,13 @@ mod tests {
         let link = VideoLink {
             id: ID.parse().unwrap(),
         };
-        let printed = link.at(&"http://127.0.0.1:8080".parse().unwrap());
+        let gateway = "http://127.0.0.1:8080".parse().unwrap();
+        let printed = link.at(&gateway);
         assert_eq!(printed, format!("http://127.0.0.1:8080/f/{ID}"));
-        for text in [printed.clone(), printed + "#key=1", ID.to_owned()] {
+        let to_manage = link.to_manage(&gateway, &OwnerKey::from_bytes([1; 16]));
+        let key = "01".repeat(16);
+        assert_eq!(to_manage, format!("{printed}#key={key}"));
+        for text in [printed, to_manage, ID.to_owned()] {
             assert_eq!(text.parse(), Ok(link), "{text}");
         }
     }

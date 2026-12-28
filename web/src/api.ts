@@ -5,6 +5,10 @@ const TIME_LIMIT = 10_000;
 const MOST_TRIES = 15;
 const RETRY_PAUSE = 1_000;
 
+/** The server may ask several nodes about every part of a large file. */
+const COMMIT_TIME_LIMIT = 60_000;
+
+const OWNER_HEADER = "Reel-Owner-Key";
 export const SESSION_HEADER = "Reel-Session";
 /** Stands for one viewer, and is stored nowhere. The server counts no request without it. */
 export const SESSION = randomHex();
@@ -18,8 +22,13 @@ export type Video = {
   created_at: number;
 };
 
-/** `VideoDetails` in the same file. The rest is `null` if the gateway cannot find out right now. */
-export type VideoDetails = Video & { processing: ProcessingStatus | null };
+/** `VideoDetails` in the same file. */
+export type VideoDetails = Video & {
+  /** `null` if the gateway cannot find out right now. */
+  processing: ProcessingStatus | null;
+  /** Whether the key is that of the uploader. Missing if the request had none. */
+  yours?: boolean;
+};
 
 export type ProcessingStatus = {
   state: "not_started" | "running" | "done" | "failed" | "refused";
@@ -39,20 +48,59 @@ export type PlayerEvent =
   | { kind: "seek"; from: number; to: number };
 
 /** `status` is missing if no server answered. */
-export type Answer<T> = { ok: true; body: T } | { ok: false; reason: string; status?: number };
+export type Answer<T> = { ok: true; body: T } | Refusal;
 
-export function showVideo(id: string) {
-  return get<VideoDetails>(`/v1/videos/${id}`);
+/** `missing` has the hashes of the parts that the server lacks, if that is what stops a commit. */
+export type Refusal = { ok: false; reason: string; status?: number; missing?: string[] };
+
+/** The key is that of the uploader. The admin port asks for none. */
+export function showVideo(id: string, key?: string) {
+  const request = { headers: withKey(key) };
+  return ask<VideoDetails>(`/v1/videos/${id}`, request, (response) => response.json());
 }
 
-export function startProcessing(id: string) {
-  return change(`/v1/videos/${id}/process`, "POST");
+export function startProcessing(id: string, key?: string) {
+  return change(`/v1/videos/${id}/process`, "POST", key);
 }
 
 /** A video that is gone already counts as deleted, because the answer to an earlier try can be lost. */
-export async function deleteVideo(id: string): Promise<Answer<undefined>> {
-  const answer = await change(`/v1/videos/${id}`, "DELETE");
+export async function deleteVideo(id: string, key?: string): Promise<Answer<undefined>> {
+  const answer = await change(`/v1/videos/${id}`, "DELETE", key);
   return !answer.ok && answer.status === 404 ? { ok: true, body: undefined } : answer;
+}
+
+/** The size of the largest file, in bytes. */
+export function showLimits() {
+  return get<{ largest_file: number }>("/v1/limits");
+}
+
+/** The same request ID always gets the same upload. */
+export function openUpload(requestId: string) {
+  const request = { method: "POST", headers: { "Idempotency-Key": requestId } };
+  return ask<{ id: string; part_size: number }>("/v1/uploads", request, (response) =>
+    response.json(),
+  );
+}
+
+export type Commit = { title: string; media_type: string; parts: string[] };
+
+/** The same request ID always gets the same video. */
+export function commitUpload(id: string, requestId: string, key: string, commit: Commit) {
+  const request = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": requestId,
+      ...withKey(key),
+    },
+    body: JSON.stringify(commit),
+  };
+  const path = `/v1/uploads/${id}/commit`;
+  return ask<Video>(path, request, (response) => response.json(), COMMIT_TIME_LIMIT);
+}
+
+function withKey(key: string | undefined): Record<string, string> {
+  return key === undefined ? {} : { [OWNER_HEADER]: key };
 }
 
 /** Nobody sends a lost report again, because the server may have counted it. */
@@ -85,8 +133,8 @@ export function get<T>(path: string, limit = TIME_LIMIT) {
 }
 
 /** Tries again while there is no leader. The key tells the server that it is the same change. */
-async function change(path: string, method: string) {
-  const headers = { "Idempotency-Key": randomHex() };
+async function change(path: string, method: string, key?: string) {
+  const headers = { "Idempotency-Key": randomHex(), ...withKey(key) };
   for (let tries = 1; ; tries += 1) {
     const answer = await ask(path, { method, headers }, async () => undefined);
     if (answer.ok || !mayPass(answer.status) || tries === MOST_TRIES) return answer;
@@ -110,8 +158,8 @@ async function ask<T>(
       return { ok: true, body: await read(response) };
     }
     const { status } = response;
-    const { error } = await response.json();
-    return { ok: false, reason: `The server reported a problem: ${error}.`, status };
+    const { error, missing } = await response.json();
+    return { ok: false, reason: `The server reported a problem: ${error}.`, status, missing };
   } catch {
     // The server answers in JSON even when it fails, so this answer is not from it.
     return { ok: false, reason: "The server cannot be reached." };

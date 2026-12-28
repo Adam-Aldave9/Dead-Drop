@@ -61,6 +61,8 @@ pub(crate) enum ApiError {
     EmptyPart,
     #[error("a file has at most {MAX_CHUNKS} parts")]
     TooManyParts,
+    #[error("a file has at most {0} bytes")]
+    FileTooLarge(u64),
     #[error("part {part} has {size} bytes, but every part before the last needs {expected}")]
     WrongPartSize {
         part: usize,
@@ -111,9 +113,10 @@ impl ApiError {
             Self::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Self::TooSlow(_) => StatusCode::REQUEST_TIMEOUT,
             Self::MissingParts(_) => StatusCode::CONFLICT,
-            Self::PartTooLarge(_) | Self::TooManyParts | Self::TooManyEvents => {
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
+            Self::PartTooLarge(_)
+            | Self::TooManyParts
+            | Self::FileTooLarge(_)
+            | Self::TooManyEvents => StatusCode::PAYLOAD_TOO_LARGE,
             Self::OutsideVideo { .. } => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::ReusedKey
             | Self::WrongPartSize { .. }

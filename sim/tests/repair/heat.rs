@@ -1,8 +1,8 @@
 //! The chunks of hot videos get two more copies and lose them again, while nodes fail or go by an
 //! old list.
 
-use reel_sim::{dice::Dice, runs::on_every_core};
-use reel_types::VideoId;
+use video_sim::{dice::Dice, runs::on_every_core};
+use video_types::VideoId;
 
 use super::{moves::old_chunks, *};
 

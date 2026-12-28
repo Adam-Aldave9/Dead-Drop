@@ -2,7 +2,7 @@
 
 use std::{ops::Range, time::Duration};
 
-use reel_env::{Env, sim::SimDisk};
+use video_env::{Env, sim::SimDisk};
 
 pub struct Dice(Env);
 

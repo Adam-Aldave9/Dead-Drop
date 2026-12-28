@@ -13,17 +13,17 @@ use std::{
 };
 
 use hyper::StatusCode;
-use reel_cli::{Progress, PutError, RequestError, Uploaded};
-use reel_env::{
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use turmoil::{Sim, hold, release, sim_elapsed};
+use video_cli::{Progress, PutError, RequestError, Uploaded};
+use video_env::{
     Env, Listener,
     sim::{Fault, SimDisk},
 };
-use reel_types::{
+use video_types::{
     ChunkId, MAX_CHUNKS, Timestamp, UploadId,
     api::{MissingParts, OpenedUpload, StoredPart, VideoInfo},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use turmoil::{Sim, hold, release, sim_elapsed};
 
 use crate::{
     GATEWAY, NO_LIMIT, NODES, PART, PORT, builder,
@@ -40,7 +40,7 @@ const PARTS: usize = 12;
 const MOMENTS: u32 = 60;
 const POWER_CUT: Duration = Duration::from_secs(3);
 
-/// A machine that runs `reel put`.
+/// A machine that runs `video put`.
 pub struct Cli {
     pub env: Env,
     pub exchanges: Exchanges,
@@ -93,7 +93,7 @@ impl Cli {
         report: impl Fn(Progress<'_>) + Send + Sync + 'static,
     ) -> Result<Uploaded, PutError> {
         let gateways = self.gateways.parse().unwrap();
-        reel_cli::put(self.env.clone(), gateways, Path::new(VIDEO), report).await
+        video_cli::put(self.env.clone(), gateways, Path::new(VIDEO), report).await
     }
 
     fn count_opened(&self) -> usize {

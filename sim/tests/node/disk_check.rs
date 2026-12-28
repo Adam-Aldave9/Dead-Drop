@@ -1,4 +1,4 @@
-//! The disk check runs in the real `reeld`, at its real pace.
+//! The disk check runs in the real `video-node`, at its real pace.
 
 use std::{
     cell::{Cell, RefCell},
@@ -9,9 +9,9 @@ use std::{
     time::Duration,
 };
 
-use reel_env::Env;
-use reel_placement::rank;
-use reel_types::{ChunkId, CommandSet, FailureDomain, InstanceId, Node, NodeId, NodeState};
+use video_env::Env;
+use video_placement::rank;
+use video_types::{ChunkId, CommandSet, FailureDomain, InstanceId, Node, NodeId, NodeState};
 
 use crate::{
     DATA_DIR, Machine, NO_LIMIT, NODES, PART, builder, chunk_path,
@@ -24,7 +24,7 @@ const HOSTS: [&str; 4] = [NODES[0], NODES[1], NODES[2], "node-4"];
 const DAMAGED: [usize; 2] = [1, 3];
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
-/// What happens on a machine before `reeld` starts on it again.
+/// What happens on a machine before `video-node` starts on it again.
 #[derive(Debug, Clone, Copy)]
 enum Before {
     Damage,
@@ -107,7 +107,7 @@ fn a_damaged_chunk_is_replaced_within_an_hour_if_there_are_few() {
                         looked.set(looked.get() + 1);
                     }
                 }
-                Ok(reeld::run(env, config, pending()).await?)
+                Ok(video_node::run(env, config, pending()).await?)
             }
         });
     }

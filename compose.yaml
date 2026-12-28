@@ -1,14 +1,16 @@
-# Reel has no user accounts, so ports are published on this machine only: 8081 to 8085 for viewers,
+# There are no user accounts, so ports are published on this machine only: 8081 to 8085 for viewers,
 # and 8091 to 8095 for the admin page. The nodes trust each other, so the port between them is not
 # published at all.
-x-reeld: &reeld
+name: video-store
+
+x-node: &node
   build: .
   # Longer than a node needs to finish its streams (10 seconds) and to hand over.
   stop_grace_period: 20s
-  # Whoever asks for `reeld` reaches any node that runs.
+  # Whoever asks for `node` reaches any node that runs.
   networks:
     default:
-      aliases: [reeld]
+      aliases: [node]
   healthcheck:
     test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
     start_period: 10s
@@ -22,86 +24,86 @@ x-reeld: &reeld
 
 x-environment: &environment
   # Inside the container. Only the published port leads there.
-  REEL_ADMIN_LISTEN: 0.0.0.0:8090
+  VIDEO_ADMIN_LISTEN: 0.0.0.0:8090
   # The same on every node.
-  REEL_METADATA_NODES: &metadata_nodes 1=reeld-1:9000,2=reeld-2:9000,3=reeld-3:9000
-  REEL_CAPACITY: ${REEL_CAPACITY:-21474836480} # 20 GiB for each node
+  VIDEO_METADATA_NODES: &metadata_nodes 1=node-1:9000,2=node-2:9000,3=node-3:9000
+  VIDEO_CAPACITY: ${VIDEO_CAPACITY:-21474836480} # 20 GiB for each node
   # 5 GiB, so that one video cannot fill the cluster.
-  REEL_MAX_FILE_SIZE: ${REEL_MAX_FILE_SIZE:-5368709120}
+  VIDEO_MAX_FILE_SIZE: ${VIDEO_MAX_FILE_SIZE:-5368709120}
   # Outside of a demo, a lost node gets 10 minutes to return.
-  REEL_DOWN_AFTER: ${REEL_DOWN_AFTER:-20}
+  VIDEO_DOWN_AFTER: ${VIDEO_DOWN_AFTER:-20}
   # `report` only logs the chunks that a node no longer needs, and `off` keeps them silently.
-  REEL_DELETION: ${REEL_DELETION:-delete}
-  REEL_KAFKA: &kafka kafka:9092
-  REEL_ANALYTICS: analytics:9000
+  VIDEO_DELETION: ${VIDEO_DELETION:-delete}
+  VIDEO_KAFKA: &kafka kafka:9092
+  VIDEO_ANALYTICS: analytics:9000
 
 services:
-  reeld-1:
-    <<: *reeld
+  node-1:
+    <<: *node
     environment:
       <<: *environment
-      REEL_NODE_ID: 1
+      VIDEO_NODE_ID: 1
     ports:
       - "127.0.0.1:8081:8080"
       - "127.0.0.1:8091:8090"
     volumes:
-      - data-1:/var/lib/reel
+      - data-1:/var/lib/video-store
 
-  reeld-2:
-    <<: *reeld
+  node-2:
+    <<: *node
     environment:
       <<: *environment
-      REEL_NODE_ID: 2
+      VIDEO_NODE_ID: 2
     ports:
       - "127.0.0.1:8082:8080"
       - "127.0.0.1:8092:8090"
     volumes:
-      - data-2:/var/lib/reel
+      - data-2:/var/lib/video-store
 
-  reeld-3:
-    <<: *reeld
+  node-3:
+    <<: *node
     environment:
       <<: *environment
-      REEL_NODE_ID: 3
+      VIDEO_NODE_ID: 3
     ports:
       - "127.0.0.1:8083:8080"
       - "127.0.0.1:8093:8090"
     volumes:
-      - data-3:/var/lib/reel
+      - data-3:/var/lib/video-store
 
   # These two keep no metadata, so they have to say where the others reach them.
-  reeld-4:
-    <<: *reeld
+  node-4:
+    <<: *node
     environment:
       <<: *environment
-      REEL_NODE_ID: 4
-      REEL_ADDRESS: reeld-4:9000
+      VIDEO_NODE_ID: 4
+      VIDEO_ADDRESS: node-4:9000
     ports:
       - "127.0.0.1:8084:8080"
       - "127.0.0.1:8094:8090"
     volumes:
-      - data-4:/var/lib/reel
+      - data-4:/var/lib/video-store
 
-  reeld-5:
-    <<: *reeld
+  node-5:
+    <<: *node
     environment:
       <<: *environment
-      REEL_NODE_ID: 5
-      REEL_ADDRESS: reeld-5:9000
+      VIDEO_NODE_ID: 5
+      VIDEO_ADDRESS: node-5:9000
     ports:
       - "127.0.0.1:8085:8080"
       - "127.0.0.1:8095:8090"
     volumes:
-      - data-5:/var/lib/reel
+      - data-5:/var/lib/video-store
 
   # Encodes the videos. It serves nobody, so it has no port, no healthcheck and not the name
-  # `reeld`. `--scale worker=4` starts four.
+  # `node`. `--scale worker=4` starts four.
   worker:
     build: .
-    cpus: ${REEL_WORKER_CPUS:-2}
+    cpus: ${VIDEO_WORKER_CPUS:-2}
     environment:
-      REEL_WORKER: "true"
-      REEL_METADATA_NODES: *metadata_nodes
+      VIDEO_WORKER: "true"
+      VIDEO_METADATA_NODES: *metadata_nodes
     develop: *rebuild
 
   # Counts who watches what, and proposes which videos are hot. The nodes work without it, too, so
@@ -109,16 +111,16 @@ services:
   analytics:
     build: .
     environment:
-      REEL_COUNT_EVENTS: "true"
-      REEL_METADATA_NODES: *metadata_nodes
-      REEL_KAFKA: *kafka
+      VIDEO_COUNT_EVENTS: "true"
+      VIDEO_METADATA_NODES: *metadata_nodes
+      VIDEO_KAFKA: *kafka
       # A window is 10 seconds long. `demo.env` has lower numbers.
-      REEL_HOT_VIEWERS: ${REEL_HOT_VIEWERS:-50}
-      REEL_HOT_WINDOWS: ${REEL_HOT_WINDOWS:-12}
-      REEL_QUIET_VIEWERS: ${REEL_QUIET_VIEWERS:-15}
-      REEL_QUIET_WINDOWS: ${REEL_QUIET_WINDOWS:-90}
+      VIDEO_HOT_VIEWERS: ${VIDEO_HOT_VIEWERS:-50}
+      VIDEO_HOT_WINDOWS: ${VIDEO_HOT_WINDOWS:-12}
+      VIDEO_QUIET_VIEWERS: ${VIDEO_QUIET_VIEWERS:-15}
+      VIDEO_QUIET_WINDOWS: ${VIDEO_QUIET_WINDOWS:-90}
     volumes:
-      - analytics:/var/lib/reel
+      - analytics:/var/lib/video-store
     develop: *rebuild
 
   # Carries events between the nodes. They work without it, too, so nothing waits for it.
@@ -151,16 +153,16 @@ services:
   web: &web
     build: web
     environment:
-      REEL_GATEWAY: http://reeld:8080
+      VIDEO_GATEWAY: http://node:8080
     ports:
       - "127.0.0.1:5173:5173"
     depends_on:
-      reeld-1: &healthy
+      node-1: &healthy
         condition: service_healthy
-      reeld-2: *healthy
-      reeld-3: *healthy
-      reeld-4: *healthy
-      reeld-5: *healthy
+      node-2: *healthy
+      node-3: *healthy
+      node-4: *healthy
+      node-5: *healthy
     develop:
       watch:
         - action: rebuild
@@ -169,11 +171,11 @@ services:
           path: web
           target: /app
 
-  # The same for whoever runs Reel, at http://localhost:5174/admin.
+  # The same for whoever runs the cluster, at http://localhost:5174/admin.
   web-admin:
     <<: *web
     environment:
-      REEL_GATEWAY: http://reeld:8090
+      VIDEO_GATEWAY: http://node:8090
     ports:
       - "127.0.0.1:5174:5173"
 

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 readonly CONTEXT=rancher-desktop
-readonly NAMESPACE=reel
+readonly NAMESPACE=video-store
 readonly GATEWAY=http://127.0.0.1:8080
 readonly ADMIN_PORT=8090
 readonly MINUTES=${MINUTES:-30}
@@ -20,7 +20,7 @@ readonly PLAYED_PER_SECOND=5000000
 # The player buffer of the outline, in seconds. A picture that waits for longer stops.
 readonly PLAYER_BUFFER=12
 readonly LONGEST_REPAIR=300
-readonly ALL=app=reel
+readonly ALL=app=video-store
 # The others work without these two, so nobody waits for them until the end.
 readonly NEEDED="$ALL,role notin (kafka, analytics)"
 
@@ -76,7 +76,7 @@ wait_for_pods() {
 put() {
   local link
   head -c "$2" /dev/urandom > "$1"
-  link=$("$reel" put --gateway "$GATEWAY" "$1") || return
+  link=$("$cli" put --gateway "$GATEWAY" "$1") || return
   echo "${link/\/f\///v1/videos/}/original"
 }
 
@@ -171,12 +171,12 @@ server=$(kubectl config view --minify --context "$CONTEXT" \
   stop "there is no kubectl context $CONTEXT"
 [[ $server == https://127.0.0.1:* ]] || stop "the cluster of $CONTEXT is not on this machine"
 
-cargo build --quiet --release -p reel-cli
-readonly reel=target/release/reel
+cargo build --quiet --release -p video-cli
+readonly cli=target/release/video
 pods=$(count_pods "$ALL")
 needed=$(count_pods "$NEEDED")
 readonly pods needed
-((pods > 0)) || stop "Reel does not run in the namespace $NAMESPACE. Apply deploy/reel.yaml first"
+((pods > 0)) || stop "nothing runs in the namespace $NAMESPACE. Apply deploy/video-store.yaml first"
 wait_for_pods "$ALL" "$pods" 60 || stop "not all of the $pods pods are ready"
 
 touch "$work/problems"

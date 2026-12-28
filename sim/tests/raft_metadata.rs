@@ -21,17 +21,17 @@ use std::{
 use bytes::Bytes;
 use futures_util::{Stream, stream};
 use openraft::errors::Fatal;
-use reel_env::{
+use tokio::sync::Notify;
+use video_env::{
     Connection, Env,
     sim::{Fault, SimDisk},
 };
-use reel_meta::{RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits};
-use reel_rpc::{KnownMap, MetadataServices, Services};
-use reel_types::{
+use video_meta::{RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits};
+use video_rpc::{KnownMap, MetadataServices, Services};
+use video_types::{
     Change, ChunkId, GarbageLimits, Metadata, NodeChunks, NodeId, Object, Outcome, Reply,
     RequestId, StoreError,
 };
-use tokio::sync::Notify;
 
 const ROOT: &str = "/data";
 const REQUESTS: u8 = 4;
@@ -81,7 +81,7 @@ async fn start(env: &Env) -> Arc<RaftMetadata> {
         metadata: Some(MetadataServices::of(&metadata)),
         map: Arc::new(KnownMap::new(env.clone())),
     };
-    tokio::spawn(reel_rpc::serve(accept(env).await, services, pending()));
+    tokio::spawn(video_rpc::serve(accept(env).await, services, pending()));
     metadata.create_group().await.unwrap();
     while open_upload(&metadata, 0).await.is_err() {
         env.clock.sleep(Duration::from_millis(10)).await;
@@ -113,7 +113,7 @@ async fn assert_stops(env: &Env, metadata: &RaftMetadata) {
 
 /// Returns whether the disk failed before all requests were done.
 fn survives(calls: u64, fault: Fault) -> bool {
-    let mut sim = reel_sim::builder(calls).build();
+    let mut sim = video_sim::builder(calls).build();
     let disk = SimDisk::new();
     let env = Env::simulated(calls, disk.clone());
     let acknowledged = Rc::new(RefCell::new(Vec::new()));
@@ -188,7 +188,7 @@ fn a_node_whose_disk_fails_stops_and_a_restart_brings_everything_back() {
 #[test]
 fn a_full_disk_stops_the_node_but_loses_nothing() {
     const ROOM: u64 = 4 * 1024 * 1024;
-    let mut sim = reel_sim::builder(1)
+    let mut sim = video_sim::builder(1)
         .simulation_duration(Duration::from_secs(60))
         .build();
     let acknowledged = Rc::new(RefCell::new(Vec::new()));

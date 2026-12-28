@@ -5,7 +5,7 @@ use std::{
     sync::Mutex,
 };
 
-use reel_sim::runs::on_every_core;
+use video_sim::runs::on_every_core;
 
 use crate::model::{Model, State};
 

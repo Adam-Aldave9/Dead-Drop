@@ -1,4 +1,4 @@
-//! `reel put` uploads one video after another and viewers play them, while one node at a time is
+//! `video put` uploads one video after another and viewers play them, while one node at a time is
 //! gone.
 
 use std::{
@@ -13,18 +13,18 @@ use std::{
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode, body::Incoming, client::conn::http1};
 use hyper_util::rt::TokioIo;
-use reel_env::{
+use serde::{Deserialize, Serialize};
+use video_env::{
     Env,
     sim::{Fault, SimDisk},
 };
-use reel_sim::{
+use video_sim::{
     CrashKind,
     dice::Dice,
     millis,
     runs::{self, Run},
 };
-use reel_types::api::VideoInfo;
-use serde::{Deserialize, Serialize};
+use video_types::api::VideoInfo;
 
 use crate::{
     LARGE_PART, LONGEST_DELAY, Machine, NO_LIMIT, NODES, PORT, builder,
@@ -38,7 +38,7 @@ const VIEWERS: [&str; 2] = ["viewer-1", "viewer-2"];
 const CLIENTS: [&str; 4] = ["cli", "operator", VIEWERS[0], VIEWERS[1]];
 const MOST_PARTS: u64 = 30;
 /// How many messages wait for a reader, so that a slow viewer holds up its node. All clients may
-/// connect at once and need one each: four times `reel put`, the viewers and the operator.
+/// connect at once and need one each: four times `video put`, the viewers and the operator.
 const SMALL_BUFFERS: usize = 8;
 /// How long a player takes for one part, which makes 16 Mbit/s.
 const PART_TIME: Duration = Duration::from_millis(50);
@@ -58,7 +58,7 @@ enum Moment {
     AtOnce,
     /// In the middle of a disk job, after this many more calls.
     InDiskJob(u64),
-    /// As soon as `reel put` has saved another video. Its last copies are still being written.
+    /// As soon as `video put` has saved another video. Its last copies are still being written.
     AfterUpload,
 }
 
@@ -109,13 +109,13 @@ impl Node {
         }
         create_data_dir(env);
         let config = config(self.number, NO_LIMIT, LARGE_PART);
-        let result = reeld::run(env.clone(), config, pending()).await;
+        let result = video_node::run(env.clone(), config, pending()).await;
         assert!(disk.fault_reached(), "the node gave up: {result:?}");
         pending().await
     }
 }
 
-/// A video that `reel put` has reported as saved.
+/// A video that `video put` has reported as saved.
 struct Saved {
     info: VideoInfo,
     data: Vec<u8>,

@@ -3,12 +3,12 @@ use std::{future::pending, ops::Range, sync::Arc, time::Duration};
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode};
 use proptest::{collection::vec, prelude::*};
-use reel_types::{
+use tokio::{sync::Notify, task::JoinSet};
+use turmoil::Sim;
+use video_types::{
     ChunkId, MAX_CHUNKS, UploadId,
     api::{CommitUpload, Health, MissingParts, OpenedUpload, VideoInfo},
 };
-use tokio::{sync::Notify, task::JoinSet};
-use turmoil::Sim;
 
 use crate::{
     ADMIN_PORT, LARGE_PART, LARGE_VIDEO, Machine, NO_LIMIT, NODES, PART, builder, chunk_path,
@@ -158,7 +158,7 @@ fn a_deleted_video_is_gone_and_stays_gone() {
         admin.send(delete()).await.assert_refused(404);
         assert_eq!(client.get(&original(kept.id)).await.body, "data");
 
-        // Not 404, or `reel put` would take the upload for an expired one and start over.
+        // Not 404, or `video put` would take the upload for an expired one and start over.
         client.send(commit()).await.assert_refused(410);
         let other = request(Method::DELETE, &format!("/v1/videos/{}", kept.id), "");
         let reused = admin.send(with(other, "idempotency-key", key)).await;
@@ -185,7 +185,7 @@ fn every_node_shows_the_whole_cluster() {
                 assert_eq!((last.chunks, last.bytes), (3, 2_500));
             }
             let gateway = format!("http://{node}:{ADMIN_PORT}").parse().unwrap();
-            let shown = reel_cli::cluster_status(client.env.clone(), gateway).await;
+            let shown = video_cli::cluster_status(client.env.clone(), gateway).await;
             assert_eq!(shown.unwrap().nodes.len(), NODES.len());
         }
     });
@@ -400,7 +400,7 @@ fn a_chunk_that_is_damaged_everywhere_cuts_the_connection() {
                     let file = disk.open_or_create(&damaged).unwrap();
                     file.write_at(500, b"damage").unwrap();
                 });
-                Ok(reeld::run(env, config(node, NO_LIMIT, LARGE_PART), pending()).await?)
+                Ok(video_node::run(env, config(node, NO_LIMIT, LARGE_PART), pending()).await?)
             }
         });
     }

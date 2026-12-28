@@ -18,7 +18,7 @@ jobs:
           rustup default "$RUST_VERSION"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --exclude reel-sim
+      - run: cargo test --locked --workspace --exclude video-sim
 
   simulations:
     runs-on: ubuntu-24.04
@@ -35,7 +35,7 @@ jobs:
       # `--test cluster` alone would take longer than the limit. Run it before a merge.
       - run: |
           suites=$(ls sim/tests | sed 's/\.rs$//' | grep -vx cluster | sed 's/^/--test /')
-          cargo test --locked -p reel-sim --lib $suites
+          cargo test --locked -p video-sim --lib $suites
 
   web:
     runs-on: ubuntu-24.04

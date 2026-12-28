@@ -4,13 +4,13 @@ import { defineConfig, loadEnv, type ProxyOptions } from "vite";
 const LONGEST_SILENCE = 3_000;
 
 export default defineConfig(({ mode }) => {
-  const { REEL_GATEWAY = "http://127.0.0.1:8080" } = loadEnv(mode, ".", "REEL_");
+  const { VIDEO_GATEWAY = "http://127.0.0.1:8080" } = loadEnv(mode, ".", "VIDEO_");
   return {
     plugins: [react()],
     server: {
       port: 5173,
       strictPort: true,
-      proxy: { "/v1": { target: REEL_GATEWAY, configure: closeWithGateway } },
+      proxy: { "/v1": { target: VIDEO_GATEWAY, configure: closeWithGateway } },
     },
   };
 });

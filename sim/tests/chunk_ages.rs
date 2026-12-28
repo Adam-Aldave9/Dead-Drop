@@ -18,14 +18,14 @@ use std::{
 
 use bytes::Bytes;
 use proptest::{collection::vec, prelude::*};
-use reel_env::{
+use tokio::time::Instant;
+use video_env::{
     Clock, Env,
     sim::{Fault, SimDisk},
 };
-use reel_sim::runs::on_every_core;
-use reel_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
-use reel_types::{ChunkId, NodeChunks, StoreError, Timestamp};
-use tokio::time::Instant;
+use video_sim::runs::on_every_core;
+use video_storage::{ChunkStore, DataDir, Decision, Deletion, OpenError};
+use video_types::{ChunkId, NodeChunks, StoreError, Timestamp};
 
 const ROOT: &str = "/data";
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -64,7 +64,7 @@ fn run_node<L>(seed: u64, life: impl Fn(Env, SimDisk, Power) -> L + 'static)
 where
     L: Future<Output = bool> + 'static,
 {
-    let mut builder = reel_sim::builder(seed);
+    let mut builder = video_sim::builder(seed);
     let mut sim = builder
         .tick_duration(HOUR)
         .simulation_duration(Duration::MAX)

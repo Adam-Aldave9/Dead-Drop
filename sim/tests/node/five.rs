@@ -3,12 +3,12 @@
 use std::{cell::Cell, future::pending, rc::Rc, sync::Arc, time::Duration};
 
 use hyper::{Method, StatusCode};
-use reel_rpc::{KnownMap, RemoteChunks};
-use reel_types::{
+use video_node::{Config, SilenceLimits};
+use video_rpc::{KnownMap, RemoteChunks};
+use video_types::{
     ChunkId, NodeChunks, NodeId,
     api::{ClusterStatus, Health, VideoList},
 };
-use reeld::{Config, SilenceLimits};
 
 use crate::{
     Machine, NO_LIMIT, NODES, PART, builder,
@@ -102,14 +102,14 @@ fn five_nodes_and_a_gateway_share_videos_and_notice_a_lost_node() {
             let env = env.clone();
             async move {
                 create_data_dir(&env);
-                Ok(reeld::run(env, config_of(node), pending()).await?)
+                Ok(video_node::run(env, config_of(node), pending()).await?)
             }
         });
     }
     let env = Machine::new(201).env;
     sim.host(GATEWAY, move || {
         let env = env.clone();
-        async move { Ok(reeld::run(env, gateway_config(), pending()).await?) }
+        async move { Ok(video_node::run(env, gateway_config(), pending()).await?) }
     });
 
     let (is_lost, returns) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));

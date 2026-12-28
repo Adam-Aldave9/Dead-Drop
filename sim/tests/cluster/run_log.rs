@@ -10,10 +10,10 @@ use std::{
 };
 
 use bytes::Bytes;
-use reel_env::{Env, sim::SimDisk};
-use reel_events::{Faults, MemoryLog};
-use reel_sim::runs::Run;
-use reel_types::{
+use video_env::{Env, sim::SimDisk};
+use video_events::{Faults, MemoryLog};
+use video_sim::runs::Run;
+use video_types::{
     Event as _, EventLog, Offset, Partition, PlaybackEvent, Record, Reply, Target, Topic,
 };
 

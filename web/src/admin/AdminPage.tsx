@@ -12,12 +12,12 @@ export function AdminPage() {
   const videos = last?.videos;
 
   useEffect(() => {
-    document.title = "Reel admin";
+    document.title = "Dead Drop admin";
   }, []);
 
   return (
     <main className="admin">
-      <h1>Reel admin</h1>
+      <h1>Dead Drop admin</h1>
       <Cluster library={videos ?? (problem ? [] : undefined)} />
       <Videos videos={videos} problem={problem} />
     </main>

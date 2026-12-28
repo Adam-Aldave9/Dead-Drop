@@ -1,6 +1,6 @@
 import { load, loadAll, remove, save } from "./storage";
 
-const PREFIX = "reel.video.";
+const PREFIX = "owned.";
 const KEY = /^#key=([0-9a-f]{32})$/;
 
 /** A video whose key this browser has. */

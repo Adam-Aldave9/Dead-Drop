@@ -1,4 +1,5 @@
-//! Runs Reel on a simulated network, disk and clock, where a seed always replays the same run.
+//! Runs the cluster on a simulated network, disk and clock, where a seed always replays the same
+//! run.
 
 #![allow(
     clippy::unwrap_used,

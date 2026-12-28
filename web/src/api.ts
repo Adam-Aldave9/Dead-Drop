@@ -8,13 +8,13 @@ const RETRY_PAUSE = 1_000;
 /** The server may ask several nodes about every part of a large file. */
 const COMMIT_TIME_LIMIT = 60_000;
 
-const OWNER_HEADER = "Reel-Owner-Key";
-export const NODE_HEADER = "Reel-Node";
-export const SESSION_HEADER = "Reel-Session";
+const OWNER_HEADER = "Video-Owner-Key";
+export const NODE_HEADER = "Video-Node";
+export const SESSION_HEADER = "Video-Session";
 /** Stands for one viewer, and is stored nowhere. The server counts no request without it. */
 export const SESSION = randomHex();
 
-/** `VideoInfo` in `crates/reel-types/src/api.rs`. */
+/** `VideoInfo` in `crates/video-types/src/api.rs`. */
 export type Video = {
   id: string;
   title: string;

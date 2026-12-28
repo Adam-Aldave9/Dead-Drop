@@ -1,4 +1,4 @@
-/** The same endings as in `crates/reel-cli/src/put.rs`. */
+/** The same endings as in `crates/video-cli/src/put.rs`. */
 const BY_ENDING: Record<string, string> = {
   avi: "video/x-msvideo",
   m4v: "video/x-m4v",

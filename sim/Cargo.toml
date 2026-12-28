@@ -1,20 +1,20 @@
 [package]
-name = "reel-sim"
+name = "video-sim"
 edition.workspace = true
 publish.workspace = true
 version.workspace = true
-description = "Runs Reel on a simulated network, disk and clock"
+description = "Runs the cluster on a simulated network, disk and clock"
 
 [lints]
 workspace = true
 
 [dependencies]
-reel-env = { workspace = true, features = ["sim"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 turmoil.workspace = true
+video-env = { workspace = true, features = ["sim"] }
 
 [dev-dependencies]
 axum.workspace = true
@@ -25,16 +25,16 @@ hyper.workspace = true
 hyper-util.workspace = true
 openraft.workspace = true
 proptest.workspace = true
-reel-analytics.workspace = true
-reel-cli.workspace = true
-reel-events = { workspace = true, features = ["sim"] }
-reel-gateway = { workspace = true, features = ["sim"] }
-reel-meta = { workspace = true, features = ["sim"] }
-reel-placement.workspace = true
-reel-rpc.workspace = true
-reel-storage = { workspace = true, features = ["sim"] }
-reel-types.workspace = true
-reel-worker.workspace = true
-reeld.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+video-analytics.workspace = true
+video-cli.workspace = true
+video-events = { workspace = true, features = ["sim"] }
+video-gateway = { workspace = true, features = ["sim"] }
+video-meta = { workspace = true, features = ["sim"] }
+video-node.workspace = true
+video-placement.workspace = true
+video-rpc.workspace = true
+video-storage = { workspace = true, features = ["sim"] }
+video-types.workspace = true
+video-worker.workspace = true

@@ -16,8 +16,8 @@ use std::{
     thread,
 };
 
-use reel_env::Env;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use video_env::Env;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run<F> {
@@ -68,9 +68,9 @@ fn save(suite: &str, run: &Run<impl Serialize>) -> String {
     name
 }
 
-/// The seeds in `REEL_SEEDS`, which is one of them or a range, such as `7` or `1000..2000`.
+/// The seeds in `VIDEO_SEEDS`, which is one of them or a range, such as `7` or `1000..2000`.
 pub fn chosen_seeds() -> Option<Range<u64>> {
-    let chosen = env::var("REEL_SEEDS").ok()?;
+    let chosen = env::var("VIDEO_SEEDS").ok()?;
     let number = |text: &str| text.parse().unwrap();
     Some(match chosen.split_once("..") {
         Some((first, end)) => number(first)..number(end),
@@ -78,8 +78,8 @@ pub fn chosen_seeds() -> Option<Range<u64>> {
     })
 }
 
-/// Tries every saved run of the suite and then these seeds. `REEL_SEEDS` replaces both with other
-/// seeds, and `REEL_RUN` with the name of one saved run.
+/// Tries every saved run of the suite and then these seeds. `VIDEO_SEEDS` replaces both with other
+/// seeds, and `VIDEO_RUN` with the name of one saved run.
 ///
 /// Saves the seeds that fail, and returns how many runs there were.
 pub fn check<F>(
@@ -98,7 +98,7 @@ where
         });
         drawn.collect::<Vec<_>>()
     };
-    let runs = match (env::var("REEL_RUN"), chosen_seeds()) {
+    let runs = match (env::var("VIDEO_RUN"), chosen_seeds()) {
         (Ok(name), _) => vec![(Some(name.clone()), load(&name))],
         (Err(_), Some(chosen)) => drawn(chosen),
         (Err(_), None) => {

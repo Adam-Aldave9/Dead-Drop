@@ -3,12 +3,12 @@
 use std::{cell::RefCell, num::NonZeroU32, rc::Rc, time::Duration};
 
 use futures_util::future::join_all;
-use reel_cli::{Crowd, Load, LoadError};
-use reel_env::Env;
-use reel_meta::State;
-use reel_sim::{dice::Dice, millis};
-use reel_types::{Progress, VideoId};
 use serde::{Deserialize, Serialize};
+use video_cli::{Crowd, Load, LoadError};
+use video_env::Env;
+use video_meta::State;
+use video_sim::{dice::Dice, millis};
+use video_types::{Progress, VideoId};
 
 use super::analytics::Told;
 use crate::{
@@ -126,5 +126,5 @@ async fn watch(
         over: length.unwrap_or_default() / 2,
         length,
     };
-    reel_cli::load(env.clone(), gateways, video, crowd).await
+    video_cli::load(env.clone(), gateways, video, crowd).await
 }

@@ -13,15 +13,15 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use reel_env::{Env, sim::SimDisk};
-use reel_placement::rank;
-use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
-use reel_storage::ChunkStore;
-use reel_types::{
+use turmoil::Sim;
+use video_env::{Env, sim::SimDisk};
+use video_placement::rank;
+use video_rpc::{ClusterChunks, KnownMap, MetadataServices, RemoteChunks, Services};
+use video_storage::ChunkStore;
+use video_types::{
     ChunkId, Chunks, ClusterMap, CommandSet, Epoch, FailureDomain, Homes, InstanceId, News,
     Node as MapNode, NodeChunks, NodeId, NodeState, Reply, StoreError,
 };
-use turmoil::Sim;
 
 use super::{CALL_TIME, NO_LIMIT, ROOT, Silent, accept, caller, data, heard, no_map, open_stores};
 
@@ -203,7 +203,7 @@ pub fn start_nodes(sim: &mut Sim<'_>, mapped: u64) -> Rc<Vec<Node>> {
                     }),
                     map,
                 };
-                Ok(reel_rpc::serve(connections, services, std::future::pending()).await?)
+                Ok(video_rpc::serve(connections, services, std::future::pending()).await?)
             }
         });
     }
@@ -215,7 +215,7 @@ pub fn play(mapped: u64, test: impl AsyncFnOnce(&Script) + 'static) {
 }
 
 pub fn play_with_delay(longest: Duration, mapped: u64, test: impl AsyncFnOnce(&Script) + 'static) {
-    let mut sim = reel_sim::builder(1)
+    let mut sim = video_sim::builder(1)
         .max_message_latency(longest)
         .simulation_duration(Duration::from_secs(120))
         .build();

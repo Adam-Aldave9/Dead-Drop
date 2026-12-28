@@ -7,13 +7,13 @@ use hyper::{
     client::conn::http1,
 };
 use hyper_util::rt::TokioIo;
-use reel_env::{Env, sim::SimDisk};
-use reel_types::{
+use serde::de::DeserializeOwned;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use video_env::{Env, sim::SimDisk};
+use video_types::{
     ChunkId, UploadId, VideoId,
     api::{ClusterStatus, CommitUpload, Failure, OpenedUpload, StoredPart, VideoInfo, VideoList},
 };
-use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{ADMIN_PORT, GATEWAY, NODES, PORT};
 

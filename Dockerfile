@@ -13,9 +13,9 @@ COPY sim sim
 FROM source AS build
 # With --bin instead of -p, cargo would build in the simulator too.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=reel-target,target=/src/target \
-    cargo build --locked --release -p reeld \
-    && install target/release/reeld /usr/local/bin/reeld
+    --mount=type=cache,id=video-store-target,target=/src/target \
+    cargo build --locked --release -p video-node \
+    && install target/release/video-node /usr/local/bin/video-node
 
 # Same Node version as .tool-versions
 FROM node:22.17.0-slim AS web
@@ -33,18 +33,18 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
 WORKDIR /src
 COPY --from=source /src .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo test --locked -p reel-env -p reel-worker -- --include-ignored
+    cargo test --locked -p video-env -p video-worker -- --include-ignored
 
 FROM debian:trixie-slim
 RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
     apt-get update && apt-get install -y --no-install-recommends ffmpeg
-# deploy/reel.yaml names the same number.
-RUN useradd --system --uid 999 reel \
-    && install -d -o reel -g reel /var/lib/reel
-COPY --from=build /usr/local/bin/reeld /usr/local/bin/reeld
-COPY --from=web /web/dist /usr/local/share/reel/web
-USER reel
-ENV REEL_LISTEN=0.0.0.0:8080 REEL_GRPC_LISTEN=0.0.0.0:9000 REEL_DATA_DIR=/var/lib/reel \
-    REEL_WEB_DIR=/usr/local/share/reel/web
+# deploy/video-store.yaml names the same number.
+RUN useradd --system --uid 999 video-store \
+    && install -d -o video-store -g video-store /var/lib/video-store
+COPY --from=build /usr/local/bin/video-node /usr/local/bin/video-node
+COPY --from=web /web/dist /usr/local/share/video-store/web
+USER video-store
+ENV VIDEO_LISTEN=0.0.0.0:8080 VIDEO_GRPC_LISTEN=0.0.0.0:9000 VIDEO_DATA_DIR=/var/lib/video-store \
+    VIDEO_WEB_DIR=/usr/local/share/video-store/web
 EXPOSE 8080 9000
-ENTRYPOINT ["reeld"]
+ENTRYPOINT ["video-node"]

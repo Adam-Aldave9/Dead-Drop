@@ -6,16 +6,16 @@ mod lost_disks;
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use bytes::Bytes;
-use reel_env::{Env, sim::SimDisk};
-use reel_rpc::{CheckIns, KnownMap, RemoteChunks};
-use reel_sim::CrashKind;
-use reel_types::{
+use turmoil::Sim;
+use video_env::{Env, sim::SimDisk};
+use video_rpc::{CheckIns, KnownMap, RemoteChunks};
+use video_sim::CrashKind;
+use video_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
     FailureDomain, InstanceId, News, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
     RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
     api::{ClusterStatus, Health},
 };
-use turmoil::Sim;
 
 use crate::{
     clients::{object, owner, title},
@@ -65,7 +65,9 @@ pub fn play_with(
     start: impl FnOnce(&mut Sim<'_>) -> Cluster,
     test: impl AsyncFnOnce(Rc<Script>) + 'static,
 ) {
-    let mut sim = reel_sim::builder(seed).simulation_duration(FOREVER).build();
+    let mut sim = video_sim::builder(seed)
+        .simulation_duration(FOREVER)
+        .build();
     let mut cluster = start(&mut sim);
     let script = Rc::new(Script::new(&cluster, seed));
     let playing = Rc::clone(&script);
@@ -366,7 +368,7 @@ fn every_gateway_soon_says_that_a_killed_node_does_not_respond() {
     let runs: Vec<_> = (1..=6)
         .flat_map(|seed| [0, 1, 2].map(|victim| (seed, victim)))
         .collect();
-    reel_sim::runs::on_every_core(&runs, |&(seed, victim)| {
+    video_sim::runs::on_every_core(&runs, |&(seed, victim)| {
         play(seed, async move |script| {
             script.map(&NODES, 3).await;
             let clock = &script.env.clock;
@@ -454,7 +456,7 @@ fn without_a_leader_a_node_shows_its_own_map_and_says_so() {
 #[test]
 fn a_leader_that_is_cut_off_is_never_named_beside_the_next_one() {
     let seeds: Vec<_> = (1..=10).collect();
-    reel_sim::runs::on_every_core(&seeds, |&seed| {
+    video_sim::runs::on_every_core(&seeds, |&seed| {
         play(seed, async |script| {
             script.map(&NODES, 3).await;
             let old = script.leader().await;
@@ -481,7 +483,7 @@ fn a_leader_that_is_cut_off_is_never_named_beside_the_next_one() {
 #[test]
 fn a_leader_that_dies_at_once_takes_the_blame_itself() {
     let seeds: Vec<_> = (1..=40).collect();
-    reel_sim::runs::on_every_core(&seeds, |&seed| {
+    video_sim::runs::on_every_core(&seeds, |&seed| {
         play(seed, async move |script| {
             script.map(&NODES, 3).await;
             let clock = &script.env.clock;
@@ -562,7 +564,7 @@ fn another_instance_cannot_take_the_number_of_a_dead_node_or_pass_for_it() {
 #[test]
 fn a_leader_that_dies_while_it_adds_a_node_adds_it_once() {
     let delays: Vec<u64> = (0..=60).step_by(4).collect();
-    reel_sim::runs::on_every_core(&delays, |&delay| {
+    video_sim::runs::on_every_core(&delays, |&delay| {
         play(delay, async move |script| {
             script.map(&NODES, 3).await;
             let leader = script.leader().await;
@@ -643,7 +645,7 @@ fn a_node_with_a_wrong_clock_does_not_lead_and_ends_no_upload() {
         .into_iter()
         .flat_map(|hours| (1..=4).map(move |seed| (hours, seed)))
         .collect();
-    reel_sim::runs::on_every_core(&runs, |&(hours, seed)| {
+    video_sim::runs::on_every_core(&runs, |&(hours, seed)| {
         play(seed, async move |script| {
             elect_a_wrong_clock(&script, hours).await
         });
@@ -723,7 +725,7 @@ async fn hand_over(script: &Script, leader: NodeId) -> Duration {
 #[test]
 fn a_leader_hands_over_sooner_than_the_others_would_elect_one() {
     let seeds: Vec<_> = (0..20).collect();
-    reel_sim::runs::on_every_core(&seeds, |&seed| {
+    video_sim::runs::on_every_core(&seeds, |&seed| {
         play(seed, async |script| {
             script.map(&NODES, 3).await;
             let leader = script.leader().await;
@@ -749,7 +751,7 @@ fn a_group_goes_on_if_a_follower_dies_during_a_hand_over() {
     let runs: Vec<_> = moments
         .flat_map(|moment| [0, 1].map(|victim| (moment, victim)))
         .collect();
-    reel_sim::runs::on_every_core(&runs, |&(moment, victim)| {
+    video_sim::runs::on_every_core(&runs, |&(moment, victim)| {
         play(1, async move |script| {
             script.map(&NODES, 3).await;
             let leader = script.leader().await;
@@ -799,7 +801,7 @@ async fn replace_leader(script: &Script) -> [NodeId; 2] {
 #[test]
 fn a_killed_leader_that_comes_back_leaves_the_next_one_alone() {
     let seeds: Vec<_> = (0..100).collect();
-    reel_sim::runs::on_every_core(&seeds, |&seed| {
+    video_sim::runs::on_every_core(&seeds, |&seed| {
         play(seed, async |script| {
             let [old, new] = replace_leader(&script).await;
             script.act(Act::Start(old));
@@ -820,7 +822,7 @@ fn a_killed_leader_that_comes_back_leaves_the_next_one_alone() {
 fn a_group_goes_on_if_the_next_leader_dies_as_the_old_one_comes_back() {
     let moments = (0..1_000).step_by(50).map(Duration::from_millis);
     let runs: Vec<_> = moments.zip(0..).collect();
-    reel_sim::runs::on_every_core(&runs, |&(moment, seed)| {
+    video_sim::runs::on_every_core(&runs, |&(moment, seed)| {
         play(seed, async move |script| {
             let [old, new] = replace_leader(&script).await;
             let before = script.open_upload(new).await;

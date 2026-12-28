@@ -16,11 +16,11 @@ use std::{
     },
 };
 
-use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_gateway::{Mistake, Services, Sizes, WebPage};
-use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
-use reel_storage::{ChunkStore, DataDir, Deletion};
-use reel_types::{
+use video_env::{Connection, EntryKind, Env, Listener};
+use video_gateway::{Mistake, Services, Sizes, WebPage};
+use video_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
+use video_storage::{ChunkStore, DataDir, Deletion};
+use video_types::{
     Change, ChunkId, EventLog, Metadata, Object, Outcome, Processing, Reply, RequestId, Upload,
     UploadId, Video, VideoId,
 };
@@ -118,7 +118,7 @@ impl Gateway {
         let has_analytics = self.has_analytics.get();
         let analytics =
             has_analytics.then(|| RemoteAnalytics::new(env.clone(), ANALYTICS).unwrap());
-        let routers = reel_gateway::routers_with_mistake(
+        let routers = video_gateway::routers_with_mistake(
             env.clone(),
             Services {
                 chunks,

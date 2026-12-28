@@ -3,10 +3,10 @@
 use std::{cell::Cell, collections::BTreeMap, ops::Add, rc::Rc, time::Duration};
 
 use futures_util::future::join_all;
-use reel_meta::State;
-use reel_sim::{CrashKind, dice::Dice, millis};
-use reel_types::{Change, Heat, Homes, HotList, NodeId, Outcome, TimeWindow, VideoId};
 use serde::{Deserialize, Serialize};
+use video_meta::State;
+use video_sim::{CrashKind, dice::Dice, millis};
+use video_types::{Change, Heat, Homes, HotList, NodeId, Outcome, TimeWindow, VideoId};
 
 use crate::{
     faults::{Crash, Event, Fault, LAST},

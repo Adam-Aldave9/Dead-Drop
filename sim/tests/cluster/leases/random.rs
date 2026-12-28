@@ -14,22 +14,22 @@ use std::{
 
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode, body::Bytes};
-use reel_env::{Env, sim::SimDisk};
-use reel_meta::{JobState, QueuedJob, State};
-use reel_sim::{
+use serde::{Deserialize, Serialize};
+use video_env::{Env, sim::SimDisk};
+use video_meta::{JobState, QueuedJob, State};
+use video_sim::{
     CrashKind,
     dice::Dice,
     millis,
     runs::{self, Run},
     trace,
 };
-use reel_storage::{Deletion, Mistake};
-use reel_types::{
+use video_storage::{Deletion, Mistake};
+use video_types::{
     Change, ChunkId, NodeId, Object, ObjectId, Planned, Progress, Quality, RequestId, ToolVersion,
     VideoId,
     api::{VideoDetails, VideoInfo},
 };
-use serde::{Deserialize, Serialize};
 
 use super::{
     analytics::{self, Analytics, Death, Told, Turned},
@@ -381,7 +381,7 @@ pub async fn watch(env: &Env, video: VideoId, original: ObjectId, quality: Quali
             wrong.push(path.to_owned());
         }
     };
-    let watched = reel_cli::watch(env.clone(), gateways, video, Some(quality), received).await;
+    let watched = video_cli::watch(env.clone(), gateways, video, Some(quality), received).await;
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "these have other bytes: {wrong:?}");
     watched.ok().map(drop)
@@ -417,7 +417,7 @@ impl Add for Report {
 }
 
 fn run(run: &Run<Happening>, planted: Planted) -> Report {
-    let mut builder = reel_sim::builder(run.seed);
+    let mut builder = video_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
@@ -800,7 +800,7 @@ fn check_what_was_made(made: &Made, planned: &Planned) {
     }
 }
 
-/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+/// `VIDEO_MISTAKE` plants a mistake, to find a run that exposes it.
 #[test]
 fn every_video_is_made_whoever_fails() {
     let planted = Planted::from_env();
@@ -874,7 +874,7 @@ fn a_run_is_the_same_with_and_without_the_log() {
 #[test]
 fn a_gateway_that_waits_for_the_log_changes_the_run() {
     let seeds: Vec<u64> = runs::chosen_seeds().unwrap_or(0..2).collect();
-    let mistake = Some(reel_gateway::Mistake::WaitForLog);
+    let mistake = Some(video_gateway::Mistake::WaitForLog);
     runs::on_every_core(&seeds, |&seed| {
         let works = vec![faults::LOG_STARTS];
         let (without, _) = trace_with_audience(seed, Vec::new(), None);
@@ -895,7 +895,7 @@ fn coming_and_going(failures: &[Happening]) -> Vec<Fault> {
 fn trace_with_audience(
     seed: u64,
     log: Vec<Fault>,
-    in_gateway: Option<reel_gateway::Mistake>,
+    in_gateway: Option<video_gateway::Mistake>,
 ) -> (Vec<String>, Sent) {
     let faults = draw_with_audience(seed, log);
     let planted = Planted {

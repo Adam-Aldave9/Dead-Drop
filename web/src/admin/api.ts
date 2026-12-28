@@ -3,7 +3,7 @@ import { get, type Video } from "../api";
 /** A node answers in one second, even if it finds no leader. */
 const CLUSTER_TIME_LIMIT = 2_000;
 
-/** `ClusterStatus` in `crates/reel-types/src/api.rs`. */
+/** `ClusterStatus` in `crates/video-types/src/api.rs`. */
 export type ClusterStatus = {
   epoch: number;
   leader: number | null;
@@ -62,7 +62,7 @@ export type NodeStatus = {
   } | null;
 };
 
-/** `ClusterEvent` in `crates/reel-types/src/events.rs`. */
+/** `ClusterEvent` in `crates/video-types/src/events.rs`. */
 export type ClusterEvent =
   | { node_added: { node: number } }
   | { node_down: { node: number } }

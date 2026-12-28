@@ -7,10 +7,10 @@ use std::{
     time::Duration,
 };
 
-use reel_env::{Env, sim::SimDisk};
-use reel_meta::SilenceLimits;
-use reel_sim::{dice::Dice, runs::on_every_core};
-use reel_types::{NodeId, api::VideoInfo};
+use video_env::{Env, sim::SimDisk};
+use video_meta::SilenceLimits;
+use video_sim::{dice::Dice, runs::on_every_core};
+use video_types::{NodeId, api::VideoInfo};
 
 use crate::{
     gateway::{PART, Proposals},

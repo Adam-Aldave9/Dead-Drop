@@ -10,8 +10,8 @@ use std::{
     },
 };
 
-use reel_meta::Members;
-use reel_sim::runs::on_every_core;
+use video_meta::Members;
+use video_sim::runs::on_every_core;
 
 use super::*;
 use crate::{
@@ -539,7 +539,9 @@ fn a_leader_never_hands_over_to_a_node_without_a_vote() {
 #[test]
 fn real_uploads_complete_after_a_disk_was_replaced() {
     on_every_core(&seeds_and_victims(2), |&(seed, victim)| {
-        let mut sim = reel_sim::builder(seed).simulation_duration(FOREVER).build();
+        let mut sim = video_sim::builder(seed)
+            .simulation_duration(FOREVER)
+            .build();
         let proposals = Proposals::default();
         let mut cluster = Cluster::start_with_gateways(&mut sim, seed, PART, &proposals);
         let script = Rc::new(Script::new(&cluster, seed));

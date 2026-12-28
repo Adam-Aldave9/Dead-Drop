@@ -1,7 +1,7 @@
 //! Copies leave the nodes that are no longer homes, while videos play and nodes fail.
 
 use futures_util::future::join_all;
-use reel_sim::{dice::Dice, runs::on_every_core, trace};
+use video_sim::{dice::Dice, runs::on_every_core, trace};
 
 use super::*;
 
@@ -261,8 +261,8 @@ fn nothing_goes_while_deletion_is_off_and_a_report_only_counts() {
             .sum();
         let mut setup = old_chunks(1, &before, &live);
         setup.sweeping.deletion = deletion;
-        // By default, `reeld` shows only this level and those above it.
-        let lines = trace::logged("off,reel_storage::moves=info", || {
+        // By default, `video-node` shows only this level and those above it.
+        let lines = trace::logged("off,video_storage::moves=info", || {
             setup.play(async move |script| {
                 script.leader.says(1, live.keys().copied());
                 script.wait(SOON).await;

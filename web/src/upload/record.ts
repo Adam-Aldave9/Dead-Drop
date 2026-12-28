@@ -1,7 +1,7 @@
 import { randomHex } from "../random";
 import { loadAll, remove, save } from "../storage";
 
-const PREFIX = "reel.upload.";
+const PREFIX = "upload.";
 
 /** All that is needed to go on after the page was closed. */
 export type UploadRecord = {

@@ -15,14 +15,14 @@ use hyper::{
     Method, Response, StatusCode,
     body::{Bytes, Incoming},
 };
-use reel_env::{Env, sim::SimDisk};
-use reel_sim::{CrashKind, runs, trace};
-use reel_types::{
+use serde::de::DeserializeOwned;
+use turmoil::Sim;
+use video_env::{Env, sim::SimDisk};
+use video_sim::{CrashKind, runs, trace};
+use video_types::{
     ChunkId, NodeId, UploadId, VideoId,
     api::{OpenedUpload, StoredPart, VideoInfo},
 };
-use serde::de::DeserializeOwned;
-use turmoil::Sim;
 
 use crate::{
     faults::{Crash, Event, Fault},
@@ -109,7 +109,7 @@ impl Putter {
 
 /// Returns the longest time that the client had to wait for data.
 fn watch(watching: &Watching) -> Duration {
-    let mut sim = reel_sim::builder(watching.seed)
+    let mut sim = video_sim::builder(watching.seed)
         .tcp_capacity(4)
         .simulation_duration(Duration::from_secs(60))
         .build();
@@ -205,7 +205,7 @@ fn a_seed_always_gives_the_same_playback() {
 
 /// Runs a client against three nodes, and kills those that it names.
 fn play(seed: u64, test: impl AsyncFnOnce(Vec<Rc<Node>>, Putter, &RefCell<Vec<NodeId>>) + 'static) {
-    let mut sim = reel_sim::builder(seed)
+    let mut sim = video_sim::builder(seed)
         .simulation_duration(Duration::from_secs(60))
         .build();
     let proposals = Proposals::default();

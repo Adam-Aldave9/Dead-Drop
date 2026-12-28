@@ -18,22 +18,6 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::{Stream, stream};
-use reel_env::{
-    Clock, Connection, Env, Listener,
-    sim::{Fault as DiskFault, SimDisk},
-};
-use reel_meta::{
-    Applied, GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
-    SilenceLimits, State, Watched,
-};
-use reel_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
-use reel_sim::CrashKind;
-use reel_storage::{ChunkStore, Deletion, DiskCheck, Repair};
-use reel_types::{
-    ChunkId, CommandSet, Counters, Entry, EventLog, FailureDomain, GarbageLimits, InstanceId,
-    LiveList, LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState,
-    Outcome, Reply, StoreError, Timestamp, ToolVersion,
-};
 use tokio::{
     sync::{mpsc, oneshot},
     task::spawn_local,
@@ -41,6 +25,22 @@ use tokio::{
 };
 use tracing::subscriber::{NoSubscriber, with_default};
 use turmoil::Sim;
+use video_env::{
+    Clock, Connection, Env, Listener,
+    sim::{Fault as DiskFault, SimDisk},
+};
+use video_meta::{
+    Applied, GroupMetadata, Mistake, Profile, RaftMetadata, RaftSettings, RaftStorage, RemoteGroup,
+    SilenceLimits, State, Watched,
+};
+use video_rpc::{ClusterChunks, KnownMap, MetadataServices, Services};
+use video_sim::CrashKind;
+use video_storage::{ChunkStore, Deletion, DiskCheck, Repair};
+use video_types::{
+    ChunkId, CommandSet, Counters, Entry, EventLog, FailureDomain, GarbageLimits, InstanceId,
+    LiveList, LiveLists, LogPosition, Metadata, Node as MapNode, NodeChunks, NodeId, NodeState,
+    Outcome, Reply, StoreError, Timestamp, ToolVersion,
+};
 
 use crate::{
     clients::only_members,
@@ -126,7 +126,7 @@ impl Clock for SettableClock {
 pub struct Sweeping {
     pub deletion: Deletion,
     pub limits: GarbageLimits,
-    pub mistake: Option<reel_storage::Mistake>,
+    pub mistake: Option<video_storage::Mistake>,
     /// One that the leader makes with the list.
     pub mistake_with_list: Option<Mistake>,
     /// How long a job of the chunk store or of the sweep may wait for a thread.
@@ -134,9 +134,9 @@ pub struct Sweeping {
 }
 
 /// The metadata as the clients of a node see it.
-pub trait Group: Metadata + reel_types::Cluster + LiveLists {}
+pub trait Group: Metadata + video_types::Cluster + LiveLists {}
 
-impl<T: Metadata + reel_types::Cluster + LiveLists> Group for T {}
+impl<T: Metadata + video_types::Cluster + LiveLists> Group for T {}
 
 /// What a client can reach of a node that runs.
 pub struct Running {
@@ -444,7 +444,7 @@ impl Node {
             metadata: metadata.as_ref().map(MetadataServices::of),
             map: Arc::clone(&map),
         };
-        tokio::spawn(reel_rpc::serve(
+        tokio::spawn(video_rpc::serve(
             accept(listener.await?),
             services,
             pending(),

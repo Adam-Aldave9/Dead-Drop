@@ -13,8 +13,8 @@ use std::{
     time::Duration,
 };
 
-use reel_meta::State;
-use reel_types::{ChunkId, LogPosition, NodeId};
+use video_meta::State;
+use video_types::{ChunkId, LogPosition, NodeId};
 
 use crate::nodes::Node;
 

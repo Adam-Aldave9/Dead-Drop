@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 
-use reel_env::{Clock, Env};
-use reel_types::Timestamp;
 use tokio::time::Instant;
+use video_env::{Clock, Env};
+use video_types::Timestamp;
 
 /// A clock that somebody can set ahead. Its timer stays right.
 pub struct SettableClock {

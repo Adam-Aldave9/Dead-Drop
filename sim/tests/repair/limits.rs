@@ -1,6 +1,6 @@
 //! Repair stops at a full disk, and leaves most of the network to playback.
 
-use reel_sim::runs::on_every_core;
+use video_sim::runs::on_every_core;
 
 use super::*;
 

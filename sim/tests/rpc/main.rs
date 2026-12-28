@@ -30,28 +30,28 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, stream, stream::FuturesUnordered};
-use reel_env::{
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::Notify,
+};
+use turmoil::Sim;
+use video_env::{
     BoxFuture, Connection, Env,
     sim::{Fault, SimDisk},
 };
-use reel_rpc::{
+use video_rpc::{
     CheckIns, Identity, Json, KnownMap, MetadataServices, Raft, RaftError, RaftReply, RemoteChunks,
     RemoteMetadata, RemoteRaft, RpcError, Services,
 };
-use reel_sim::trace;
-use reel_storage::{ChunkStore, DataDir, Deletion};
-use reel_types::{
+use video_sim::trace;
+use video_storage::{ChunkStore, DataDir, Deletion};
+use video_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Epoch, InstanceId, JobReport, Jobs,
     LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata,
     News, NodeChunks, NodeId, Object, Outcome, OwnerHash, Processing, Reply, ReportAnswer,
     RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
     api::ClusterStatus,
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::Notify,
-};
-use turmoil::Sim;
 
 use cluster_chunks::assert_unavailable;
 use json_metadata::JsonMetadata;
@@ -102,7 +102,7 @@ fn start_node(sim: &mut Sim<'_>, disk: SimDisk, capacity: u64) {
                 }),
                 map: heard(ClusterMap::default()),
             };
-            Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
+            Ok(video_rpc::serve(accept(&env).await, services, pending()).await?)
         }
     });
 }
@@ -339,7 +339,7 @@ fn rpc_error<T: std::fmt::Debug>(result: Result<T, StoreError>) -> RpcError {
 
 #[test]
 fn chunks_answer_as_if_they_were_local() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let disk = SimDisk::new();
     let capacity = u64::from(MAX_CHUNK_SIZE) + 100;
     start_node(&mut sim, disk.clone(), capacity);
@@ -415,7 +415,7 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
         }
     }
 
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let (expected, _) = data(10, 1);
     sim.host("node", || async {
         let services = Services {
@@ -430,7 +430,7 @@ fn a_chunk_that_was_damaged_on_the_way_is_not_returned() {
             map: heard(ClusterMap::default()),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
-        Ok(reel_rpc::serve(connections, services, pending()).await?)
+        Ok(video_rpc::serve(connections, services, pending()).await?)
     });
     sim.client("caller", async move {
         let chunks = RemoteChunks::new(caller(), NODE, no_map())?;
@@ -471,7 +471,7 @@ impl NodeChunks for Stuck {
 #[test]
 fn a_node_whose_disk_hangs_keeps_only_so_many_chunks_in_memory() {
     const WRITES: usize = 32;
-    let mut sim = reel_sim::builder(1)
+    let mut sim = video_sim::builder(1)
         .simulation_duration(Duration::from_secs(60))
         .build();
     let stuck = Arc::new(Stuck::default());
@@ -491,7 +491,7 @@ fn a_node_whose_disk_hangs_keeps_only_so_many_chunks_in_memory() {
                 map: heard(ClusterMap::default()),
             };
             let connections = accept(&Env::simulated(1, SimDisk::new())).await;
-            Ok(reel_rpc::serve(connections, services, pending()).await?)
+            Ok(video_rpc::serve(connections, services, pending()).await?)
         }
     });
     sim.client("caller", async move {
@@ -531,7 +531,7 @@ fn map_of(epoch: u64) -> ClusterMap {
 
 /// Starts a node with this map, and runs the test on another machine.
 fn call_with_maps(node: Arc<KnownMap>, test: impl AsyncFnOnce(Env) + 'static) {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let env = Env::simulated(1, SimDisk::new());
     sim.host("node", move || {
         let (env, map) = (env.clone(), Arc::clone(&node));
@@ -548,7 +548,7 @@ fn call_with_maps(node: Arc<KnownMap>, test: impl AsyncFnOnce(Env) + 'static) {
                 }),
                 map,
             };
-            Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
+            Ok(video_rpc::serve(accept(&env).await, services, pending()).await?)
         }
     });
     sim.client("caller", async move {
@@ -690,7 +690,7 @@ fn a_read_is_answered_whatever_map_either_side_has() {
 
 #[test]
 fn metadata_answers_as_if_it_were_local() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let disk = SimDisk::new();
     start_node(&mut sim, disk.clone(), NO_LIMIT);
     sim.client("caller", async move {
@@ -758,7 +758,7 @@ impl LiveLists for FixedList {
 #[test]
 fn a_list_of_live_chunks_of_any_size_arrives_as_it_was_sent() {
     for size in [0, 1, 8_192, 8_193, 32_768_u32] {
-        let mut sim = reel_sim::builder(1).build();
+        let mut sim = video_sim::builder(1).build();
         let ids = (0..size).map(|number| ChunkId::of(&number.to_le_bytes()));
         let list = LiveList::new(LogPosition::new(7), ids.clone().collect());
         // None of a video, some of it or all of it can be on the list.
@@ -783,7 +783,7 @@ fn a_list_of_live_chunks_of_any_size_arrives_as_it_was_sent() {
                     map: heard(ClusterMap::default()),
                 };
                 let connections = accept(&caller()).await;
-                Ok(reel_rpc::serve(connections, services, pending()).await?)
+                Ok(video_rpc::serve(connections, services, pending()).await?)
             }
         });
         sim.client("caller", async move {
@@ -806,7 +806,7 @@ fn a_list_of_live_chunks_of_any_size_arrives_as_it_was_sent() {
 
 #[test]
 fn raft_messages_arrive_as_they_were_sent() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     start_node(&mut sim, SimDisk::new(), NO_LIMIT);
     sim.client("caller", async {
         let raft = RemoteRaft::new(caller(), NODE)?;
@@ -891,7 +891,7 @@ impl Raft for Unreached {
 
 #[test]
 fn a_raft_message_for_another_instance_is_refused() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     sim.host("node", || async {
         let services = Services {
             chunks: Arc::new(Silent),
@@ -905,7 +905,7 @@ fn a_raft_message_for_another_instance_is_refused() {
             map: heard(ClusterMap::default()),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
-        Ok(reel_rpc::serve(connections, services, pending()).await?)
+        Ok(video_rpc::serve(connections, services, pending()).await?)
     });
     sim.client("caller", async {
         let raft = RemoteRaft::new(caller(), NODE)?;
@@ -970,7 +970,7 @@ impl AsyncWrite for Counted {
 
 #[test]
 fn a_snapshot_for_another_instance_is_refused_only_once_it_has_arrived() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let arrived = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&arrived);
     sim.host("node", move || {
@@ -992,7 +992,7 @@ fn a_snapshot_for_another_instance_is_refused_only_once_it_has_arrived() {
                 let arrived = Arc::clone(&counter);
                 Box::new(Counted { stream, arrived }) as Connection
             });
-            Ok(reel_rpc::serve(counted, services, pending()).await?)
+            Ok(video_rpc::serve(counted, services, pending()).await?)
         }
     });
     sim.client("caller", async move {
@@ -1018,7 +1018,7 @@ enum Vanish {
 
 /// The caller vanishes this long after it began to send a full chunk.
 fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
-    let mut sim = reel_sim::builder(1)
+    let mut sim = video_sim::builder(1)
         .simulation_duration(Duration::from_secs(30))
         .build();
     let stop = Rc::new(Notify::new());
@@ -1041,7 +1041,7 @@ fn vanish_while_sending(vanish: Vanish, after: Duration) -> bool {
                 map: heard(ClusterMap::default()),
             };
             let connections = accept(&env).await;
-            reel_rpc::serve(connections, services, stopping.notified()).await?;
+            video_rpc::serve(connections, services, stopping.notified()).await?;
             output.set(true);
             Ok(())
         }
@@ -1112,7 +1112,7 @@ fn a_caller_that_vanishes_halfway_leaves_nothing_behind() {
 
 #[test]
 fn a_node_that_never_answers_fails_each_call_in_time() {
-    let mut sim = reel_sim::builder(1)
+    let mut sim = video_sim::builder(1)
         .simulation_duration(Duration::from_secs(60))
         .build();
     sim.host("node", || async {
@@ -1128,7 +1128,7 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
             map: heard(ClusterMap::default()),
         };
         let connections = accept(&Env::simulated(1, SimDisk::new())).await;
-        Ok(reel_rpc::serve(connections, services, pending()).await?)
+        Ok(video_rpc::serve(connections, services, pending()).await?)
     });
     sim.client("caller", async {
         let env = caller();
@@ -1185,7 +1185,7 @@ fn a_node_that_never_answers_fails_each_call_in_time() {
 
 #[test]
 fn a_node_that_went_silent_is_noticed_in_5_seconds() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     start_node(&mut sim, SimDisk::new(), NO_LIMIT);
     sim.client("caller", async {
         let env = caller();
@@ -1259,7 +1259,7 @@ impl Metadata for LosesAnAnswer {
 
 #[test]
 fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let commits = Arc::new(Mutex::new(Vec::new()));
     let (env, seen) = (Env::simulated(1, SimDisk::new()), Arc::clone(&commits));
     sim.host("node", move || {
@@ -1277,7 +1277,7 @@ fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
                 }),
                 map: heard(ClusterMap::default()),
             };
-            Ok(reel_rpc::serve(accept(&env).await, services, pending()).await?)
+            Ok(video_rpc::serve(accept(&env).await, services, pending()).await?)
         }
     });
     let committed = Rc::new(RefCell::new(None));
@@ -1305,7 +1305,7 @@ fn a_request_that_is_repeated_after_a_restart_is_applied_once() {
 
 #[test]
 fn a_call_is_tried_twice_and_a_raft_message_once() {
-    let mut sim = reel_sim::builder(1).build();
+    let mut sim = video_sim::builder(1).build();
     let accepted = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&accepted);
     sim.host("node", move || {

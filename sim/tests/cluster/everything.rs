@@ -14,14 +14,14 @@ use std::{
 
 use http_body_util::BodyExt;
 use hyper::{Method, StatusCode, body::Bytes};
-use reel_env::{Env, sim::SimDisk};
-use reel_sim::{
+use video_env::{Env, sim::SimDisk};
+use video_sim::{
     dice::Dice,
     runs::{self, Run},
     trace,
 };
-use reel_storage::{Deletion, Mistake};
-use reel_types::api::VideoInfo;
+use video_storage::{Deletion, Mistake};
+use video_types::api::VideoInfo;
 
 use crate::{
     faults::{self, Fault},
@@ -124,7 +124,7 @@ async fn try_to_play(putter: &Putter, video: &VideoInfo) -> Option<Played> {
 }
 
 fn run(run: &Run<Fault>, planted: Planted) -> Counts {
-    let mut builder = reel_sim::builder(run.seed);
+    let mut builder = video_sim::builder(run.seed);
     builder.simulation_duration(FOREVER);
     builder.fs().block_size(BLOCK);
     let mut sim = builder.build();
@@ -233,7 +233,7 @@ fn draw(seed: u64) -> Vec<Fault> {
 
 const MAIN_TEST: &str = "everything::nothing_needed_is_lost_whatever_fails";
 
-/// `REEL_MISTAKE` plants a mistake, to find a run that exposes it.
+/// `VIDEO_MISTAKE` plants a mistake, to find a run that exposes it.
 #[test]
 fn nothing_needed_is_lost_whatever_fails() {
     let planted = Planted::from_env();

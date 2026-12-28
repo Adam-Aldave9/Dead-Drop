@@ -1,0 +1,25 @@
+[package]
+name = "video-env"
+edition.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Adds databases on the disk.
+redb = ["dep:redb"]
+# Adds the simulated versions and changes nothing else.
+sim = ["dep:turmoil"]
+
+[dependencies]
+rand.workspace = true
+redb = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+turmoil = { workspace = true, optional = true }
+video-types.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

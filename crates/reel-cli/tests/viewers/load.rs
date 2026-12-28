@@ -8,33 +8,31 @@ use bytes::Bytes;
 use reel_cli::{Crowd, Load, LoadError, Stall, StatusError, WatchError, load, summary};
 use reel_types::{
     SessionId, Timestamp, VideoId,
-    api::{PlaybackReport, PlayerEvent, VideoInfo, VideoList},
+    api::{PlaybackReport, PlayerEvent, VideoDetails, VideoInfo},
 };
 
 use crate::site::{
     Fault, Faults, LENGTH, Request, SEGMENT, SEGMENTS, Site, VIDEO, assert_close, files, folder,
 };
 
-const OLDER: VideoId = VideoId::from_bytes([8; 16]);
+const UNKNOWN: VideoId = VideoId::from_bytes([8; 16]);
 const PERIOD: Duration = Duration::from_secs(10);
 
-/// The videos of `files` in a library where two have the same title.
-fn library() -> BTreeMap<String, Bytes> {
-    let video = |id, title: &str| VideoInfo {
-        id,
-        title: title.into(),
-        media_type: "video/mp4".into(),
-        size: 1,
-        created_at: Timestamp::from_millis(0),
+/// The files of the video, and what the page of it asks for.
+fn talk() -> BTreeMap<String, Bytes> {
+    let details = VideoDetails {
+        video: VideoInfo {
+            id: VIDEO,
+            title: "talk".into(),
+            media_type: "video/mp4".into(),
+            size: 1,
+            created_at: Timestamp::from_millis(0),
+        },
+        processing: None,
     };
-    let videos = vec![
-        video(VideoId::from_bytes([9; 16]), "another"),
-        video(VIDEO, "talk"),
-        video(OLDER, "talk"),
-    ];
-    let list = serde_json::to_vec(&VideoList { videos }).unwrap();
+    let details = serde_json::to_vec(&details).unwrap();
     let mut files = files(Some(SEGMENT));
-    files.insert("/v1/videos".into(), list.into());
+    files.insert(folder(), details.into());
     // Not empty, so that the answer can be cut off.
     files.insert(format!("{}/events", folder()), "taken".into());
     files
@@ -42,11 +40,11 @@ fn library() -> BTreeMap<String, Bytes> {
 
 /// All start within five seconds, and each plays the video once.
 async fn start(
-    name: &str,
+    video: VideoId,
     viewers: u32,
     faults: Faults,
 ) -> (Result<Load, LoadError>, Vec<Request>) {
-    start_crowd(name, crowd(viewers, 5, None), faults).await
+    start_crowd(video, crowd(viewers, 5, None), faults).await
 }
 
 fn crowd(viewers: u32, over: u64, length: Option<Duration>) -> Crowd {
@@ -58,13 +56,13 @@ fn crowd(viewers: u32, over: u64, length: Option<Duration>) -> Crowd {
 }
 
 async fn start_crowd(
-    name: &str,
+    video: VideoId,
     crowd: Crowd,
     faults: Faults,
 ) -> (Result<Load, LoadError>, Vec<Request>) {
-    let (env, site) = Site::start(library(), faults);
+    let (env, site) = Site::start(talk(), faults);
     let gateways = "http://a:1,http://b:1".parse().unwrap();
-    let loading = load(env.clone(), gateways, name, crowd);
+    let loading = load(env.clone(), gateways, video, crowd);
     let result = env.timeout(LENGTH * 10, loading).await.unwrap();
     (result, site.requests())
 }
@@ -89,7 +87,7 @@ fn plays<'a>(reports: impl Iterator<Item = &'a Request>) -> Vec<u32> {
 
 #[tokio::test(start_paused = true)]
 async fn each_viewer_reports_every_segment_once() {
-    let (load, requests) = start("talk", 3, |_, _, _| None).await;
+    let (load, requests) = start(VIDEO, 3, |_, _, _| None).await;
     let load = load.unwrap();
     assert_eq!(load.video.id, VIDEO);
     assert_eq!(load.viewers.len(), 3);
@@ -103,9 +101,7 @@ async fn each_viewer_reports_every_segment_once() {
                     files served: node 1: 30, node 2: 24, node 3: 18\n";
     assert_eq!(summary(&load), expected);
 
-    let mut watching = requests
-        .iter()
-        .filter(|request| request.path != "/v1/videos");
+    let mut watching = requests.iter().filter(|request| request.path != folder());
     assert!(watching.all(|request| request.session.is_some()));
     let sessions = requests
         .iter()
@@ -141,7 +137,7 @@ async fn a_segment_that_has_not_arrived_is_not_played() {
     let silent: Faults = |_, path, at| {
         (path.contains("720p") && (10..30).contains(&at.as_secs())).then_some(Fault::Silent)
     };
-    let (load, requests) = start("talk", 1, silent).await;
+    let (load, requests) = start(VIDEO, 1, silent).await;
     let load = load.unwrap();
     let [Stall { at, lasted }] = load.viewers[0].stalls[..] else {
         panic!("{:?}", load.viewers);
@@ -183,7 +179,7 @@ async fn a_lost_report_is_never_repeated() {
         |host, path, _| (host == "a" && path.ends_with("/events")).then_some(Fault::Cut),
     ];
     for faults in lost {
-        let (load, requests) = start("talk", 1, faults).await;
+        let (load, requests) = start(VIDEO, 1, faults).await;
         let load = load.unwrap();
         assert_eq!(load.viewers[0].plays, SEGMENTS);
         assert_eq!(load.viewers[0].stalls, []);
@@ -205,7 +201,7 @@ async fn a_lost_report_is_never_repeated() {
 async fn a_viewer_that_gives_up_tells_what_it_has_seen() {
     let broken: Faults =
         |_, path, at| (path.contains("/hls/") && at.as_secs() >= 10).then_some(Fault::Refused(500));
-    let (load, requests) = start("talk", 1, broken).await;
+    let (load, requests) = start(VIDEO, 1, broken).await;
     let load = load.unwrap();
     assert!(matches!(
         load.gave_up().next(),
@@ -224,7 +220,7 @@ async fn a_viewer_that_gives_up_tells_what_it_has_seen() {
 #[tokio::test(start_paused = true)]
 async fn a_new_viewer_takes_the_place_of_each_one_that_reaches_the_end() {
     let length = Duration::from_secs(150);
-    let (load, requests) = start_crowd("talk", crowd(2, 10, Some(length)), |_, _, _| None).await;
+    let (load, requests) = start_crowd(VIDEO, crowd(2, 10, Some(length)), |_, _, _| None).await;
     let load = load.unwrap();
     for viewer in &load.viewers {
         assert_eq!(viewer.stalls, []);
@@ -265,7 +261,7 @@ async fn a_new_viewer_takes_the_place_of_each_one_that_reaches_the_end() {
 async fn nothing_plays_on_once_a_viewer_has_left() {
     let silent: Faults = |_, path, _| path.ends_with("/events").then_some(Fault::Silent);
     let length = Duration::from_millis(23_500);
-    let (load, requests) = start_crowd("talk", crowd(1, 5, Some(length)), silent).await;
+    let (load, requests) = start_crowd(VIDEO, crowd(1, 5, Some(length)), silent).await;
     let load = load.unwrap();
     let [viewer] = &load.viewers[..] else {
         panic!("{:?}", load.viewers);
@@ -285,7 +281,7 @@ async fn a_viewer_that_leaves_during_a_stall_has_not_given_up() {
     let silent: Faults =
         |_, path, at| (path.contains("720p") && at.as_secs() >= 10).then_some(Fault::Silent);
     let length = Duration::from_secs(27);
-    let (load, requests) = start_crowd("talk", crowd(1, 5, Some(length)), silent).await;
+    let (load, requests) = start_crowd(VIDEO, crowd(1, 5, Some(length)), silent).await;
     let load = load.unwrap();
     assert_eq!((load.viewers.len(), load.gave_up().count()), (1, 0));
     let [Stall { at, lasted }] = load.viewers[0].stalls[..] else {
@@ -304,7 +300,7 @@ async fn a_viewer_that_leaves_during_a_stall_has_not_given_up() {
 #[tokio::test(start_paused = true)]
 async fn nobody_takes_the_place_of_a_viewer_that_gives_up() {
     let broken: Faults = |_, path, _| path.contains("/hls/").then_some(Fault::Refused(500));
-    let (load, _) = start_crowd("talk", crowd(2, 5, Some(LENGTH * 5)), broken).await;
+    let (load, _) = start_crowd(VIDEO, crowd(2, 5, Some(LENGTH * 5)), broken).await;
     let load = load.unwrap();
     assert_eq!((load.viewers.len(), load.gave_up().count()), (2, 2));
 }
@@ -312,24 +308,22 @@ async fn nobody_takes_the_place_of_a_viewer_that_gives_up() {
 #[tokio::test(start_paused = true)]
 async fn nobody_leaves_before_all_have_started() {
     let length = Some(Duration::from_secs(4));
-    let (load, requests) = start_crowd("talk", crowd(2, 5, length), |_, _, _| None).await;
+    let (load, requests) = start_crowd(VIDEO, crowd(2, 5, length), |_, _, _| None).await;
     assert!(matches!(load, Err(LoadError::TooShort)));
     assert!(requests.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_video_is_found_by_its_id_or_its_title() {
+async fn any_gateway_can_say_which_video_it_is() {
     let first_is_lost: Faults =
-        |host, path, _| (host == "a" && path == "/v1/videos").then_some(Fault::Unreachable);
-    let (load, _) = start(&VIDEO.to_string(), 1, first_is_lost).await;
+        |host, path, _| (host == "a" && path == folder()).then_some(Fault::Unreachable);
+    let (load, _) = start(VIDEO, 1, first_is_lost).await;
     assert_eq!(load.unwrap().video.id, VIDEO);
 
-    let (load, requests) = start("nothing", 1, |_, _, _| None).await;
-    assert!(matches!(load, Err(LoadError::NoSuchVideo(name)) if name == "nothing"));
-    assert_eq!(requests.len(), 1);
-
     let refused: Faults = |_, _, _| Some(Fault::Refused(503));
-    let (load, requests) = start("talk", 1, refused).await;
-    assert!(matches!(load, Err(LoadError::NoList(_))));
-    assert_eq!(requests.len(), 2);
+    for (video, faults) in [(UNKNOWN, (|_, _, _| None) as Faults), (VIDEO, refused)] {
+        let (load, requests) = start(video, 1, faults).await;
+        assert!(matches!(load, Err(LoadError::NoVideo(_))));
+        assert_eq!(requests.len(), 2);
+    }
 }

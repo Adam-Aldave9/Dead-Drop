@@ -7,8 +7,9 @@ use std::{
 
 use anyhow::Context;
 use clap::{Args as Arguments, Parser, Subcommand};
-use reel_cli::{Crowd, Gateways, Progress};
+use reel_cli::{Crowd, Gateways, Progress, VideoLink};
 use reel_env::Env;
+use reel_types::VideoId;
 
 #[derive(Parser)]
 #[command(name = "reel", version, about)]
@@ -19,7 +20,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Upload a video and print its address. If this is interrupted, run it again: it sends
+    /// Upload a video and print the link to its page. If this is interrupted, run it again: it sends
     /// only the parts that the server lacks.
     Put {
         /// The video. Its name becomes the title.
@@ -32,8 +33,8 @@ enum Command {
     /// Let many viewers watch a video at once, and print how it went. Each one plays it once, from
     /// beginning to end, unless `--for` says how long this goes on.
     Load {
-        /// The ID of the video or its title. If several have the same title, the newest counts.
-        video: String,
+        /// The link to the page of the video, or its ID. `--gateway` says which nodes to ask.
+        video: VideoLink,
 
         /// How many watch at a time, each starting at another node if there are several.
         #[arg(long, default_value = "20", value_name = "NUMBER")]
@@ -95,7 +96,7 @@ async fn main() -> anyhow::Result<()> {
                 over,
                 length,
             };
-            load(&video, crowd, server.gateway).await
+            load(video.id, crowd, server.gateway).await
         }
         Command::Cluster(ClusterCommand::Status { server }) => status(server.gateway).await,
     }
@@ -119,7 +120,7 @@ fn duration(text: &str) -> Result<Duration, &'static str> {
     read().ok_or("write it as seconds or minutes, for example 90s or 2m")
 }
 
-async fn load(video: &str, crowd: Crowd, gateways: Gateways) -> anyhow::Result<()> {
+async fn load(video: VideoId, crowd: Crowd, gateways: Gateways) -> anyhow::Result<()> {
     let load = reel_cli::load(Env::real(), gateways, video, crowd).await;
     let load = load.with_context(|| format!("cannot watch {video}"))?;
     print(&reel_cli::summary(&load))?;
@@ -134,8 +135,10 @@ async fn put(file: PathBuf, gateways: Gateways) -> anyhow::Result<()> {
         eprintln!();
     }
     let uploaded = result.with_context(|| format!("cannot upload {}", file.display()))?;
-    let (gateway, id) = (uploaded.gateway, uploaded.video.id);
-    print(&format!("{gateway}/v1/videos/{id}/original\n"))
+    let link = VideoLink {
+        id: uploaded.video.id,
+    };
+    print(&format!("{}\n", link.at(&uploaded.gateway)))
 }
 
 /// Unlike `print!`, it does not panic if nobody reads the output.

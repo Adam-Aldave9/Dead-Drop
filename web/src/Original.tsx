@@ -2,7 +2,6 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { originalUrl, showVideo } from "./api";
 import { notePosition, type Position } from "./position";
-import { Problem } from "./Problem";
 
 /** Together about as long as the cluster needs to replace a node that died. */
 const MOST_RETRIES = 10;
@@ -10,15 +9,19 @@ const RETRY_PAUSE = 1_000;
 /** A gateway that is missing for a moment looks like an unknown format. */
 const MOST_RETRIES_OF_A_FORMAT = 2;
 
+/** `isFormat` says that the browser cannot play such a file at all. */
+export type OriginalProblem = { reason: string; isFormat: boolean };
+
 type Props = {
   id: string;
   position: RefObject<Position>;
-  problem: string | undefined;
-  onProblem: (reason: string | undefined) => void;
+  /** Then nothing is played until it is solved. */
+  hasProblem: boolean;
+  onProblem: (problem: OriginalProblem) => void;
 };
 
 /** Plays the file as it was uploaded, if the browser can. */
-export function Original({ id, position, problem, onProblem }: Props) {
+export function Original({ id, position, hasProblem, onProblem }: Props) {
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasPicture, setHasPicture] = useState(true);
   const player = useRef<HTMLVideoElement>(null);
@@ -32,7 +35,7 @@ export function Original({ id, position, problem, onProblem }: Props) {
     return () => {
       if (element) notePosition(position, element);
     };
-  }, [position, problem]);
+  }, [position, hasProblem]);
 
   async function recover(element: HTMLVideoElement) {
     const { error, readyState, currentTime } = element;
@@ -50,13 +53,13 @@ export function Original({ id, position, problem, onProblem }: Props) {
       (error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
         hadLoaded.current);
 
-    let reason = "This browser cannot play the format of this video.";
+    let problem = { reason: "This browser cannot play the format of this video.", isFormat: true };
     let most = MOST_RETRIES_OF_A_FORMAT;
     if (!answer.ok) {
-      reason = answer.reason;
-      most = MOST_RETRIES;
+      problem = { reason: answer.reason, isFormat: false };
+      most = answer.status === 404 ? 0 : MOST_RETRIES;
     } else if (isCut) {
-      reason = "The server stopped sending this video.";
+      problem = { reason: "The server stopped sending this video.", isFormat: false };
       most = MOST_RETRIES;
     } else if (error?.code === MediaError.MEDIA_ERR_DECODE) {
       most = 0;
@@ -64,7 +67,7 @@ export function Original({ id, position, problem, onProblem }: Props) {
     if (retries.current >= most) {
       retries.current = 0;
       setIsRetrying(false);
-      onProblem(reason);
+      onProblem(problem);
       return;
     }
     retries.current += 1;
@@ -95,9 +98,7 @@ export function Original({ id, position, problem, onProblem }: Props) {
 
   return (
     <>
-      {problem ? (
-        <Problem reason={problem} onRetry={() => onProblem(undefined)} />
-      ) : (
+      {!hasProblem && (
         <video
           ref={player}
           src={originalUrl(id)}
@@ -119,7 +120,7 @@ export function Original({ id, position, problem, onProblem }: Props) {
           The video stopped. Trying again…
         </p>
       )}
-      {!hasPicture && (
+      {!hasProblem && !hasPicture && (
         <p className="message">This browser can play only the sound of this video.</p>
       )}
     </>

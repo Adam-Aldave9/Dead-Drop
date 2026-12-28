@@ -75,24 +75,28 @@ fn a_node_that_cannot_be_reached_is_reported() {
 
 #[test]
 fn a_load_that_cannot_start_is_reported() {
-    let load = |settings: &[&str]| {
+    let id = "00112233445566778899aabbccddeeff";
+    let load = |video: &str, settings: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_reel"));
-        command.args(["load", "talk", "--gateway", NOBODY]);
+        command.args(["load", video, "--gateway", NOBODY]);
         let output = command.args(settings).output().unwrap();
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         String::from_utf8(output.stderr).unwrap()
     };
-    let message = load(&["--viewers", "2", "--over", "0s", "--for", "1m"]);
-    assert!(message.contains("cannot watch talk"), "{message}");
-    assert!(message.contains("cannot list the videos"), "{message}");
+    let link = format!("{NOBODY}/f/{id}");
+    let message = load(&link, &["--viewers", "2", "--over", "0s", "--for", "1m"]);
+    assert!(message.contains(&format!("cannot watch {id}")), "{message}");
+    assert!(message.contains("cannot look up the video"), "{message}");
     assert!(message.contains("cannot reach the server"), "{message}");
-    let message = load(&["--viewers", "0"]);
+    let message = load("talk", &[]);
+    assert!(message.contains("write the link"), "{message}");
+    let message = load(id, &["--viewers", "0"]);
     assert!(message.contains("--viewers"), "{message}");
-    let message = load(&["--for", "4s"]);
+    let message = load(id, &["--for", "4s"]);
     assert!(message.contains("before all viewers have"), "{message}");
     for time in ["5", "m", "-5s", "1.5m", "2h", "18446744073709551615m"] {
-        let message = load(&[&format!("--for={time}")]);
+        let message = load(id, &[&format!("--for={time}")]);
         assert!(message.contains("for example 90s or 2m"), "{message}");
     }
 }

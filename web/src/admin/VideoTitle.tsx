@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { showVideo, type Video } from "./api";
+import { showVideo, type Video } from "../api";
 
 /** Enough of an ID to tell videos apart. */
 const SHORT = 8;
@@ -11,7 +11,7 @@ type Props = {
   library: Video[] | undefined;
 };
 
-/** The library is as old as the page, so a newer video is not in it. */
+/** The library is a few seconds old, so a newer video is not in it. */
 export function VideoTitle({ id, library }: Props) {
   const [answer, setAnswer] = useState<string>();
   const known = library?.find((video) => video.id === id)?.title;

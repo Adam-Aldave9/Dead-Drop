@@ -35,10 +35,11 @@ type Props = {
   /** Another number loads the video again and carries on at the same position. */
   version: number;
   position: RefObject<Position>;
-  onBuffer: (secondsAhead: number) => void;
+  /** Called whenever the server does not send something, even if the player tries again. */
+  onTrouble: () => void;
 };
 
-export function HlsVideo({ id, version, position, onBuffer }: Props) {
+export function HlsVideo({ id, version, position, onTrouble }: Props) {
   const [problem, setProblem] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
   const lastPlayed = useRef<number>(undefined);
@@ -71,6 +72,7 @@ export function HlsVideo({ id, version, position, onBuffer }: Props) {
         for (const level of hls?.levels ?? []) level.fragmentError = 0;
       });
       hls.on(HlsJs.Events.ERROR, (_, { fatal, type }) => {
+        if (type === HlsJs.ErrorTypes.NETWORK_ERROR) onTrouble();
         if (!fatal) return;
         setProblem(
           type === HlsJs.ErrorTypes.NETWORK_ERROR
@@ -82,7 +84,9 @@ export function HlsVideo({ id, version, position, onBuffer }: Props) {
       hls.attachMedia(player);
     }
     start(player).catch(() => {
-      if (!isGone) setProblem("The server cannot be reached.");
+      if (isGone) return;
+      setProblem("The server cannot be reached.");
+      onTrouble();
     });
 
     return () => {
@@ -91,34 +95,14 @@ export function HlsVideo({ id, version, position, onBuffer }: Props) {
       report?.stop();
       hls?.destroy();
     };
-  }, [id, version, position, problem]);
-
-  function reportBuffer() {
-    if (video.current) onBuffer(secondsAhead(video.current));
-  }
+  }, [id, version, position, onTrouble, problem]);
 
   return (
     <>
       {problem && <Problem reason={problem} onRetry={() => setProblem(undefined)} />}
-      <video
-        ref={video}
-        controls
-        hidden={problem !== undefined}
-        onProgress={reportBuffer}
-        onTimeUpdate={reportBuffer}
-        onSeeking={reportBuffer}
-      />
+      <video ref={video} controls hidden={problem !== undefined} />
     </>
   );
-}
-
-function secondsAhead({ buffered, currentTime }: HTMLVideoElement) {
-  for (let i = 0; i < buffered.length; i += 1) {
-    if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) {
-      return buffered.end(i) - currentTime;
-    }
-  }
-  return 0;
 }
 
 function retryUpTo(maxNumRetry: number): LoadPolicy {

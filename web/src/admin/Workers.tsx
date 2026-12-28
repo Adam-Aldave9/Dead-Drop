@@ -1,5 +1,5 @@
+import { formatAge, formatNumber } from "../format";
 import type { WorkerJob, WorkerStatus, WorkerTask } from "./api";
-import { formatAge, formatNumber } from "./format";
 import { HealthCell } from "./HealthCell";
 
 /** Enough of an ID to tell workers apart. */

@@ -722,6 +722,7 @@ async fn a_node_serves_the_web_page_beside_its_api() {
     for (path, text) in [
         (page.path().join("index.html"), "<h1>Reel</h1>"),
         (assets.join("index-1a2b.js"), "start()"),
+        (page.path().join("icon.svg"), "<svg/>"),
     ] {
         let file = disk.create_new(&path).unwrap();
         file.write_at(0, text.as_bytes()).unwrap();
@@ -731,16 +732,38 @@ async fn a_node_serves_the_web_page_beside_its_api() {
 
     let html = "text/html; charset=utf-8";
     let script = "text/javascript; charset=utf-8";
+    let picture = "image/svg+xml";
     let forever = "public, max-age=31536000, immutable";
     for (path, media_type, lifetime, text) in [
         ("/", html, "no-cache", "<h1>Reel</h1>"),
         ("/index.html", html, "no-cache", "<h1>Reel</h1>"),
+        ("/admin", html, "no-cache", "<h1>Reel</h1>"),
+        (
+            "/f/00112233445566778899aabbccddeeff",
+            html,
+            "no-cache",
+            "<h1>Reel</h1>",
+        ),
+        ("/f/mistyped/link.", html, "no-cache", "<h1>Reel</h1>"),
+        ("/icon.svg", picture, "no-cache", "<svg/>"),
         ("/assets/index-1a2b.js", script, forever, "start()"),
     ] {
         let (response, _) = node.exchange(Method::GET, path, "").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["content-type"], media_type);
         assert_eq!(response.headers()["cache-control"], lifetime);
+        let secret = [
+            ("referrer-policy", "no-referrer"),
+            ("x-robots-tag", "noindex"),
+        ];
+        for (name, value) in secret {
+            let sent = response.headers().get(name);
+            assert_eq!(
+                sent.is_some_and(|sent| sent == value),
+                media_type == html,
+                "{path}"
+            );
+        }
         assert_eq!(
             response.into_body().collect().await.unwrap().to_bytes(),
             text
@@ -749,6 +772,8 @@ async fn a_node_serves_the_web_page_beside_its_api() {
     for (method, path, expected) in [
         (Method::HEAD, "/", StatusCode::OK),
         (Method::POST, "/", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::DELETE, "/f/1", StatusCode::METHOD_NOT_ALLOWED),
+        (Method::GET, "/f", StatusCode::NOT_FOUND),
         (Method::GET, "/assets/", StatusCode::NOT_FOUND),
         (Method::GET, "/../index.html", StatusCode::NOT_FOUND),
         (Method::GET, "/v1/nothing", StatusCode::NOT_FOUND),

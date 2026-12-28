@@ -1,6 +1,7 @@
-import { showViewers, type Video } from "./api";
-import { formatNumber } from "./format";
-import { usePolling } from "./usePolling";
+import type { Video } from "../api";
+import { formatNumber } from "../format";
+import { usePolling } from "../usePolling";
+import { showViewers } from "./api";
 import { VideoTitle } from "./VideoTitle";
 
 /** The server counts anew only every 10 seconds. */

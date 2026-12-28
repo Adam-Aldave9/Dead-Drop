@@ -28,6 +28,7 @@ readonly original
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 readonly work
+link=
 url=
 killed=
 
@@ -48,8 +49,8 @@ make_unique() {
 }
 
 upload() {
-  url=$("$reel" put --gateway "$GATEWAY" "$work/worker-kills.mp4")
-  url=${url%/original}
+  link=$("$reel" put --gateway "$GATEWAY" "$work/worker-kills.mp4")
+  url=${link/\/f\///v1/videos/}
 }
 
 delete_video() {
@@ -108,7 +109,7 @@ make_unique > "$work/worker-kills.mp4"
 
 echo "processing with $((count)) workers, without kills"
 upload
-deploy/measure-processing.sh "$url"
+deploy/measure-processing.sh "$link"
 save_sums "$work/expected"
 delete_video
 
@@ -116,7 +117,7 @@ echo "processing again, with a kill every $SECONDS_BETWEEN s"
 upload
 kills=0
 kills_at_work=0
-deploy/measure-processing.sh "$url" &
+deploy/measure-processing.sh "$link" &
 measuring=$!
 while sleep "$SECONDS_BETWEEN" && kill -0 "$measuring" 2> /dev/null; do
   kill_worker

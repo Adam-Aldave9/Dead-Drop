@@ -71,9 +71,12 @@ wait_for_pods() {
   done
 }
 
+# Prints where the original is.
 put() {
+  local link
   head -c "$2" /dev/urandom > "$1"
-  "$reel" put --gateway "$GATEWAY" "$1"
+  link=$("$reel" put --gateway "$GATEWAY" "$1") || return
+  echo "${link/\/f\///v1/videos/}/original"
 }
 
 upload_videos() {

@@ -25,8 +25,8 @@ pub use events::{
 };
 pub use id::{
     AnalyticsId, ChunkId, ClusterId, CommandSet, Epoch, InstanceId, InvalidId, JobId, LeaseToken,
-    LogPosition, NodeId, ObjectId, Offset, Partition, RequestId, SessionId, TimeWindow, UploadId,
-    VersionNumber, VideoId, WorkerId,
+    LogPosition, NodeId, ObjectId, Offset, OwnerHash, OwnerKey, Partition, RequestId, SessionId,
+    TimeWindow, UploadId, VersionNumber, VideoId, WorkerId,
 };
 pub use jobs::{JobReport, JobResult, Jobs, LeasedJob, ReportAnswer};
 pub use limits::{GarbageLimits, InvalidGarbageLimits};

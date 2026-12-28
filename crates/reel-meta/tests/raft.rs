@@ -116,6 +116,7 @@ async fn a_restart_goes_on_from_the_last_snapshot_and_the_log_after_it() {
         media_type: "video/mp4".into(),
         object: Object::new(1, 1, vec![ChunkId::of(b"talk")]).unwrap(),
         first_job: None,
+        owner: None,
     };
     node.write(101, commit).await;
     for number in 1..50 {

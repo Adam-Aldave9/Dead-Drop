@@ -154,6 +154,7 @@ impl Library {
             media_type: "video/mp4".into(),
             first_job: has_first_job.then(|| Job::first(object.id(), ToolVersion::current())),
             object,
+            owner: None,
         });
         assert_eq!(committed, Outcome::VideoCommitted(video_id));
         video_id

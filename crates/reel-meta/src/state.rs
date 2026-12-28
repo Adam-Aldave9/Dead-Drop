@@ -73,6 +73,7 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
             media_type,
             object,
             first_job,
+            owner,
         } => {
             let video = Video {
                 id: video_id,
@@ -80,6 +81,7 @@ pub fn apply(state: &mut State, position: LogPosition, entry: Entry) -> Outcome 
                 media_type,
                 created_at: state.now,
                 original: object,
+                owner,
             };
             state.commit_video(position, upload_id, video, first_job)
         }

@@ -6,8 +6,8 @@ use bytes::Bytes;
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
     FailureDomain, Heat, HotList, InstanceId, LeaseToken, LogPosition, Missing, News, Node, NodeId,
-    NodeState, Object, Outcome, RequestId, TimeWindow, Timestamp, Upload, UploadId, Video, VideoId,
-    WorkerId,
+    NodeState, Object, Outcome, OwnerHash, RequestId, TimeWindow, Timestamp, Upload, UploadId,
+    Video, VideoId, WorkerId,
     api::{CheckInStatus, ClusterStatus, Health, NodeStatus, OutboxStatus, WorkerStatus},
 };
 
@@ -45,6 +45,10 @@ pub(crate) fn video_id(id: &Bytes) -> Result<VideoId, Malformed> {
 
 pub(crate) fn worker_id(id: &Bytes) -> Result<WorkerId, Malformed> {
     array(id).map(WorkerId::from_bytes)
+}
+
+fn owner_hash(hash: &Bytes) -> Result<OwnerHash, Malformed> {
+    array(hash).map(OwnerHash::from_bytes)
 }
 
 pub(crate) fn instance_id(id: &Bytes) -> Result<InstanceId, Malformed> {
@@ -416,6 +420,7 @@ impl From<&Video> for proto::Video {
             media_type: video.media_type.clone(),
             created_at: video.created_at.as_millis(),
             original: Some((&video.original).into()),
+            owner: video.owner.map(|owner| bytes(owner.as_bytes())),
         }
     }
 }
@@ -431,6 +436,7 @@ impl TryFrom<proto::Video> for Video {
             media_type: video.media_type,
             created_at: Timestamp::from_millis(video.created_at),
             original: original.try_into()?,
+            owner: video.owner.as_ref().map(owner_hash).transpose()?,
         })
     }
 }
@@ -464,12 +470,22 @@ impl From<Change> for propose_request::Change {
                 title,
                 media_type,
                 object,
-            } => Self::CommitVideo(proto::CommitVideo {
-                upload_id: bytes(upload_id.as_bytes()),
-                title,
-                media_type,
-                object: Some((&object).into()),
-            }),
+                owner,
+            } => {
+                let commit = proto::CommitVideo {
+                    upload_id: bytes(upload_id.as_bytes()),
+                    title,
+                    media_type,
+                    object: Some((&object).into()),
+                };
+                match owner {
+                    None => Self::CommitVideo(commit),
+                    Some(owner) => Self::CommitOwnedVideo(proto::CommitOwnedVideo {
+                        commit: Some(commit),
+                        owner: bytes(owner.as_bytes()),
+                    }),
+                }
+            }
             Change::DeleteVideo { video_id } => Self::DeleteVideo(proto::DeleteVideo {
                 id: bytes(video_id.as_bytes()),
             }),
@@ -501,14 +517,10 @@ impl TryFrom<propose_request::Change> for Change {
     fn try_from(change: propose_request::Change) -> Result<Self, Malformed> {
         Ok(match change {
             propose_request::Change::OpenUpload(proto::OpenUpload {}) => Self::OpenUpload,
-            propose_request::Change::CommitVideo(commit) => {
-                let object = commit.object.ok_or(Malformed::Missing("object"))?;
-                Self::CommitVideo {
-                    upload_id: upload_id(&commit.upload_id)?,
-                    title: commit.title,
-                    media_type: commit.media_type,
-                    object: object.try_into()?,
-                }
+            propose_request::Change::CommitVideo(commit) => commit_video(commit, None)?,
+            propose_request::Change::CommitOwnedVideo(owned) => {
+                let commit = owned.commit.ok_or(Malformed::Missing("commit"))?;
+                commit_video(commit, Some(owner_hash(&owned.owner)?))?
             }
             propose_request::Change::DeleteVideo(delete) => Self::DeleteVideo {
                 video_id: video_id(&delete.id)?,
@@ -527,6 +539,17 @@ impl TryFrom<propose_request::Change> for Change {
             },
         })
     }
+}
+
+fn commit_video(commit: proto::CommitVideo, owner: Option<OwnerHash>) -> Result<Change, Malformed> {
+    let object = commit.object.ok_or(Malformed::Missing("object"))?;
+    Ok(Change::CommitVideo {
+        upload_id: upload_id(&commit.upload_id)?,
+        title: commit.title,
+        media_type: commit.media_type,
+        object: object.try_into()?,
+        owner,
+    })
 }
 
 impl From<Outcome> for propose_reply::Outcome {
@@ -631,6 +654,36 @@ mod tests {
         ] {
             let sent = propose_reply::Outcome::from(outcome.clone());
             assert_eq!(Outcome::try_from(sent).unwrap(), outcome);
+        }
+    }
+
+    #[test]
+    fn a_video_and_its_commit_survive_the_trip_with_and_without_an_owner() {
+        let object = Object::new(4, 4, vec![ChunkId::of(b"reel")]).unwrap();
+        for owner in [None, Some(OwnerHash::from_bytes([3; 32]))] {
+            let video = Video {
+                id: VideoId::from_bytes([1; 16]),
+                title: "Talk".into(),
+                media_type: "video/mp4".into(),
+                created_at: Timestamp::from_millis(5),
+                original: object.clone(),
+                owner,
+            };
+            let sent = proto::Video::from(&video);
+            assert_eq!(Video::try_from(sent).unwrap(), video);
+
+            let change = Change::CommitVideo {
+                upload_id: UploadId::from_bytes([2; 16]),
+                title: "Talk".into(),
+                media_type: "video/mp4".into(),
+                object: object.clone(),
+                owner,
+            };
+            let sent = propose_request::Change::from(change.clone());
+            let is_a_change_of_its_own =
+                matches!(sent, propose_request::Change::CommitOwnedVideo(_));
+            assert_eq!(is_a_change_of_its_own, owner.is_some());
+            assert_eq!(Change::try_from(sent).unwrap(), change);
         }
     }
 

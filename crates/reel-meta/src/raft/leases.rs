@@ -482,6 +482,7 @@ mod tests {
                 media_type: "video/mp4".into(),
                 first_job: Some(Job::first(original, ToolVersion::current())),
                 object,
+                owner: None,
             });
             original
         }

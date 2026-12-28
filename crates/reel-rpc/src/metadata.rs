@@ -289,10 +289,8 @@ impl metadata_server::Metadata for MetadataService {
         &self,
         request: Request<ProposeRequest>,
     ) -> Result<Response<ProposeReply>, Status> {
-        let request = request.into_inner();
-        let id = request_id(&request.request_id)?;
-        let change = request.change.ok_or(Malformed::Missing("change"))?;
-        let outcome = self.metadata.propose(id, change.try_into()?).await;
+        let (id, change) = requested(request.into_inner())?;
+        let outcome = self.metadata.propose(id, change).await;
         let outcome = outcome.map_err(|error| failure(&error))?;
         Ok(Response::new(ProposeReply {
             outcome: Some(outcome.into()),
@@ -422,6 +420,13 @@ impl metadata_server::Metadata for MetadataService {
     }
 }
 
+/// A change that only newer nodes know looks as if it were missing. It must not pass for another one.
+fn requested(request: ProposeRequest) -> Result<(RequestId, Change), Malformed> {
+    let id = request_id(&request.request_id)?;
+    let change = request.change.ok_or(Malformed::Missing("change"))?;
+    Ok((id, change.try_into()?))
+}
+
 /// An older node would refuse a list with more bytes than it expects, so it gets no hot chunks.
 fn parts_of(list: Option<&LiveList>, with_hot: bool) -> Vec<live_list_part::Part> {
     let Some(list) = list else {
@@ -448,9 +453,30 @@ fn parts_of(list: Option<&LiveList>, with_hot: bool) -> Vec<live_list_part::Part
 
 #[cfg(test)]
 mod tests {
+    use prost::Message;
     use reel_types::ChunkId;
 
     use super::*;
+
+    #[test]
+    fn a_change_that_this_node_does_not_know_is_refused() {
+        let id = RequestId::from_bytes([1; 16]);
+        let known = ProposeRequest {
+            request_id: bytes(id.as_bytes()),
+            change: Some(Change::OpenUpload.into()),
+        };
+        assert_eq!(requested(known.clone()), Ok((id, Change::OpenUpload)));
+
+        let mut newer = ProposeRequest {
+            change: None,
+            ..known
+        }
+        .encode_to_vec();
+        // Field 1000 with one byte.
+        newer.extend([0xc2, 0x3e, 1, 0]);
+        let newer = ProposeRequest::decode(&*newer).unwrap();
+        assert_eq!(requested(newer), Err(Malformed::Missing("change")));
+    }
 
     #[test]
     fn an_older_node_gets_the_list_without_the_hot_chunks() {

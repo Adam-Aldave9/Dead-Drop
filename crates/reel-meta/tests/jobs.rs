@@ -160,6 +160,7 @@ impl Log {
             media_type: "video/mp4".into(),
             object: file(original),
             first_job,
+            owner: None,
         });
         assert_eq!(committed, Outcome::VideoCommitted(video_id));
         video_id

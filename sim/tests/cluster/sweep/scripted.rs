@@ -479,6 +479,7 @@ fn an_upload_that_wrong_clocks_keep_open_for_22_hours_keeps_its_chunks() {
                 title: "Late".into(),
                 media_type: "video/mp4".into(),
                 object: Object::new(u64::from(PART), PART, vec![id]).unwrap(),
+                owner: None,
             };
             let committed = script.propose(slow, commit).await;
             assert!(

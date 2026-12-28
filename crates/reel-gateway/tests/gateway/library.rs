@@ -98,6 +98,7 @@ impl Metadata for Library {
                 media_type: "video/mp4".into(),
                 created_at: Timestamp::from_millis(0),
                 original: Object::new(1, 1, vec![ChunkId::of(b"original")]).unwrap(),
+                owner: None,
             };
             Ok((id != UNKNOWN).then(|| Arc::new(video)))
         })

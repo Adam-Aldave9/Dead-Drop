@@ -10,8 +10,8 @@ use reel_meta::{Outbox, State};
 use reel_types::{
     ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber, FailureDomain,
     Heat, HotList, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node,
-    NodeId, NodeState, Object, ObjectId, Outcome, RequestId, RequeueReason, Segment, Task,
-    TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment,
+    Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -55,6 +55,11 @@ fn first_job(video: u8) -> Job {
     Job::first(original(video).id(), ToolVersion::current())
 }
 
+/// Every third video has none.
+fn owner(video: u8) -> Option<OwnerHash> {
+    (!video.is_multiple_of(3)).then(|| OwnerHash::from_bytes([video; 32]))
+}
+
 fn commit(upload: u8, video: u8) -> Command {
     Command::CommitVideo {
         upload_id: upload_id(upload),
@@ -64,6 +69,7 @@ fn commit(upload: u8, video: u8) -> Command {
         media_type: "video/mp4".into(),
         object: original(video),
         first_job: Some(first_job(video)),
+        owner: owner(video),
     }
 }
 
@@ -251,6 +257,9 @@ proptest! {
             let exists = state.video(id).is_some();
             let committed = outcomes.contains(&Outcome::VideoCommitted(id));
             prop_assert!(committed || !exists);
+            if let Some(video) = state.video(id) {
+                prop_assert_eq!(video.owner, owner(number));
+            }
             if !log.iter().any(|entry| entry.command == delete(number)) {
                 prop_assert_eq!(exists, committed);
             }
@@ -411,6 +420,7 @@ fn entries_are_still_written_and_read_as_before() {
                 media_type: "video/mp4".into(),
                 object: Object::new(5, 4, vec![ChunkId::of(b"reel"), ChunkId::of(b"s")]).unwrap(),
                 first_job: None,
+                owner: None,
             },
         ),
         entry(
@@ -473,6 +483,19 @@ fn entries_are_still_written_and_read_as_before() {
             Timestamp::from_millis(1_800_000_420_000),
             mark(0xf6, 7, 1),
         ),
+        entry(
+            9,
+            Timestamp::from_millis(1_800_000_480_000),
+            Command::CommitVideo {
+                upload_id: upload_id(0xa2),
+                video_id: video_id(0xb3),
+                title: "Talk".into(),
+                media_type: "video/mp4".into(),
+                object: Object::new(4, 4, vec![ChunkId::of(b"reel")]).unwrap(),
+                first_job: None,
+                owner: Some(OwnerHash::from_bytes([0x17; 32])),
+            },
+        ),
     ];
     let written: String = entries
         .iter()
@@ -500,6 +523,7 @@ fn a_log_and_a_snapshot_from_milestone_3_still_load() {
     };
     let shared = first.original.id();
     assert_eq!(second.original.id(), shared);
+    assert_eq!([first.owner, second.owner], [None; 2]);
     assert_eq!(state.unprocessed(), Some(shared));
     let start = Command::StartProcessing {
         original: shared,

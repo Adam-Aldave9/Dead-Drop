@@ -57,6 +57,7 @@ impl Metadata for JsonMetadata {
                 title,
                 media_type,
                 object,
+                owner,
             } => Command::CommitVideo {
                 upload_id,
                 video_id: VideoId::from_bytes(self.env.random_bytes()),
@@ -64,6 +65,7 @@ impl Metadata for JsonMetadata {
                 media_type,
                 first_job: Some(Job::first(object.id(), ToolVersion::current())),
                 object,
+                owner,
             },
             Change::DeleteVideo { video_id } => Command::DeleteVideo { video_id },
             Change::SetHot {

@@ -98,6 +98,7 @@ pub(crate) async fn commit(
         title: commit.title,
         media_type: commit.media_type,
         object,
+        owner: None,
     };
     let id = match gateway.metadata.propose(request_id, change).await? {
         Outcome::VideoCommitted(id) => id,

@@ -6,7 +6,7 @@ use reel_meta::State;
 use reel_types::{Outcome, UploadId, Video, VideoId};
 
 use crate::{
-    clients::{object, title},
+    clients::{object, owner, title},
     history::{Answer, Call, Question},
 };
 
@@ -70,6 +70,12 @@ fn some_order_explains_every_answer(calls: &[Call], state: &State) {
         let committed = calls.iter().filter_map(|call| committed(call));
         let ids: BTreeSet<_> = committed.chain(left.iter().map(|video| video.id)).collect();
         assert!(ids.len() <= 1, "rule 5: {upload:?} led to {ids:?}");
+        for video in &left {
+            assert!(
+                is_original(*upload, video.id, video),
+                "rule 5: {upload:?} was not saved as its client sent it: {video:?}"
+            );
+        }
         assert!(
             explained(*upload, calls, !left.is_empty()),
             "rule 5: no order explains these answers, with {} in the end: {calls:#?}",
@@ -154,7 +160,8 @@ fn after(progress: Progress, upload: UploadId, call: &Call) -> Option<Progress> 
 }
 
 fn is_original(upload: UploadId, id: VideoId, video: &Video) -> bool {
-    (video.id, &video.title, &video.original) == (id, &title(upload), &object(upload))
+    let saved = (video.id, &video.title, &video.original, video.owner);
+    saved == (id, &title(upload), &object(upload), Some(owner(upload)))
 }
 
 #[cfg(test)]
@@ -200,14 +207,22 @@ mod tests {
         )
     }
 
-    fn found(start: usize, end: usize) -> Call {
-        let video = Video {
+    fn video() -> Video {
+        Video {
             id: VIDEO,
             title: title(UPLOAD),
             media_type: "video/mp4".into(),
             created_at: Timestamp::from_millis(0),
             original: object(UPLOAD),
-        };
+            owner: Some(owner(UPLOAD)),
+        }
+    }
+
+    fn found(start: usize, end: usize) -> Call {
+        found_as(start, end, video())
+    }
+
+    fn found_as(start: usize, end: usize, video: Video) -> Call {
         let answer = Answer::Video(Some(Arc::new(video)));
         call(start, end, Question::FindVideo(VIDEO), answer)
     }
@@ -266,6 +281,20 @@ mod tests {
         let with = |more| [&story[..], &[more]].concat();
         assert!(holds(&with(found(8, 9)), false));
         assert!(!holds(&with(found(2, 3)), false));
+    }
+
+    #[test]
+    fn a_video_must_keep_the_owner_that_its_client_sent() {
+        let story = [opened(0, 1), committed(2, 3)];
+        let other = UploadId::from_bytes([9; 16]);
+        for (owner, expected) in [
+            (Some(owner(UPLOAD)), true),
+            (Some(owner(other)), false),
+            (None, false),
+        ] {
+            let found = found_as(4, 5, Video { owner, ..video() });
+            assert_eq!(holds(&[&story[..], &[found]].concat(), true), expected);
+        }
     }
 
     #[test]

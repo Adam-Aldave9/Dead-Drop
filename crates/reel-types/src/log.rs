@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ClusterId, Epoch, EventNumber, Heat, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object,
-    ObjectId, RequestId, TimeWindow, Timestamp, ToolVersion, UploadId, VideoId, WorkerId,
+    ObjectId, OwnerHash, RequestId, TimeWindow, Timestamp, ToolVersion, UploadId, VideoId,
+    WorkerId,
 };
 
 /// One line of the metadata log.
@@ -39,6 +40,9 @@ pub enum Command {
         /// Only used if the original is new. `None` while a metadata node does not know jobs yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         first_job: Option<Job>,
+        /// `None` if the client sent no key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<OwnerHash>,
     },
     DeleteVideo {
         video_id: VideoId,

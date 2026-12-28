@@ -10,7 +10,8 @@ pub struct InvalidId {
     expected: usize,
 }
 
-macro_rules! id {
+/// Bytes that are written as lower-case hex digits.
+macro_rules! hex {
     ($(#[$doc:meta])* $name:ident, $bytes:literal) => {
         $(#[$doc])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,17 +33,23 @@ macro_rules! id {
             }
         }
 
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}({self})", stringify!($name))
-            }
-        }
-
         impl FromStr for $name {
             type Err = InvalidId;
 
             fn from_str(text: &str) -> Result<Self, Self::Err> {
                 parse_hex(text).map(Self)
+            }
+        }
+    };
+}
+
+macro_rules! id {
+    ($(#[$doc:meta])* $name:ident, $bytes:literal) => {
+        hex!($(#[$doc])* $name, $bytes);
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({self})", stringify!($name))
             }
         }
 
@@ -114,6 +121,25 @@ id!(
     /// positions in its log start again.
     ClusterId,
     16
+);
+
+hex!(
+    /// Whoever has it may delete the video. It has no JSON form and its debug output hides it,
+    /// because only its hash may be stored or logged.
+    OwnerKey,
+    16
+);
+
+impl fmt::Debug for OwnerKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OwnerKey(hidden)")
+    }
+}
+
+id!(
+    /// The BLAKE3 hash of an [`OwnerKey`].
+    OwnerHash,
+    32
 );
 
 /// Behind a feature, because a node's number must never pass for its instance.
@@ -232,12 +258,20 @@ impl CommandSet {
     pub const HOT_VIDEOS: Self = Self(3);
     /// The command that says which events have been published.
     pub const PUBLISHED_EVENTS: Self = Self(4);
-    pub const NEWEST: Self = Self::PUBLISHED_EVENTS;
+    /// The owner of a new video.
+    pub const OWNERS: Self = Self(5);
+    pub const NEWEST: Self = Self::OWNERS;
 }
 
 impl ChunkId {
     pub fn of(data: &[u8]) -> Self {
         Self(blake3::hash(data).into())
+    }
+}
+
+impl OwnerHash {
+    pub fn of(key: &OwnerKey) -> Self {
+        Self(blake3::hash(&key.0).into())
     }
 }
 

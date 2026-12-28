@@ -14,6 +14,16 @@ body {
   padding: 1rem;
 }
 
+header {
+  margin-bottom: 1rem;
+  font-weight: bold;
+}
+
+header a {
+  color: inherit;
+  text-decoration: none;
+}
+
 h1,
 h2 {
   margin: 0 0 1rem;
@@ -21,9 +31,16 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-main {
-  display: grid;
-  gap: 1.5rem;
+section > h1 {
+  margin-bottom: 0.25rem;
+}
+
+p {
+  margin: 0 0 0.75rem;
+}
+
+.quiet {
+  color: var(--quiet);
 }
 
 video {
@@ -38,29 +55,10 @@ video[hidden] {
   display: none;
 }
 
-nav ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-nav a {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.75rem;
-  border-bottom: 1px solid var(--line);
-  color: inherit;
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-
-nav a:hover,
-nav a[aria-current="true"] {
-  background: var(--line);
-}
-
 progress {
+  display: block;
   width: 100%;
+  margin-top: 0.25rem;
   accent-color: var(--reads);
 }
 
@@ -90,7 +88,52 @@ progress {
   font-variant-numeric: tabular-nums;
 }
 
+.tabs {
+  margin-top: 1.5rem;
+}
+
+.tabs [role="tablist"] {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs [role="tab"] {
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tabs [aria-selected="true"] {
+  border-bottom-color: var(--reads);
+  color: inherit;
+  font-weight: bold;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 0 0 1.25rem;
+}
+
+.facts dt {
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+
+.facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .notice {
+  display: block;
   margin: 0 0 0.75rem;
 }
 
@@ -99,26 +142,26 @@ progress {
 }
 
 .message {
+  display: block;
   margin: 0 0 0.75rem;
   padding: 2rem 1rem;
   border: 1px solid var(--line);
   text-align: center;
 }
 
-aside {
-  margin-top: 2rem;
+.admin section {
+  margin-top: 1.5rem;
 }
 
-aside h2 {
+.admin h2 {
   margin-bottom: 0.25rem;
 }
 
-aside p {
-  margin: 0 0 0.75rem;
+.admin p {
   color: var(--quiet);
 }
 
-aside .alert {
+.admin .alert {
   color: inherit;
   font-weight: bold;
 }
@@ -149,9 +192,116 @@ aside .alert {
   text-overflow: ellipsis;
 }
 
+.table + button {
+  margin-top: 0.75rem;
+}
+
+.search {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 30rem;
+  margin-bottom: 0.75rem;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+
+.question {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.actions > * + * {
+  margin-inline-start: 0.5rem;
+}
+
+.drop {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  padding: 2.5rem 1rem;
+  border: 2px dashed var(--line);
+  border-radius: 0.5rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.drop.over,
+.drop:hover,
+.drop:focus-within {
+  border-color: var(--reads);
+}
+
+/* Still reached with the keyboard. */
+.drop input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.upload label:not(.drop) {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+
+.upload input[type="text"],
+.link {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  font: inherit;
+}
+
+.uploads {
+  margin-top: 2rem;
+}
+
+.uploads h2 {
+  margin-bottom: 0.25rem;
+}
+
+.uploads ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.uploads li {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.uploads .title {
+  width: auto;
+  max-width: none;
+}
+
+.owner {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.owner p:last-child {
+  margin-bottom: 0;
+}
+
+.state {
+  min-width: 18ch;
+  max-width: 40ch;
+  white-space: normal;
+}
+
 /* Gets the room that the other columns leave. */
 .title {
   width: 100%;
+  min-width: 12ch;
   max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -228,16 +378,4 @@ td.number {
   border-radius: 4px;
   background: var(--reads);
   transition: width 0.3s;
-}
-
-@media (min-width: 60rem) {
-  main:has(section) {
-    grid-template-columns: minmax(0, 1fr) 20rem;
-    align-items: start;
-  }
-
-  section {
-    position: sticky;
-    top: 1rem;
-  }
 }

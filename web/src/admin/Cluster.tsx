@@ -1,28 +1,26 @@
-import { type ClusterStatus, type NodeStatus, showCluster, type Video } from "./api";
-import { formatAge, formatNumber, formatSize, formatTime } from "./format";
+import type { Video } from "../api";
+import { formatAge, formatNumber, formatSize, formatTime } from "../format";
+import { usePolling } from "../usePolling";
+import { type ClusterStatus, type NodeStatus, showCluster } from "./api";
 import { HealthCell } from "./HealthCell";
 import { HotVideos } from "./HotVideos";
 import { Timeline } from "./Timeline";
-import { usePolling } from "./usePolling";
 import { Workers } from "./Workers";
 
 const PERIOD = 1_000;
 
 type Props = {
-  /** For how many seconds the player can go on without the cluster. */
-  buffer: number | undefined;
   /** `undefined` while it loads. */
   library: Video[] | undefined;
 };
 
-export function Cluster({ buffer, library }: Props) {
+export function Cluster({ library }: Props) {
   const { last: status, problem } = usePolling(showCluster, PERIOD);
 
   return (
-    <aside aria-labelledby="cluster">
+    <section aria-labelledby="cluster">
       <h2 id="cluster">Cluster</h2>
       <p role="status">{summary(status, problem)}</p>
-      {buffer !== undefined && <p>Seconds loaded ahead in the player: {formatNumber(buffer)}</p>}
       {status && status.missing.lost > 0 && (
         <p role="alert" className="alert">
           <span aria-hidden="true">✕</span> Some videos cannot be played in full. Missing copies that
@@ -64,7 +62,7 @@ export function Cluster({ buffer, library }: Props) {
         <Workers workers={status.workers} areOutdated={problem !== undefined} />
       )}
       <Timeline outbox={status?.outbox} library={library} />
-    </aside>
+    </section>
   );
 }
 

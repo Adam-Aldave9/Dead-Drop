@@ -14,7 +14,7 @@ use proptest::prelude::*;
 use reel_analytics::{Counts, Decision, InvalidThresholds, Thresholds, WINDOW};
 use reel_types::{
     AnalyticsId, Event, Heat, NodeId, Offset, Partition, PlaybackEvent, Quality, Record, SessionId,
-    TimeWindow, Timestamp, VideoId,
+    TimeWindow, Timestamp, Totals, VideoId,
 };
 
 const FIRST: Partition = Partition::new(0);
@@ -72,6 +72,22 @@ fn played(by: u32, of: u8, segment: u32) -> PlaybackEvent {
     }
 }
 
+fn started(by: u32, of: u8) -> PlaybackEvent {
+    PlaybackEvent::Started {
+        video: video(of),
+        session: session(by),
+    }
+}
+
+fn stalled(by: u32, of: u8, millis: u32) -> PlaybackEvent {
+    PlaybackEvent::Stall {
+        video: video(of),
+        session: session(by),
+        segment: 1,
+        millis,
+    }
+}
+
 fn tick(by: u8) -> PlaybackEvent {
     PlaybackEvent::Tick {
         partition: FIRST,
@@ -79,26 +95,36 @@ fn tick(by: u8) -> PlaybackEvent {
     }
 }
 
-/// All plays that a node has handed over so far, as its file would have them.
-#[derive(Default)]
-struct Plays(BTreeMap<(VideoId, u32), u64>);
+/// The totals of a video, and how often each segment was played.
+type Stats = (Totals, BTreeMap<u32, u64>);
 
-impl Plays {
-    fn of(&mut self, counts: &mut Counts, video: VideoId) -> BTreeMap<u32, u64> {
-        for (segment, more) in counts.take_changes().plays {
-            *self.0.entry(segment).or_default() += more;
+/// All sums that a node has handed over so far, as its file would have them.
+#[derive(Default)]
+struct Sums {
+    totals: BTreeMap<VideoId, Totals>,
+    plays: BTreeMap<(VideoId, u32), u64>,
+}
+
+impl Sums {
+    fn of(&mut self, counts: &mut Counts, video: VideoId) -> Stats {
+        let changes = counts.take_changes();
+        for (video, more) in changes.totals {
+            self.totals.entry(video).or_default().add(more);
         }
-        let plays = self.0.range((video, 0)..=(video, u32::MAX));
-        plays
-            .map(|((_, segment), count)| (*segment, *count))
-            .collect()
+        for (segment, more) in changes.plays {
+            *self.plays.entry(segment).or_default() += more;
+        }
+        let totals = self.totals.get(&video).copied().unwrap_or_default();
+        let plays = self.plays.range((video, 0)..=(video, u32::MAX));
+        let plays = plays.map(|((_, segment), count)| (*segment, *count));
+        (totals, plays.collect())
     }
 }
 
 /// A node that reads one partition as fast as events arrive there.
 struct Node {
     counts: Counts,
-    plays: Plays,
+    sums: Sums,
     now: Timestamp,
 }
 
@@ -108,7 +134,7 @@ impl Node {
         counts.id(|| analytics(1));
         Self {
             counts,
-            plays: Plays::default(),
+            sums: Sums::default(),
             now: start(),
         }
     }
@@ -147,8 +173,12 @@ impl Node {
         decisions.map(|made| (made.video, made.heat)).collect()
     }
 
+    fn stats(&mut self, of: VideoId) -> Stats {
+        self.sums.of(&mut self.counts, of)
+    }
+
     fn plays(&mut self, of: VideoId) -> BTreeMap<u32, u64> {
-        self.plays.of(&mut self.counts, of)
+        self.stats(of).1
     }
 
     fn viewers(&self, of: u8) -> u64 {
@@ -412,23 +442,44 @@ fn a_viewer_who_loads_and_plays_counts_once() {
 }
 
 #[test]
-fn stalls_and_seeks_alone_count_nobody() {
+fn starts_stalls_and_seeks_alone_count_nobody() {
     let mut node = Node::new(DEMO);
     let (video, session) = (video(0), session(1));
-    let stall = PlaybackEvent::Stall {
-        video,
-        session,
-        segment: 1,
-        millis: 5,
-    };
     let seek = PlaybackEvent::Seek {
         video,
         session,
         from: 1,
         to: 3,
     };
-    node.read_in_each_window(&[stall, seek], SECOND * 20);
+    let events = [started(1, 0), stalled(1, 0, 5), seek];
+    node.read_in_each_window(&events, SECOND * 20);
     assert_eq!(node.counts.shown_viewers(video, node.now), Some(0));
+}
+
+#[test]
+fn views_and_stalls_add_up_for_each_video() {
+    let mut node = Node::new(DEMO);
+    for event in [
+        started(1, 0),
+        stalled(1, 0, 400),
+        started(1, 0),
+        started(2, 1),
+        stalled(2, 0, u32::MAX),
+    ] {
+        node.read(event);
+    }
+    let first = Totals {
+        views: 2,
+        stalls: 2,
+        stalled_millis: u64::from(u32::MAX) + 400,
+    };
+    let second = Totals {
+        views: 1,
+        ..Totals::default()
+    };
+    for (of, expected) in [(0, first), (1, second), (2, Totals::default())] {
+        assert_eq!(node.stats(video(of)), (expected, BTreeMap::new()));
+    }
 }
 
 #[test]
@@ -511,16 +562,22 @@ impl Model {
         (0..VIDEOS).map(average).collect()
     }
 
-    fn plays(&self, of: VideoId) -> BTreeMap<u32, u64> {
-        let mut plays = BTreeMap::new();
+    fn stats(&self, of: VideoId) -> Stats {
+        let (mut totals, mut plays) = (Totals::default(), BTreeMap::new());
         for (_, event) in &self.events {
-            if let PlaybackEvent::SegmentPlayed { video, segment, .. } = event
-                && *video == of
-            {
-                *plays.entry(*segment).or_default() += 1;
+            match event {
+                PlaybackEvent::SegmentPlayed { video, segment, .. } if *video == of => {
+                    *plays.entry(*segment).or_default() += 1;
+                }
+                PlaybackEvent::Started { video, .. } if *video == of => totals.views += 1,
+                PlaybackEvent::Stall { video, millis, .. } if *video == of => {
+                    totals.stalls += 1;
+                    totals.stalled_millis += u64::from(*millis);
+                }
+                _ => {}
             }
         }
-        plays
+        (totals, plays)
     }
 
     fn decisions(&self, hot: &BTreeSet<VideoId>) -> Vec<(VideoId, Heat)> {
@@ -557,12 +614,8 @@ fn any_event() -> impl Strategy<Value = PlaybackEvent> {
         6 => (0..8_u32, 0..VIDEOS, 0..4_u32)
             .prop_map(|(by, of, segment)| played(by, of, segment)),
         2 => Just(tick(1)),
-        1 => (0..VIDEOS).prop_map(|of| PlaybackEvent::Stall {
-            video: video(of),
-            session: session(0),
-            segment: 1,
-            millis: 5,
-        }),
+        1 => (0..VIDEOS, 0..5_000_u32).prop_map(|(of, millis)| stalled(0, of, millis)),
+        1 => (0..VIDEOS).prop_map(|of| started(0, of)),
     ]
 }
 
@@ -615,7 +668,7 @@ proptest! {
             for (video, viewers) in model.viewers() {
                 let counted = node.counts.viewers().get(&video).copied();
                 prop_assert_eq!(counted.unwrap_or_default(), viewers);
-                prop_assert_eq!(node.plays(video), model.plays(video));
+                prop_assert_eq!(node.stats(video), model.stats(video));
             }
             let decisions = node.counts.decisions(&hot, node.now).into_iter();
             let decisions: Vec<_> = decisions.map(|made| {
@@ -636,7 +689,7 @@ proptest! {
         let mut now = start();
         let mut counts = Counts::new(LOW, [FIRST]);
         let mut once = Node::new(LOW);
-        let mut plays = Plays::default();
+        let mut sums = Sums::default();
         let mut from = 0;
         for step in steps {
             match step {
@@ -668,7 +721,7 @@ proptest! {
             prop_assert_eq!(counts.viewers(), once.counts.viewers());
             for of in 0..VIDEOS {
                 let of = video(of);
-                prop_assert_eq!(plays.of(&mut counts, of), once.plays(of));
+                prop_assert_eq!(sums.of(&mut counts, of), once.stats(of));
             }
         }
         let back = counts.id(|| analytics(2));

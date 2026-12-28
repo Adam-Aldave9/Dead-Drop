@@ -16,7 +16,7 @@ use reel_types::{
 };
 use tracing::{info, warn};
 
-use crate::{Gateway, error::ApiError, playback::Playback, range};
+use crate::{Gateway, error::ApiError, owner, playback::Playback, range};
 
 const VIDEO_TYPES: [&str; 9] = [
     "video/mp2t",
@@ -42,8 +42,10 @@ pub(crate) async fn list(State(gateway): State<Gateway>) -> Result<Json<VideoLis
 pub(crate) async fn show(
     State(gateway): State<Gateway>,
     path: Result<Path<VideoId>, PathRejection>,
+    headers: HeaderMap,
 ) -> Result<Json<VideoDetails>, ApiError> {
     let Path(id) = path?;
+    let key = owner::key(&headers)?;
     let video = gateway.video(id).await?;
     let processing = match gateway.metadata.processing(id).await {
         Ok(record) => Some(ProcessingStatus::new(record.as_deref())),
@@ -57,6 +59,7 @@ pub(crate) async fn show(
     Ok(Json(VideoDetails {
         video: VideoInfo::from(&*video),
         processing,
+        yours: key.map(|key| owner::is_of(&key, &video)),
     }))
 }
 
@@ -97,6 +100,7 @@ pub(crate) async fn delete(
 ) -> Result<StatusCode, ApiError> {
     let Path(video_id) = path?;
     let request_id = gateway.request_id(&headers)?;
+    gateway.check_owner(video_id, &headers).await?;
     let change = Change::DeleteVideo { video_id };
     match gateway.metadata.propose(request_id, change).await? {
         Outcome::VideoDeleted(id) if id == video_id => {}
@@ -134,6 +138,7 @@ pub(crate) async fn process(
 ) -> Result<StatusCode, ApiError> {
     let Path(video_id) = path?;
     let request_id = gateway.request_id(&headers)?;
+    gateway.check_owner(video_id, &headers).await?;
     let change = Change::StartProcessing { video_id };
     match gateway.metadata.propose(request_id, change).await? {
         Outcome::ProcessingStarted => {}

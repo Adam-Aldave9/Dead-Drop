@@ -7,19 +7,32 @@ use std::{
 use axum::{
     extract::State,
     http::{
-        Method, Uri,
-        header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+        HeaderName, HeaderValue, Method, Uri,
+        header::{CACHE_CONTROL, CONTENT_TYPE, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS},
     },
     response::{IntoResponse, Response},
 };
 use hyper::body::Bytes;
 use reel_env::{Disk, EntryKind, Env, JobLost};
 
-use crate::{FOR_GOOD, Gateway, error::ApiError};
+use crate::{FOR_GOOD, Gateway, error::ApiError, port::Port};
 
+/// Every page is this file, and looks at its own address to find out what to show.
 const START: &str = "/index.html";
+const ADMIN: &str = "/admin";
+/// The page of a video. Its ID follows, but the page also has a sentence for anything else.
+const VIDEOS: &str = "/f/";
 /// The build puts a hash of each file here into its name.
 const NAMED_BY_CONTENT: &str = "/assets/";
+
+/// Whoever knows the address of a video can watch it, so no other site may learn it.
+const SECRET_ADDRESS: [(HeaderName, HeaderValue); 2] = [
+    (REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
+    (
+        HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex"),
+    ),
+];
 
 /// The files of the web page, kept in memory. Without any, a gateway serves only the API.
 #[derive(Default)]
@@ -93,7 +106,9 @@ pub(crate) async fn show(
     address: Uri,
 ) -> Result<Response, ApiError> {
     let path = match address.path() {
-        "/" => START,
+        ADMIN if gateway.port == Port::Public => return Err(ApiError::NoSuchAddress),
+        "/" | ADMIN => START,
+        path if path.starts_with(VIDEOS) => START,
         path => path,
     };
     let data = gateway.web_page.files.get(path);
@@ -111,7 +126,11 @@ pub(crate) async fn show(
         (CACHE_CONTROL, lifetime),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
-    Ok((headers, data).into_response())
+    let mut response = (headers, data).into_response();
+    if path == START {
+        response.headers_mut().extend(SECRET_ADDRESS);
+    }
+    Ok(response)
 }
 
 fn media_type(path: &str) -> &'static str {

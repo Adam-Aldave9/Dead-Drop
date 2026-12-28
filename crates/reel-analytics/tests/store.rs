@@ -13,14 +13,15 @@ use std::{
     time::Duration,
 };
 
+use redb::TableDefinition;
 use reel_analytics::{Counts, Decision, FileError, Store, Thresholds, Timeline, WINDOW};
 use reel_env::{
-    Disk, File,
+    Disk, File, database,
     sim::{Fault, SimDisk},
 };
 use reel_types::{
     AnalyticsId, ClusterEvent, ClusterId, Event, EventNumber, Heat, LogPosition, Logged, NodeId,
-    Offset, Partition, PlaybackEvent, Quality, Record, SessionId, Timestamp, VideoId,
+    Offset, Partition, PlaybackEvent, Quality, Record, SessionId, Timestamp, Totals, VideoId,
 };
 
 const ROOT: &str = "/data";
@@ -57,6 +58,22 @@ fn played(session: u8, of: u8, segment: u32) -> PlaybackEvent {
         video: video(of),
         session: SessionId::from_bytes([session; 16]),
         segment,
+    }
+}
+
+fn started(session: u8, of: u8) -> PlaybackEvent {
+    PlaybackEvent::Started {
+        video: video(of),
+        session: SessionId::from_bytes([session; 16]),
+    }
+}
+
+fn stalled(session: u8, of: u8, millis: u32) -> PlaybackEvent {
+    PlaybackEvent::Stall {
+        video: video(of),
+        session: SessionId::from_bytes([session; 16]),
+        segment: 0,
+        millis,
     }
 }
 
@@ -128,6 +145,10 @@ impl Log {
                             self.append(partition, sent(session, of));
                         }
                         self.append(partition, played(0, of, window));
+                        if window == 0 {
+                            self.append(partition, started(0, of));
+                        }
+                        self.append(partition, stalled(0, of, 100 + window));
                     }
                     self.cluster_event();
                     self.now += WINDOW;
@@ -193,7 +214,7 @@ fn rest(log: &[Record], next: Offset) -> &[Record] {
 struct Known {
     counts: Counts,
     timeline: Timeline,
-    plays: [BTreeMap<u32, u64>; 2],
+    stats: [(Totals, BTreeMap<u32, u64>); 2],
     decisions: [Vec<Decision>; 2],
 }
 
@@ -313,7 +334,7 @@ impl Node {
         Ok(Known {
             counts,
             timeline,
-            plays: [store.plays(video(0))?, store.plays(video(1))?],
+            stats: [store.stats(video(0))?, store.stats(video(1))?],
             decisions: [&BTreeSet::new(), &hot].map(|hot| asked.decisions(hot, now)),
         })
     }
@@ -389,8 +410,14 @@ fn the_stages_have_what_the_crashes_should_meet() {
     // Each stage with viewers plays a segment in every window, and the new disk had one play.
     let plays = [7, 6, 6, 3, 3, 3, 3, 1];
     let plays: BTreeMap<_, _> = (0..).zip(plays).collect();
+    let watched = [3, 3, 8, 3, 7, 7];
+    let totals = Totals {
+        views: watched.len() as u64,
+        stalls: watched.iter().sum(),
+        stalled_millis: watched.iter().flat_map(|&windows| 100..100 + windows).sum(),
+    };
     let last = known.last().unwrap();
-    assert_eq!(last.plays, [plays.clone(), plays]);
+    assert_eq!(last.stats, [(totals, plays.clone()), (totals, plays)]);
     let numbers = last.timeline.events().map(|event| event.number);
     assert!(numbers.is_sorted_by(|a, b| a < b));
     assert!(last.timeline.events().count() > 5);
@@ -571,6 +598,81 @@ fn counts_saved_by_the_old_rule_go_on_without_a_wrong_decision() {
             drop(store);
             node.disk.remove_file(Path::new(FILE))?;
         }
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// Takes out what a file did not have before views were counted.
+fn forget_the_totals(disk: &SimDisk) {
+    let totals = TableDefinition::<&[u8; 16], &[u8]>::new("totals");
+    let database = database::open(disk, Path::new(ROOT), "analytics.redb", |_| Ok(())).unwrap();
+    let transaction = database.begin_write().unwrap();
+    assert!(transaction.delete_table(totals).unwrap());
+    transaction.commit().unwrap();
+}
+
+/// The update dies at every disk call in turn, and then starts again.
+#[test]
+fn a_file_from_before_views_were_counted_keeps_all_that_it_has() {
+    let mut sim = reel_sim::builder(1).build();
+    sim.client("node", async {
+        let mut log = Log::default();
+        log.enter(Stage::Watch(3, [6, 1]));
+        let mut broken = 0;
+        Node::new().create_root();
+        for (fault, calls) in [Fault::Stop, Fault::FailOnce]
+            .into_iter()
+            .flat_map(|fault| (0..60).map(move |calls| (fault, calls)))
+        {
+            let node = Node::new();
+            let (store, mut counts, _) = node.open()?;
+            for (partition, records) in PARTITIONS.into_iter().zip(&log.playback) {
+                for record in records {
+                    counts.apply(partition, record);
+                }
+            }
+            store.save(&counts.take_changes(), None)?;
+            let before = [store.stats(video(0))?, store.stats(video(1))?];
+            assert!(
+                before
+                    .iter()
+                    .all(|(totals, plays)| totals.views == 1 && plays.len() == 3)
+            );
+            drop(store);
+            forget_the_totals(&node.disk);
+
+            node.disk.break_after(calls, fault);
+            let update = node.open();
+            broken += u32::from(update.is_err());
+            drop(update);
+            node.disk.repair();
+
+            let (store, mut after, _) = node.open()?;
+            assert_eq!(after, counts);
+            let (partition, event) = (PARTITIONS[0], started(1, 0).to_bytes()?);
+            let record = Record {
+                offset: after.next(partition),
+                time: log.time(),
+                event,
+            };
+            after.apply(partition, &record);
+            store.save(&after.take_changes(), None)?;
+            let one = Totals {
+                views: 1,
+                ..Totals::default()
+            };
+            assert_eq!(store.stats(video(0))?, (one, before[0].1.clone()));
+            assert_eq!(
+                store.stats(video(1))?,
+                (Totals::default(), before[1].1.clone())
+            );
+            assert!(node.disk.open(Path::new(DAMAGED)).is_err());
+            drop(store);
+            node.disk.remove_file(Path::new(FILE))?;
+        }
+        println!("{broken} updates broke off");
+        assert!(broken > 20);
         Ok(())
     });
     sim.run().unwrap();

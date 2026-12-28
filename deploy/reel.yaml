@@ -1,5 +1,8 @@
-# Five nodes, two gateways, two workers, Kafka and an analytics node. Reel has no user accounts, so
-# keep port 8080 on a private network.
+# Five nodes, two gateways, two workers, Kafka and an analytics node. Anyone who reaches port 8080
+# can upload, so keep it on a private network. The admin page has no port here, because only the pod
+# itself may reach it:
+#
+#   kubectl --context rancher-desktop -n reel port-forward deploy/gateway 8090
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -75,6 +78,9 @@ spec:
               value: kafka:9092
             - name: REEL_ANALYTICS
               value: analytics:9000
+            # 5 GiB, so that one video cannot fill the cluster.
+            - name: REEL_MAX_FILE_SIZE
+              value: "5368709120"
             # 16 GiB. The rest of the volume is for the metadata.
             - name: REEL_CAPACITY
               value: "17179869184"
@@ -159,6 +165,9 @@ spec:
               value: kafka:9092
             - name: REEL_ANALYTICS
               value: analytics:9000
+            # 5 GiB, so that one video cannot fill the cluster.
+            - name: REEL_MAX_FILE_SIZE
+              value: "5368709120"
           ports:
             - name: http
               containerPort: 8080

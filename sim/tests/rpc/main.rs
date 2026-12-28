@@ -43,8 +43,8 @@ use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Epoch, InstanceId, JobReport, Jobs,
     LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata,
-    News, NodeChunks, NodeId, Object, Outcome, Processing, Reply, ReportAnswer, RequestId,
-    StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
+    News, NodeChunks, NodeId, Object, Outcome, OwnerHash, Processing, Reply, ReportAnswer,
+    RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
     api::ClusterStatus,
 };
 use tokio::{
@@ -305,6 +305,8 @@ fn request(number: u8) -> RequestId {
     RequestId::from_bytes([number; 16])
 }
 
+const OWNER: OwnerHash = OwnerHash::from_bytes([5; 32]);
+
 fn commit(upload: &Upload, title: &str, chunks: usize) -> Change {
     let chunks = (0..chunks as u32)
         .map(|n| ChunkId::of(&n.to_le_bytes()))
@@ -314,6 +316,7 @@ fn commit(upload: &Upload, title: &str, chunks: usize) -> Change {
         title: title.into(),
         media_type: "video/mp4".into(),
         object: Object::new(chunks.len() as u64 * 10, 10, chunks).unwrap(),
+        owner: Some(OWNER),
     }
 }
 
@@ -717,6 +720,7 @@ fn metadata_answers_as_if_it_were_local() {
             assert_eq!((video.id, &video.original), (id, &object));
             assert_eq!(video.title, format!("Video {number}"));
             assert_eq!(video.media_type, "video/mp4");
+            assert_eq!(video.owner, Some(OWNER));
             ids.push(id);
         }
         let mut listed: Vec<_> = metadata.videos().await?.iter().map(|v| v.id).collect();

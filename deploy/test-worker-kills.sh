@@ -9,12 +9,13 @@
 #   deploy/test-worker-kills.sh talk.mp4
 #
 # SECONDS_BETWEEN and a short file make it shorter for a first try. MINUTES is the longest time for
-# each of the two runs, and GATEWAY is the node that it asks.
+# each of the two runs, GATEWAY is the node that it asks, and ADMIN is the admin port of one.
 set -euo pipefail
 
 export MINUTES=${MINUTES:-30}
 readonly SECONDS_BETWEEN=${SECONDS_BETWEEN:-10}
 readonly GATEWAY=${GATEWAY:-http://127.0.0.1:8081}
+readonly ADMIN=${ADMIN:-http://127.0.0.1:8091}
 
 stop() {
   echo "$*" >&2
@@ -28,6 +29,7 @@ readonly original
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 readonly work
+link=
 url=
 killed=
 
@@ -48,12 +50,12 @@ make_unique() {
 }
 
 upload() {
-  url=$("$reel" put --gateway "$GATEWAY" "$work/worker-kills.mp4")
-  url=${url%/original}
+  link=$("$reel" put --gateway "$GATEWAY" "$work/worker-kills.mp4")
+  url=${link/\/f\///v1/videos/}
 }
 
 delete_video() {
-  fetch --request DELETE "$url" && url=
+  fetch --request DELETE "$ADMIN/v1/videos/${link##*/}" && url=
 }
 
 clean_up() {
@@ -108,7 +110,7 @@ make_unique > "$work/worker-kills.mp4"
 
 echo "processing with $((count)) workers, without kills"
 upload
-deploy/measure-processing.sh "$url"
+deploy/measure-processing.sh "$link"
 save_sums "$work/expected"
 delete_video
 
@@ -116,7 +118,7 @@ echo "processing again, with a kill every $SECONDS_BETWEEN s"
 upload
 kills=0
 kills_at_work=0
-deploy/measure-processing.sh "$url" &
+deploy/measure-processing.sh "$link" &
 measuring=$!
 while sleep "$SECONDS_BETWEEN" && kill -0 "$measuring" 2> /dev/null; do
   kill_worker

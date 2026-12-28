@@ -5,7 +5,7 @@ use std::{
 use reel_env::Env;
 use reel_types::{
     NodeId, VideoId,
-    api::{MOST_REPORTED_EVENTS, PlaybackReport, PlayerEvent, VideoInfo, VideoList},
+    api::{MOST_REPORTED_EVENTS, PlaybackReport, PlayerEvent, VideoDetails, VideoInfo},
 };
 use tokio::{sync::Notify, task::JoinSet};
 
@@ -14,7 +14,6 @@ use crate::{
     watch::Viewer,
 };
 
-const LIST_PATH: &str = "/v1/videos";
 /// As often as the web page.
 const REPORT_PERIOD: Duration = Duration::from_secs(10);
 
@@ -74,13 +73,13 @@ impl Load {
 pub async fn load(
     env: Env,
     gateways: Gateways,
-    name: &str,
+    video: VideoId,
     crowd: Crowd,
 ) -> Result<Load, LoadError> {
     if crowd.length.is_some_and(|length| length < crowd.over) {
         return Err(LoadError::TooShort);
     }
-    let video = find(&env, &gateways, name).await?;
+    let video = find(&env, &gateways, video).await?;
     let start = env.clock.instant();
     let mut watching = JoinSet::new();
     for number in 0..crowd.viewers.get() {
@@ -118,24 +117,17 @@ pub async fn load(
     Ok(load)
 }
 
-async fn find(env: &Env, gateways: &Gateways, name: &str) -> Result<VideoInfo, LoadError> {
+async fn find(env: &Env, gateways: &Gateways, video: VideoId) -> Result<VideoInfo, LoadError> {
     let client = Client::new(env.clone(), gateways.clone(), Box::new(|_| {}));
-    let mut list = client.get::<VideoList>(gateways.turn(0), LIST_PATH).await;
+    let path = format!("/v1/videos/{video}");
+    let mut details = client.get::<VideoDetails>(gateways.turn(0), &path).await;
     for gateway in gateways.iter().skip(1) {
-        if list.is_ok() {
+        if details.is_ok() {
             break;
         }
-        list = client.get(gateway, LIST_PATH).await;
+        details = client.get(gateway, &path).await;
     }
-    let mut videos = list?.videos;
-    let has_id = |video: &VideoInfo| video.id.to_string() == name;
-    let has_title = |video: &VideoInfo| video.title == name;
-    let found = videos.iter().position(has_id);
-    let found = found.or_else(|| videos.iter().position(has_title));
-    match found {
-        Some(index) => Ok(videos.swap_remove(index)),
-        None => Err(LoadError::NoSuchVideo(name.to_owned())),
-    }
+    Ok(details?.video)
 }
 
 /// The viewer leaves when its time is over, or else at the end of the video.

@@ -11,7 +11,7 @@ use tokio::{sync::Notify, task::JoinSet};
 use turmoil::Sim;
 
 use crate::{
-    LARGE_PART, LARGE_VIDEO, Machine, NO_LIMIT, NODES, PART, builder, chunk_path,
+    ADMIN_PORT, LARGE_PART, LARGE_VIDEO, Machine, NO_LIMIT, NODES, PART, builder, chunk_path,
     client::{Client, commit, mp4, original, part, request, with},
     config, create_data_dir, file, machines, start_nodes,
 };
@@ -146,21 +146,22 @@ fn a_deleted_video_is_gone_and_stays_gone() {
         let key = "0123456789abcdef0123456789abcdef";
         let keyed = || with(delete(), "idempotency-key", key);
 
+        let admin = client.admin();
         for _ in 0..2 {
-            let answer = client.send(keyed()).await;
+            let answer = admin.send(keyed()).await;
             assert_eq!(answer.status, StatusCode::NO_CONTENT);
             assert!(answer.body.is_empty());
         }
         assert_eq!(client.videos().await, std::slice::from_ref(&kept));
         client.get(&path).await.assert_refused(404);
         client.get(&original(video.id)).await.assert_refused(404);
-        client.send(delete()).await.assert_refused(404);
+        admin.send(delete()).await.assert_refused(404);
         assert_eq!(client.get(&original(kept.id)).await.body, "data");
 
         // Not 404, or `reel put` would take the upload for an expired one and start over.
         client.send(commit()).await.assert_refused(410);
         let other = request(Method::DELETE, &format!("/v1/videos/{}", kept.id), "");
-        let reused = client.send(with(other, "idempotency-key", key)).await;
+        let reused = admin.send(with(other, "idempotency-key", key)).await;
         reused.assert_refused(422);
         assert_eq!(client.get(&original(kept.id)).await.body, "data");
     });
@@ -183,7 +184,7 @@ fn every_node_shows_the_whole_cluster() {
                 let last = node.last_check_in.unwrap();
                 assert_eq!((last.chunks, last.bytes), (3, 2_500));
             }
-            let gateway = format!("http://{node}:8080").parse().unwrap();
+            let gateway = format!("http://{node}:{ADMIN_PORT}").parse().unwrap();
             let shown = reel_cli::cluster_status(client.env.clone(), gateway).await;
             assert_eq!(shown.unwrap().nodes.len(), NODES.len());
         }

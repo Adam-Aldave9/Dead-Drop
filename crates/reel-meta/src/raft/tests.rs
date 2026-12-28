@@ -30,9 +30,9 @@ use reel_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet, Counters, Encoded,
     Epoch, EventLog, FailureDomain, FrameRate, GarbageLimits, Heat, Homes, HotList, InstanceId,
     Job, JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks,
-    NodeId, Object, Offset, Outcome, Partition, Plan, Progress, Quality, Record, Rendition, Reply,
-    RequestId, Segment, StoreError, Target, TimeWindow, Timestamp, Timing, ToolVersion, Topic,
-    Upload, UploadId, VideoId, WorkerId,
+    NodeId, Object, Offset, Outcome, OwnerHash, Partition, Plan, Progress, Quality, Record,
+    Rendition, Reply, RequestId, Segment, StoreError, Target, TimeWindow, Timestamp, Timing,
+    ToolVersion, Topic, Upload, UploadId, VideoId, WorkerId,
 };
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
@@ -49,6 +49,17 @@ const RARELY: u64 = 5_000;
 const NODES: [u64; 3] = [1, 2, 3];
 
 type Addresses = BTreeMap<NodeId, String>;
+
+fn commit(request: u8, upload: &Upload, chunks: usize, owner: Option<OwnerHash>) -> Change {
+    let chunks = vec![ChunkId::of(b"chunk"); chunks];
+    Change::CommitVideo {
+        upload_id: upload.id,
+        title: format!("Talk {request}"),
+        media_type: "video/mp4".into(),
+        object: Object::new(chunks.len() as u64, 1, chunks).unwrap(),
+        owner,
+    }
+}
 
 fn request_id(number: u8) -> RequestId {
     RequestId::from_bytes([number; 16])
@@ -373,14 +384,7 @@ impl Cluster {
     }
 
     fn commit_video(&self, request: u8, upload: &Upload, chunks: usize) -> VideoId {
-        let chunks = vec![ChunkId::of(b"chunk"); chunks];
-        let change = Change::CommitVideo {
-            upload_id: upload.id,
-            title: format!("Talk {request}"),
-            media_type: "video/mp4".into(),
-            object: Object::new(chunks.len() as u64, 1, chunks).unwrap(),
-        };
-        match self.propose(request, &change) {
+        match self.propose(request, &commit(request, upload, chunks, None)) {
             Outcome::VideoCommitted(id) => id,
             other => panic!("{other:?}"),
         }
@@ -839,6 +843,7 @@ fn a_client_can_use_any_node() {
                     title: "Talk".into(),
                     media_type: "video/mp4".into(),
                     object: Object::new(1, 1, vec![ChunkId::of(b"chunk")]).unwrap(),
+                    owner: None,
                 };
                 node.propose(request_id(request + 1), change)
             })
@@ -998,6 +1003,40 @@ fn jobs_wait_until_every_metadata_node_knows_them() {
     let state = cluster.settle();
     assert!(state.processing(next).is_some());
     assert_eq!(state.jobs().count(), 2);
+}
+
+/// An older node would skip the owner, so its state would differ from that of the others.
+#[test]
+fn a_commit_with_an_owner_waits_until_every_metadata_node_knows_owners() {
+    let mut cluster = Cluster::started(RARELY);
+    cluster.all_know_jobs();
+    let old = cluster.kill_older_follower(1, CommandSet::PUBLISHED_EVENTS);
+    let upload = cluster.open_upload(2);
+    let owner = OwnerHash::from_bytes([7; 32]);
+    let owned = commit(3, &upload, 1, Some(owner));
+    let refused = cluster.running[&cluster.leader()].propose(3, owned.clone());
+    // On a busy machine, another node may lead by now.
+    assert!(
+        matches!(
+            refused,
+            Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
+        ),
+        "{refused:?}"
+    );
+    let other = cluster.open_upload(4);
+    let without = cluster.commit_video(5, &other, 1);
+    let state = cluster.settle();
+    assert_eq!(state.videos().len(), 1);
+    assert_eq!(state.video(without).unwrap().owner, None);
+
+    // Its client has repeated the same request all the time.
+    cluster.start([old]);
+    let Outcome::VideoCommitted(id) = cluster.propose(3, &owned) else {
+        panic!("the video was not committed");
+    };
+    let state = cluster.settle();
+    assert_eq!(state.videos().len(), 2);
+    assert_eq!(state.video(id).unwrap().owner, Some(owner));
 }
 
 /// An older node applies the same entries without writing down any events.

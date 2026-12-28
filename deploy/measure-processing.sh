@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Waits until a video is processed, and says how long that took since its upload. Start it right
-# after the upload, with the address that `reel put` prints.
+# after the upload, with the link that `reel put` prints.
 #
 # MINUTES is the longest time that it waits.
 set -euo pipefail
@@ -16,7 +16,7 @@ stop() {
 # Prints the seconds since the upload, the state, what can be played, and the problem if there is
 # one. The time comes from the node, because its clock can differ from the one of this machine.
 ask() {
-  curl --silent --fail --max-time 5 --write-out '\n"%header{date}"' "$video" | jq --slurp --raw-output '
+  curl --silent --fail --max-time 5 --write-out '\n"%header{date}"' "$details" | jq --slurp --raw-output '
     (.[1] | strptime("%a, %d %b %Y %H:%M:%S GMT") | mktime) as $now
     | .[0].processing as $processing
     | $processing.newest_version as $version
@@ -32,11 +32,11 @@ ask() {
     | join("|")'
 }
 
-(($# == 1)) || stop "usage: $0 <address of the video>"
+[[ $# == 1 && $1 == */f/* ]] || stop "usage: $0 <link to the video>"
 for tool in curl jq; do
   command -v "$tool" > /dev/null || stop "this script needs $tool"
 done
-readonly video=${1%/original}
+readonly details=${1/\/f\///v1/videos/}
 
 readonly END=$((SECONDS + MINUTES * 60))
 last_answer=$SECONDS
@@ -62,7 +62,7 @@ while ((SECONDS < END)); do
       *) seen_unfinished=yes ;;
     esac
   fi
-  ((SECONDS - last_answer < LONGEST_SILENCE)) || stop "$video does not answer"
+  ((SECONDS - last_answer < LONGEST_SILENCE)) || stop "$details does not answer"
   sleep 1
 done
 stop "processing was not done after $MINUTES minutes"

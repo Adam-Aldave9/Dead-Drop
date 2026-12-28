@@ -6,7 +6,7 @@ use std::{
 
 use reel_types::{
     AnalyticsId, Event, Heat, Offset, Partition, PlaybackEvent, Record, TimeWindow, Timestamp,
-    VideoId,
+    Totals, VideoId,
 };
 
 use crate::{
@@ -37,6 +37,8 @@ pub struct Counts {
     read: BTreeSet<Partition>,
     /// Since the last save.
     plays: BTreeMap<(VideoId, u32), u64>,
+    /// Since the last save.
+    totals: BTreeMap<VideoId, Totals>,
     unreadable: u64,
     /// What the ticks carry that were written since the start, or since the log last went back.
     me: Option<AnalyticsId>,
@@ -52,6 +54,8 @@ pub struct CountChanges {
     pub(crate) viewers: Vec<(Partition, VideoId, Option<Viewers>)>,
     /// How often each segment was played, on top of what is saved.
     pub plays: BTreeMap<(VideoId, u32), u64>,
+    /// On top of what is saved.
+    pub totals: BTreeMap<VideoId, Totals>,
 }
 
 impl CountChanges {
@@ -75,6 +79,7 @@ impl Counts {
             partitions,
             read: BTreeSet::new(),
             plays: BTreeMap::new(),
+            totals: BTreeMap::new(),
             unreadable: 0,
             me: None,
             caught_up: BTreeSet::new(),
@@ -100,6 +105,7 @@ impl Counts {
     pub fn take_changes(&mut self) -> CountChanges {
         let mut changes = CountChanges {
             plays: mem::take(&mut self.plays),
+            totals: mem::take(&mut self.totals),
             ..CountChanges::default()
         };
         for partition in mem::take(&mut self.read) {
@@ -143,13 +149,22 @@ impl Counts {
                 let plays = self.plays.entry((video, segment)).or_default();
                 *plays = plays.saturating_add(1);
             }
-            Ok(
-                PlaybackEvent::Stall { .. }
-                | PlaybackEvent::Seek { .. }
-                | PlaybackEvent::Tick { .. },
-            ) => {}
+            Ok(PlaybackEvent::Started { video, .. }) => self.total(video).add(Totals {
+                views: 1,
+                ..Totals::default()
+            }),
+            Ok(PlaybackEvent::Stall { video, millis, .. }) => self.total(video).add(Totals {
+                stalls: 1,
+                stalled_millis: millis.into(),
+                ..Totals::default()
+            }),
+            Ok(PlaybackEvent::Seek { .. } | PlaybackEvent::Tick { .. }) => {}
             Err(_) => self.unreadable = self.unreadable.saturating_add(1),
         }
+    }
+
+    fn total(&mut self, video: VideoId) -> &mut Totals {
+        self.totals.entry(video).or_default()
     }
 
     /// Everything that somebody watches now or did so a short time ago.

@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     convert::Infallible,
     error::Error,
     mem,
@@ -15,7 +14,7 @@ use reel_rpc::KnownMap;
 use reel_types::{
     Analytics, AnalyticsId, Change, ClusterEvent, Event, EventLog, Heat, Logged, Metadata, Offset,
     Outcome, Partition, PlaybackEvent, Record, Reply, RequestId, StoreError, TimeWindow, Topic,
-    VideoId,
+    VideoId, VideoStats,
 };
 
 use crate::{Counts, Decision, FileError, Saved, Store, Thresholds, Timeline, WINDOW};
@@ -379,11 +378,19 @@ impl Analytics for AnalyticsNode {
         Box::pin(async { Ok(viewers) })
     }
 
-    /// Only those that are saved. Otherwise, a crash could take back plays that somebody has seen.
-    fn plays(&self, video: VideoId) -> Reply<'_, Option<BTreeMap<u32, u64>>> {
+    /// Only sums that are saved. Otherwise, a crash could take back plays that somebody has seen.
+    fn stats(&self, video: VideoId) -> Reply<'_, Option<VideoStats>> {
+        let now = self.env.clock.now();
+        let memory = self.memory();
+        let counts = memory.counts.as_ref();
+        let viewers = counts.and_then(|counts| counts.shown_viewers(video, now));
         Box::pin(async move {
-            match self.ask_file(move |file| file.plays(video)).await {
-                Ok(plays) => Ok(Some(plays)),
+            match self.ask_file(move |file| file.stats(video)).await {
+                Ok((totals, plays)) => Ok(Some(VideoStats {
+                    viewers,
+                    totals,
+                    plays,
+                })),
                 Err(NoAnswer::NotOpen) => Ok(None),
                 Err(error) => Err(StoreError::Unavailable(error.into())),
             }

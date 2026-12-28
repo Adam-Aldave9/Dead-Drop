@@ -165,6 +165,7 @@ mod tests {
             media_type: "video/mp4".into(),
             created_at: Timestamp::from_millis(0),
             original: object(),
+            owner: None,
         };
         RangeReader::new(Arc::clone(chunks) as Arc<_>, Arc::new(video), bytes)
     }

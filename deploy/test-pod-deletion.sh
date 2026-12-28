@@ -10,6 +10,7 @@ set -euo pipefail
 readonly CONTEXT=rancher-desktop
 readonly NAMESPACE=reel
 readonly GATEWAY=http://127.0.0.1:8080
+readonly ADMIN_PORT=8090
 readonly MINUTES=${MINUTES:-30}
 readonly SECONDS_BETWEEN=${SECONDS_BETWEEN:-60}
 readonly VIEWERS=3
@@ -71,9 +72,12 @@ wait_for_pods() {
   done
 }
 
+# Prints where the original is.
 put() {
+  local link
   head -c "$2" /dev/urandom > "$1"
-  "$reel" put --gateway "$GATEWAY" "$1"
+  link=$("$reel" put --gateway "$GATEWAY" "$1") || return
+  echo "${link/\/f\///v1/videos/}/original"
 }
 
 upload_videos() {
@@ -145,7 +149,7 @@ delete_pods() {
 }
 
 missing_copies() {
-  curl --silent --fail --max-time 5 "$GATEWAY/v1/cluster" |
+  curl --silent --fail --max-time 5 "http://127.0.0.1:$ADMIN_PORT/v1/cluster" |
     jq 'if .leader == null or any(.nodes[]; .last_check_in.missing == null)
         then "unknown" else .missing.copies end'
 }
@@ -192,6 +196,8 @@ delete_pods
 wait
 
 wait_for_pods "$ALL" "$pods" "$LONGEST_REPAIR" || problem "not all pods came back"
+kubectl --context "$CONTEXT" --namespace "$NAMESPACE" \
+  port-forward deploy/gateway "$ADMIN_PORT" > /dev/null &
 deadline=$((SECONDS + LONGEST_REPAIR))
 until missing=$(missing_copies) && [[ $missing == 0 ]]; do
   if ((SECONDS >= deadline)); then

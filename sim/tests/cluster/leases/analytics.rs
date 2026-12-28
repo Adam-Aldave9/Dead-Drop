@@ -7,7 +7,7 @@ use std::{
     io::ErrorKind,
     net::Ipv4Addr,
     num::NonZeroU32,
-    ops::{Add, Range, RangeInclusive},
+    ops::{Add, Range},
     path::Path,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -28,7 +28,7 @@ use reel_rpc::{KnownMap, serve_analytics};
 use reel_sim::{CrashKind, dice::Dice, millis};
 use reel_types::{
     Change, Heat, Metadata, NodeId, Outcome, Processing, Reply, RequestId, Upload, UploadId, Video,
-    VideoId, api::Replays,
+    VideoId, api::VideoAnalytics,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -148,24 +148,59 @@ impl Add for Turned {
     }
 }
 
-/// What the players of each video told their gateways: at least the plays that a gateway confirmed,
-/// at most all of them.
+/// What the players of each video told their gateways: at least what a gateway confirmed, at most
+/// all of it.
 #[derive(Default)]
-pub struct Told(BTreeMap<VideoId, (u64, u64)>);
+pub struct Told(BTreeMap<VideoId, Reported>);
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Reported {
+    confirmed: Counted,
+    all: Counted,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Counted {
+    plays: u64,
+    views: u64,
+    stalls: u64,
+}
+
+impl Counted {
+    fn add(&mut self, more: Self) {
+        self.plays += more.plays;
+        self.views += more.views;
+        self.stalls += more.stalls;
+    }
+
+    fn is_above(self, limit: Self) -> bool {
+        self.plays > limit.plays || self.views > limit.views || self.stalls > limit.stalls
+    }
+}
 
 impl Told {
     pub fn note(&mut self, load: &Load) {
-        let (confirmed, all) = self.0.entry(load.video.id).or_default();
+        let told = self.0.entry(load.video.id).or_default();
         for viewer in &load.viewers {
-            let lost = viewer.unreported.as_ref().map_or(0, |lost| lost.plays);
-            *all += viewer.plays as u64;
-            *confirmed += (viewer.plays - lost) as u64;
+            let all = Counted {
+                plays: viewer.plays as u64,
+                views: u64::from(viewer.plays > 0),
+                stalls: viewer.stalls.len() as u64,
+            };
+            told.all.add(all);
+            // Nobody knows whether the view and the stalls were in a report that was lost.
+            told.confirmed.add(match &viewer.unreported {
+                None => all,
+                Some(lost) => Counted {
+                    plays: (viewer.plays - lost.plays) as u64,
+                    ..Counted::default()
+                },
+            });
         }
     }
 
-    fn of(&self, video: VideoId) -> RangeInclusive<u64> {
-        let (confirmed, all) = self.0.get(&video).copied().unwrap_or_default();
-        confirmed..=all
+    fn of(&self, video: VideoId) -> Reported {
+        self.0.get(&video).copied().unwrap_or_default()
     }
 }
 
@@ -341,9 +376,9 @@ impl Analytics {
     }
 }
 
-/// No play counts twice, and none is lost if the log always works. Without the log, the numbers may
-/// be missing, but each gateway has to say so soon.
-pub async fn check_the_plays(
+/// Nothing counts twice, and nothing is lost if the log always works. Without the log, the numbers
+/// may be missing, but each gateway has to say so soon.
+pub async fn check_the_counts(
     env: &Env,
     nodes: &[Rc<Node>],
     told: &Told,
@@ -358,16 +393,17 @@ pub async fn check_the_plays(
         let expected = told.of(*video);
         let start = env.clock.instant();
         loop {
-            let counted = env.timeout(SOON, plays(&putter, *video)).await.unwrap();
-            let is_too_high = counted.is_some_and(|counted| counted > *expected.end());
-            assert!(!is_too_high, "{video}: {counted:?} plays, not {expected:?}");
-            if !log_always_works || counted.is_some_and(|counted| expected.contains(&counted)) {
+            let counted = env.timeout(SOON, counted(&putter, *video)).await.unwrap();
+            let is_too_high = counted.is_some_and(|counted| counted.is_above(expected.all));
+            assert!(!is_too_high, "{video}: {counted:?}, not {expected:?}");
+            let is_enough = |counted| !expected.confirmed.is_above(counted);
+            if !log_always_works || counted.is_some_and(is_enough) {
                 break;
             }
             let waited = env.clock.instant() - start;
             assert!(
                 waited < TIME_TO_COUNT,
-                "{video}: {counted:?} plays, not {expected:?}"
+                "{video}: {counted:?}, not {expected:?}"
             );
             env.clock.sleep(Duration::from_millis(200)).await;
         }
@@ -375,14 +411,18 @@ pub async fn check_the_plays(
 }
 
 /// `None` if the node cannot tell.
-async fn plays(putter: &Putter, video: VideoId) -> Option<u64> {
-    let path = format!("/v1/videos/{video}/replays");
+async fn counted(putter: &Putter, video: VideoId) -> Option<Counted> {
+    let path = format!("/v1/videos/{video}/analytics");
     let answer = putter.send(Method::GET, &path, Bytes::new()).await;
     match answer.status() {
         StatusCode::OK => {
             let body = answer.into_body().collect().await.unwrap().to_bytes();
-            let replays: Replays = serde_json::from_slice(&body).unwrap();
-            Some(replays.plays.iter().sum())
+            let analytics: VideoAnalytics = serde_json::from_slice(&body).unwrap();
+            Some(Counted {
+                plays: analytics.plays.iter().sum(),
+                views: analytics.totals.views,
+                stalls: analytics.totals.stalls,
+            })
         }
         status => {
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

@@ -53,10 +53,8 @@ pub enum WatchError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
-    #[error("cannot list the videos")]
-    NoList(#[from] StatusError),
-    #[error("no video has the ID or the title {0}")]
-    NoSuchVideo(String),
+    #[error("cannot look up the video")]
+    NoVideo(#[from] StatusError),
     #[error("everyone would leave before all viewers have started")]
     TooShort,
     #[error("a viewer broke off")]

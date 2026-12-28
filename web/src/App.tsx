@@ -1,56 +1,48 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { type ComponentType, useEffect, useState } from "react";
 
-import { type Answer, listVideos, type Video } from "./api";
-import { Cluster } from "./Cluster";
-import { Library } from "./Library";
-import { Player } from "./Player";
+import { NoVideo } from "./NoVideo";
 import { Problem } from "./Problem";
+import { StartPage } from "./StartPage";
+import { VideoPage } from "./VideoPage";
+
+const VIDEOS = "/f/";
+const ID = /^[0-9a-f]{32}$/;
 
 export function App() {
-  const [list, setList] = useState<Answer<{ videos: Video[] }>>();
-  const [buffer, setBuffer] = useState<number>();
-  const selectedId = useSyncExternalStore(onHashChange, idInUrl);
-
-  async function load() {
-    setList(undefined);
-    setList(await listVideos());
-  }
-  useEffect(() => void load(), []);
-
+  const { pathname } = window.location;
+  if (pathname === "/admin") return <Admin />;
   return (
     <>
-      <h1>Reel</h1>
-      <main>{content()}</main>
-      <Cluster buffer={buffer} library={list && (list.ok ? list.body.videos : [])} />
+      <header>
+        <a href="/">Reel</a>
+      </header>
+      <main>{page()}</main>
     </>
   );
 
-  function content() {
-    if (!list) {
-      return <p className="message">Loading…</p>;
-    }
-    if (!list.ok) {
-      return <Problem reason={list.reason} onRetry={() => void load()} />;
-    }
-    const { videos } = list.body;
-    const selected = videos.find((video) => video.id === selectedId);
-    return (
-      <>
-        {selected && <Player key={selected.id} video={selected} onBuffer={setBuffer} />}
-        {!selected && selectedId && (
-          <p className="message">The video in this address is not in the library.</p>
-        )}
-        <Library videos={videos} selectedId={selectedId} />
-      </>
-    );
+  function page() {
+    if (!pathname.startsWith(VIDEOS)) return <StartPage />;
+    const id = pathname.slice(VIDEOS.length);
+    return ID.test(id) ? <VideoPage id={id} /> : <NoVideo />;
   }
 }
 
-function onHashChange(notify: () => void) {
-  window.addEventListener("hashchange", notify);
-  return () => window.removeEventListener("hashchange", notify);
-}
+/** Loaded only when it is asked for, so the browser of a viewer never sees it. */
+function Admin() {
+  const [Page, setPage] = useState<ComponentType>();
+  const [hasFailed, setHasFailed] = useState(false);
 
-function idInUrl() {
-  return window.location.hash.slice(1);
+  useEffect(() => {
+    import("./admin/AdminPage").then(
+      ({ AdminPage }) => setPage(() => AdminPage),
+      () => setHasFailed(true),
+    );
+  }, []);
+
+  if (Page) return <Page />;
+  return hasFailed ? (
+    <Problem reason="The server cannot be reached." onRetry={() => window.location.reload()} />
+  ) : (
+    <p className="message">Loading…</p>
+  );
 }

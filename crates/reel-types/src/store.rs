@@ -4,8 +4,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, Epoch, LeaseToken, LiveList, LogPosition, NodeId, Object, Processing, RequestId,
-    TimeWindow, Timestamp, UploadId, VideoId, api::ClusterStatus,
+    ChunkId, Epoch, LeaseToken, LiveList, LogPosition, NodeId, Object, OwnerHash, Processing,
+    RequestId, TimeWindow, Timestamp, UploadId, VideoId, api::ClusterStatus,
 };
 
 /// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
@@ -104,6 +104,7 @@ pub enum Change {
         title: String,
         media_type: String,
         object: Object,
+        owner: Option<OwnerHash>,
     },
     DeleteVideo {
         video_id: VideoId,
@@ -173,6 +174,10 @@ pub struct Video {
     pub media_type: String,
     pub created_at: Timestamp,
     pub original: Object,
+    /// Only whoever has its key may delete the video. Videos from before milestone 6 do not have
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<OwnerHash>,
 }
 
 impl AsRef<Object> for Video {

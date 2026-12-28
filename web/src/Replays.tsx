@@ -1,22 +1,16 @@
-import { type PointerEvent, useCallback, useState } from "react";
+import { type PointerEvent, useState } from "react";
 
-import { showReplays } from "./api";
 import { formatNumber, formatPosition } from "./format";
-import { usePolling } from "./usePolling";
 
-const PERIOD = 10_000;
 /** The worker cuts at the nearest whole frame. */
 const SECONDS_PER_SEGMENT = 6;
 /** More would be too narrow for gaps. */
 const MOST_BARS_WITH_GAPS = 200;
 
 /** One bar for each segment. It shows nothing as long as nobody has played the video. */
-export function Replays({ id }: { id: string }) {
-  const ask = useCallback(() => showReplays(id), [id]);
-  const { last, problem } = usePolling(ask, PERIOD);
+export function Replays({ plays }: { plays: number[] }) {
   const [pointedAt, setPointedAt] = useState<number>();
 
-  const plays = (!problem && last?.plays) || [];
   const most = plays.reduce((most, count) => Math.max(most, count), 0);
   if (most === 0) {
     return null;

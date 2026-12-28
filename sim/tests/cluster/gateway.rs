@@ -12,12 +12,12 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
 use reel_env::{Connection, EntryKind, Env, Listener};
-use reel_gateway::{Mistake, Services, WebPage};
+use reel_gateway::{Mistake, Services, Sizes, WebPage};
 use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
 use reel_storage::{ChunkStore, DataDir, Deletion};
 use reel_types::{
@@ -28,6 +28,7 @@ use reel_types::{
 use crate::{leases::ANALYTICS, nodes::Group};
 
 pub const HTTP_PORT: u16 = 8080;
+pub const ADMIN_PORT: u16 = 8090;
 /// The usual size of every part but the last.
 pub const PART: u32 = 1_000;
 
@@ -98,14 +99,17 @@ impl Gateway {
         chunks: Arc<ClusterChunks>,
         map: Arc<KnownMap>,
     ) -> io::Result<()> {
-        let address = (Ipv4Addr::UNSPECIFIED, HTTP_PORT).into();
         let clients = Arc::<Clients>::default();
         self.clients.replace(Some(Arc::clone(&clients)));
-        let listener = HttpListener {
-            listener: env.network.listen(address).await?,
-            accepted: 0,
-            clients,
+        let listen = async |port| {
+            let address = (Ipv4Addr::UNSPECIFIED, port).into();
+            io::Result::Ok(HttpListener {
+                listener: env.network.listen(address).await?,
+                clients: Arc::clone(&clients),
+            })
         };
+        let public = listen(HTTP_PORT).await?;
+        let admin = listen(ADMIN_PORT).await?;
         let cluster = Arc::clone(&metadata);
         let metadata = Watched {
             metadata,
@@ -114,7 +118,7 @@ impl Gateway {
         let has_analytics = self.has_analytics.get();
         let analytics =
             has_analytics.then(|| RemoteAnalytics::new(env.clone(), ANALYTICS).unwrap());
-        let router = reel_gateway::router_with_mistake(
+        let routers = reel_gateway::routers_with_mistake(
             env.clone(),
             Services {
                 chunks,
@@ -125,10 +129,14 @@ impl Gateway {
                 analytics: analytics.map(|analytics| Arc::new(analytics) as Arc<_>),
             },
             WebPage::default(),
-            self.part_size,
+            Sizes {
+                part: self.part_size,
+                largest_file: u64::MAX,
+            },
             self.mistake.get(),
         );
-        tokio::spawn(axum::serve(listener, router).into_future());
+        tokio::spawn(axum::serve(public, routers.public).into_future());
+        tokio::spawn(axum::serve(admin, routers.admin).into_future());
         Ok(())
     }
 }
@@ -223,6 +231,7 @@ impl Metadata for Watched {
 /// came.
 #[derive(Default)]
 struct Clients {
+    accepted: AtomicU64,
     are_leaving: AtomicBool,
     left: Mutex<BTreeMap<u64, Connection>>,
 }
@@ -260,7 +269,6 @@ impl DerefMut for Client {
 
 struct HttpListener {
     listener: Box<dyn Listener>,
-    accepted: u64,
     clients: Arc<Clients>,
 }
 
@@ -270,9 +278,8 @@ impl axum::serve::Listener for HttpListener {
 
     async fn accept(&mut self) -> (Pin<Client>, SocketAddr) {
         let (connection, address) = self.listener.accept().await.unwrap();
-        self.accepted += 1;
         let client = Client {
-            number: self.accepted,
+            number: self.clients.accepted.fetch_add(1, Ordering::Relaxed),
             connection: Some(connection),
             clients: Arc::clone(&self.clients),
         };

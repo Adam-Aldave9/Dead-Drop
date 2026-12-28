@@ -1,12 +1,18 @@
-const TIME_LIMIT = 10_000;
-/** A node answers in one second, even if it finds no leader. */
-const CLUSTER_TIME_LIMIT = 2_000;
+import { randomHex } from "./random";
 
+const TIME_LIMIT = 10_000;
+/** Longer than the metadata nodes need to elect a new leader. */
+const MOST_TRIES = 15;
+const RETRY_PAUSE = 1_000;
+
+/** The server may ask several nodes about every part of a large file. */
+const COMMIT_TIME_LIMIT = 60_000;
+
+const OWNER_HEADER = "Reel-Owner-Key";
+export const NODE_HEADER = "Reel-Node";
 export const SESSION_HEADER = "Reel-Session";
 /** Stands for one viewer, and is stored nowhere. The server counts no request without it. */
-export const SESSION = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-  byte.toString(16).padStart(2, "0"),
-).join("");
+export const SESSION = randomHex();
 
 /** `VideoInfo` in `crates/reel-types/src/api.rs`. */
 export type Video = {
@@ -17,8 +23,13 @@ export type Video = {
   created_at: number;
 };
 
-/** `VideoDetails` in the same file. The rest is `null` if the gateway cannot find out right now. */
-export type VideoDetails = Video & { processing: ProcessingStatus | null };
+/** `VideoDetails` in the same file. */
+export type VideoDetails = Video & {
+  /** `null` if the gateway cannot find out right now. */
+  processing: ProcessingStatus | null;
+  /** Whether the key is that of the uploader. Missing if the request had none. */
+  yours?: boolean;
+};
 
 export type ProcessingStatus = {
   state: "not_started" | "running" | "done" | "failed" | "refused";
@@ -33,90 +44,77 @@ export type Version = { number: number; qualities: number[]; has_sound: boolean 
 
 /** `PlayerEvent` in the same file. Segments count from 0 through the whole video. */
 export type PlayerEvent =
+  | { kind: "start" }
   | { kind: "play"; segment: number }
   | { kind: "stall"; segment: number; millis: number }
   | { kind: "seek"; from: number; to: number };
 
-/** `ClusterStatus` in the same file. */
-export type ClusterStatus = {
-  epoch: number;
-  leader: number | null;
-  nodes: NodeStatus[];
-  missing: Missing;
-  /**
-   * How many extra copies of each hot video are missing, by its ID. It is `null` while a node has
-   * not looked yet. A gateway that runs an older version leaves all of it out.
-   */
-  hot_videos?: Record<string, number | null>;
-  /**
-   * It is `null` while nobody publishes events or no leader answers. A gateway that runs an older
-   * version leaves it out.
-   */
-  outbox?: Outbox | null;
-  /** A gateway that runs an older version leaves it out. */
-  workers?: WorkerStatus[];
+/** `VideoAnalytics` in the same file. */
+export type VideoAnalytics = {
+  /** `null` while nobody can tell how many watch right now. */
+  viewers: number | null;
+  views: number;
+  stalls: number;
+  stalled_millis: number;
+  watched_seconds: number;
+  /** How often each segment was played, from the first one to the last. */
+  plays: number[];
 };
 
-/** How many events wait for Kafka, and how many were dropped because too many waited. */
-export type Outbox = { waiting: number; oldest_millis_ago: number | null; dropped: number };
+/** `status` is missing if no server answered. */
+export type Answer<T> = { ok: true; body: T } | Refusal;
 
-/** `lost` is the part of the copies that no other node can supply. */
-export type Missing = { copies: number; lost: number };
+/** `missing` has the hashes of the parts that the server lacks, if that is what stops a commit. */
+export type Refusal = { ok: false; reason: string; status?: number; missing?: string[] };
 
-export type Health = "responding" | "not_responding" | "down" | "unknown";
-
-export type WorkerStatus = {
-  id: string;
-  health: Health;
-  millis_ago: number;
-  tool: string;
-  jobs: WorkerJob[];
-};
-
-/** `title` is that of the video. */
-export type WorkerJob = { title: string; task: WorkerTask };
-
-/** Parts count from 0. */
-export type WorkerTask =
-  | { kind: "probe" }
-  | { kind: "sound" }
-  | { kind: "part"; quality: number; number: number; count: number };
-
-export type NodeStatus = {
-  id: number;
-  address: string;
-  health: Health;
-  last_check_in: {
-    millis_ago: number;
-    chunks: number;
-    bytes: number;
-    recent_reads: number;
-    clock_ahead_millis: number;
-    missing: Missing | null;
-  } | null;
-};
-
-/** `ClusterEvent` in `crates/reel-types/src/events.rs`. */
-export type ClusterEvent =
-  | { node_added: { node: number } }
-  | { node_down: { node: number } }
-  | { node_back: { node: number } }
-  | { disk_replaced: { node: number } }
-  | { video_hot: { video: string } }
-  | { video_cool: { video: string } };
-
-export type Answer<T> = { ok: true; body: T } | { ok: false; reason: string };
-
-export function listVideos() {
-  return get<{ videos: Video[] }>("/v1/videos");
+/** The key is that of the uploader. The admin port asks for none. */
+export function showVideo(id: string, key?: string) {
+  const request = { headers: withKey(key) };
+  return ask<VideoDetails>(`/v1/videos/${id}`, request, (response) => response.json());
 }
 
-export function showVideo(id: string) {
-  return get<VideoDetails>(`/v1/videos/${id}`);
+export function startProcessing(id: string, key?: string) {
+  return change(`/v1/videos/${id}/process`, "POST", key);
 }
 
-export function startProcessing(id: string) {
-  return ask(`/v1/videos/${id}/process`, { method: "POST" }, async () => undefined);
+/** A video that is gone already counts as deleted, because the answer to an earlier try can be lost. */
+export async function deleteVideo(id: string, key?: string): Promise<Answer<undefined>> {
+  const answer = await change(`/v1/videos/${id}`, "DELETE", key);
+  return !answer.ok && answer.status === 404 ? { ok: true, body: undefined } : answer;
+}
+
+/** The size of the largest file, in bytes. */
+export function showLimits() {
+  return get<{ largest_file: number }>("/v1/limits");
+}
+
+/** The same request ID always gets the same upload. */
+export function openUpload(requestId: string) {
+  const request = { method: "POST", headers: { "Idempotency-Key": requestId } };
+  return ask<{ id: string; part_size: number }>("/v1/uploads", request, (response) =>
+    response.json(),
+  );
+}
+
+export type Commit = { title: string; media_type: string; parts: string[] };
+
+/** The same request ID always gets the same video. */
+export function commitUpload(id: string, requestId: string, key: string, commit: Commit) {
+  const request = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": requestId,
+      ...withKey(key),
+    },
+    body: JSON.stringify(commit),
+  };
+  const path = `/v1/uploads/${id}/commit`;
+  return ask<Video>(path, request, (response) => response.json(), COMMIT_TIME_LIMIT);
+}
+
+function withKey(key: string | undefined): Record<string, string> {
+  return key === undefined ? {} : { [OWNER_HEADER]: key };
 }
 
 /** Nobody sends a lost report again, because the server may have counted it. */
@@ -131,23 +129,8 @@ export function sendReport(id: string, events: PlayerEvent[]) {
   return ask(`/v1/videos/${id}/events`, request, async () => undefined);
 }
 
-export function showCluster() {
-  return get<ClusterStatus>("/v1/cluster", CLUSTER_TIME_LIMIT);
-}
-
-/** How many watch each hot video, by its ID. */
-export function showViewers() {
-  return get<{ viewers: Record<string, number> }>("/v1/cluster/viewers");
-}
-
-/** The oldest event comes first. */
-export function showTimeline() {
-  return get<{ events: { at: number; change: ClusterEvent }[] }>("/v1/cluster/events");
-}
-
-/** How often each segment was played, from the first one to the last. */
-export function showReplays(id: string) {
-  return get<{ plays: number[] }>(`/v1/videos/${id}/replays`);
+export function showAnalytics(id: string) {
+  return get<VideoAnalytics>(`/v1/videos/${id}/analytics`);
 }
 
 export function masterUrl(id: string) {
@@ -158,8 +141,22 @@ export function originalUrl(id: string) {
   return `/v1/videos/${id}/original`;
 }
 
-function get<T>(path: string, limit = TIME_LIMIT) {
+export function get<T>(path: string, limit = TIME_LIMIT) {
   return ask<T>(path, {}, (response) => response.json(), limit);
+}
+
+/** Tries again while there is no leader. The key tells the server that it is the same change. */
+async function change(path: string, method: string, key?: string) {
+  const headers = { "Idempotency-Key": randomHex(), ...withKey(key) };
+  for (let tries = 1; ; tries += 1) {
+    const answer = await ask(path, { method, headers }, async () => undefined);
+    if (answer.ok || !mayPass(answer.status) || tries === MOST_TRIES) return answer;
+    await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE));
+  }
+}
+
+function mayPass(status: number | undefined) {
+  return status === undefined || status >= 500;
 }
 
 async function ask<T>(
@@ -173,8 +170,9 @@ async function ask<T>(
     if (response.ok) {
       return { ok: true, body: await read(response) };
     }
-    const { error } = await response.json();
-    return { ok: false, reason: `The server reported a problem: ${error}.` };
+    const { status } = response;
+    const { error, missing } = await response.json();
+    return { ok: false, reason: `The server reported a problem: ${error}.`, status, missing };
   } catch {
     // The server answers in JSON even when it fails, so this answer is not from it.
     return { ok: false, reason: "The server cannot be reached." };

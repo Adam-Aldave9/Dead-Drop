@@ -223,6 +223,7 @@ fn a_full_disk_stops_the_node_but_loses_nothing() {
                         title: "Talk".into(),
                         media_type: "video/mp4".into(),
                         object: Object::new(5_000, 1, vec![ChunkId::of(b"chunk"); 5_000])?,
+                        owner: None,
                     },
                     Outcome::VideoCommitted(_) => Change::OpenUpload,
                     other => panic!("{other:?}"),

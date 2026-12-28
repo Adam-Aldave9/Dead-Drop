@@ -98,6 +98,7 @@ impl Log {
             media_type: "video/mp4".into(),
             object: file(),
             first_job: None,
+            owner: None,
         })
     }
 

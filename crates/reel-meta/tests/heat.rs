@@ -60,6 +60,7 @@ impl Log {
             media_type: "video/mp4".into(),
             object: Object::new(1, 1, vec![ChunkId::of(&[video])]).unwrap(),
             first_job: None,
+            owner: None,
         });
         assert_eq!(committed, Outcome::VideoCommitted(video_id(video)));
     }

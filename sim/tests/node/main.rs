@@ -42,6 +42,8 @@ use clock::SettableClock;
 const NODES: [&str; 3] = ["node-1", "node-2", "node-3"];
 /// The node that clients use if a test does not choose another.
 const GATEWAY: &str = NODES[0];
+const PORT: u16 = 8080;
+const ADMIN_PORT: u16 = 8090;
 const DATA_DIR: &str = "/data";
 const NO_LIMIT: u64 = u64::MAX;
 const PART: u32 = 1_000;
@@ -67,7 +69,8 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
         metadata_nodes: numbered
             .map(|(id, host)| (id, format!("{host}:9000")))
             .collect(),
-        listen: (Ipv4Addr::UNSPECIFIED, 8080).into(),
+        listen: (Ipv4Addr::UNSPECIFIED, PORT).into(),
+        admin_listen: (Ipv4Addr::UNSPECIFIED, ADMIN_PORT).into(),
         storage: Some(StorageConfig {
             node_id: NodeId::new(node as u64 + 1),
             address: None,
@@ -84,6 +87,7 @@ fn config(node: usize, capacity: u64, part_size: u32) -> Config {
         kafka: None,
         analytics: None,
         part_size,
+        largest_file: u64::MAX,
     }
 }
 

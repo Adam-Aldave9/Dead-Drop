@@ -18,7 +18,7 @@ use reel_types::{
 use turmoil::Sim;
 
 use crate::{
-    clients::{object, title},
+    clients::{object, owner, title},
     faults::{Crash, Event, Fault},
     leases::{Number, Trouble},
     nodes::{CHUNK, Cluster, NODES, Node, Running, address},
@@ -285,6 +285,7 @@ fn new_video(upload_id: UploadId) -> Change {
         title: title(upload_id),
         media_type: "video/mp4".into(),
         object: object(upload_id),
+        owner: Some(owner(upload_id)),
     }
 }
 

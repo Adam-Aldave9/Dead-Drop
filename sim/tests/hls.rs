@@ -25,7 +25,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::{HeaderMap, Method, Request, StatusCode, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use reel_env::{Connection, Env, Listener, sim::SimDisk};
-use reel_gateway::{Services, WebPage};
+use reel_gateway::{Services, Sizes, WebPage};
 use reel_meta::{State, apply};
 use reel_rpc::KnownMap;
 use reel_types::{
@@ -42,6 +42,8 @@ const SEGMENTS_PER_PART: u32 = 5;
 const LENGTH: Duration = Duration::from_secs(60);
 const FOR_GOOD: &str = "public, max-age=31536000, immutable";
 const KEY: &str = "0123456789abcdef0123456789abcdef";
+const PORT: u16 = 80;
+const ADMIN_PORT: u16 = 8090;
 
 /// The metadata and the chunks of a whole cluster.
 struct Library {
@@ -154,6 +156,7 @@ impl Library {
             media_type: "video/mp4".into(),
             first_job: has_first_job.then(|| Job::first(object.id(), ToolVersion::current())),
             object,
+            owner: None,
         });
         assert_eq!(committed, Outcome::VideoCommitted(video_id));
         video_id
@@ -347,6 +350,7 @@ impl axum::serve::Listener for HttpListener {
 
 struct Viewer {
     env: Env,
+    port: u16,
 }
 
 struct Answer {
@@ -370,8 +374,17 @@ impl Answer {
 }
 
 impl Viewer {
+    /// The same person at the admin port.
+    fn admin(&self) -> Self {
+        Self {
+            env: self.env.clone(),
+            port: ADMIN_PORT,
+        }
+    }
+
     async fn send(&self, method: Method, path: &str, key: Option<&str>) -> Answer {
-        let connection = self.env.network.connect("gateway", 80).await.unwrap();
+        let connecting = self.env.network.connect("gateway", self.port);
+        let connection = connecting.await.unwrap();
         let (mut sender, connection) = http1::handshake(TokioIo::new(connection)).await.unwrap();
         let connection = tokio::spawn(connection);
         let mut request = Request::builder()
@@ -398,7 +411,7 @@ impl Viewer {
 
     async fn process(&self, id: VideoId, key: Option<&str>) -> Answer {
         let path = format!("/v1/videos/{id}/process");
-        self.send(Method::POST, &path, key).await
+        self.admin().send(Method::POST, &path, key).await
     }
 
     async fn details(&self, id: VideoId) -> VideoDetails {
@@ -430,11 +443,14 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
         let library = Arc::clone(&served);
         async move {
             let env = library.env.clone();
-            let address = (Ipv4Addr::UNSPECIFIED, 80).into();
-            let listener = HttpListener(env.network.listen(address).await?);
+            let listen = async |port| {
+                let address = (Ipv4Addr::UNSPECIFIED, port).into();
+                io::Result::Ok(HttpListener(env.network.listen(address).await?))
+            };
+            let (public, admin) = (listen(PORT).await?, listen(ADMIN_PORT).await?);
             let map = Arc::clone(&library.heard);
-            let router = reel_gateway::router(
-                env,
+            let routers = reel_gateway::routers(
+                env.clone(),
                 Services {
                     chunks: library.clone(),
                     metadata: library.clone(),
@@ -444,14 +460,20 @@ fn with_gateway<F: Future<Output = ()> + 'static>(
                     analytics: None,
                 },
                 WebPage::default(),
-                1_000,
+                Sizes {
+                    part: 1_000,
+                    largest_file: u64::MAX,
+                },
             );
-            Ok(axum::serve(listener, router).await?)
+            let public = axum::serve(public, routers.public).into_future();
+            let admin = axum::serve(admin, routers.admin).into_future();
+            tokio::try_join!(public, admin)?;
+            Ok(())
         }
     });
     sim.client("viewer", async move {
         let env = Env::simulated(2, SimDisk::new());
-        test(Viewer { env }, library).await;
+        test(Viewer { env, port: PORT }, library).await;
         Ok(())
     });
     sim.run().unwrap();
@@ -689,7 +711,7 @@ fn processing_starts_once_for_each_request() {
         assert_eq!(library.lease(is_first).len(), 1);
 
         let path = format!("/v1/videos/{old}");
-        let reused = viewer.send(Method::DELETE, &path, Some(KEY)).await;
+        let reused = viewer.admin().send(Method::DELETE, &path, Some(KEY)).await;
         reused.assert_refused(422);
         viewer.process(old, Some("short")).await.assert_refused(400);
         let unknown = VideoId::from_bytes([9; 16]);

@@ -25,7 +25,7 @@ const HEADINGS: [&str; COLUMNS] = [
 const FIRST_NUMBER: usize = 3;
 const SIZE_UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
 
-/// Asks one gateway after another how the cluster is, until one knows the leader. Without a
+/// Asks the admin port of one gateway after another how the cluster is, until one knows the leader. Without a
 /// leader, the first answer counts.
 pub async fn cluster_status(env: Env, gateways: Gateways) -> Result<ClusterStatus, StatusError> {
     let client = Client::new(env, gateways.clone(), Box::new(|_| {}));

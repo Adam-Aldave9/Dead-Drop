@@ -67,6 +67,10 @@ fn playback_events_go_to_the_partition_of_their_video() {
             } }),
         ),
         (
+            PlaybackEvent::Started { video, session },
+            json!({ "started": { "video": video_text, "session": session_text } }),
+        ),
+        (
             PlaybackEvent::Stall {
                 video,
                 session,

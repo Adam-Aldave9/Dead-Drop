@@ -8,7 +8,7 @@ use std::{
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use reel_env::{Disk, database};
-use reel_types::{Partition, Topic, VideoId};
+use reel_types::{Partition, Topic, Totals, VideoId};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -25,8 +25,13 @@ const PLACES: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("places
 const VIEWERS: TableDefinition<(u64, &[u8; 16]), &[u8]> = TableDefinition::new("viewers");
 /// By video and segment.
 const PLAYS: TableDefinition<(&[u8; 16], u32), u64> = TableDefinition::new("plays");
+/// By video.
+const TOTALS: TableDefinition<&[u8; 16], &[u8]> = TableDefinition::new("totals");
 /// By the number of the event.
 const TIMELINE: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("timeline");
+
+/// A file from before views were counted has only the others.
+const TABLES_WITHOUT_TOTALS: usize = 4;
 
 const TIMELINE_PLACE: (&str, u64) = (Topic::ClusterEvents.name(), 0);
 
@@ -116,16 +121,29 @@ impl Store {
             transaction.open_table(VIEWERS)?;
             transaction.open_table(PLAYS)?;
             transaction.open_table(TIMELINE)?;
+            transaction.open_table(TOTALS)?;
             Ok(())
         })?;
         let store = Self { database };
+        store.add_totals()?;
         let saved = store.read()?;
         Ok((store, saved))
+    }
+
+    fn add_totals(&self) -> Result<(), FileError> {
+        if self.database.begin_read()?.list_tables()?.count() == TABLES_WITHOUT_TOTALS {
+            let transaction = self.database.begin_write()?;
+            transaction.open_table(TOTALS)?;
+            transaction.commit()?;
+        }
+        Ok(())
     }
 
     pub fn read(&self) -> Result<Saved, FileError> {
         let transaction = self.database.begin_read()?;
         let places = transaction.open_table(PLACES)?;
+        // Only shows that it is there. Its rows are read when somebody asks for them.
+        transaction.open_table(TOTALS)?;
 
         let mut videos: BTreeMap<_, BTreeMap<_, Viewers>> = BTreeMap::new();
         for row in transaction.open_table(VIEWERS)?.iter()? {
@@ -173,10 +191,12 @@ impl Store {
         Ok(transaction.commit()?)
     }
 
-    /// How often each segment was played. One that is missing was never played. A crash takes back
-    /// none of this, because plays that are not saved yet are not in it.
-    pub fn plays(&self, video: VideoId) -> Result<BTreeMap<u32, u64>, FileError> {
-        let plays = self.database.begin_read()?.open_table(PLAYS)?;
+    /// The totals, and how often each segment was played. One that is missing was never played. A
+    /// crash takes back none of this, because what is not saved yet is not in it.
+    pub fn stats(&self, video: VideoId) -> Result<(Totals, BTreeMap<u32, u64>), FileError> {
+        let transaction = self.database.begin_read()?;
+        let totals = totals(&transaction.open_table(TOTALS)?, video)?;
+        let plays = transaction.open_table(PLAYS)?;
         let video = video.as_bytes();
         let mut all = BTreeMap::new();
         for row in plays.range((video, 0)..=(video, u32::MAX))? {
@@ -184,8 +204,17 @@ impl Store {
             let (_, segment) = key.value();
             all.insert(segment, count.value());
         }
-        Ok(all)
+        Ok((totals, all))
     }
+}
+
+fn totals(
+    table: &impl ReadableTable<&'static [u8; 16], &'static [u8]>,
+    video: VideoId,
+) -> Result<Totals, FileError> {
+    let row = table.get(video.as_bytes())?;
+    let row = row.map(|row| decode(row.value())).transpose()?;
+    Ok(row.unwrap_or_default())
 }
 
 fn save_counts(transaction: &WriteTransaction, changes: &CountChanges) -> Result<(), FileError> {
@@ -207,6 +236,12 @@ fn save_counts(transaction: &WriteTransaction, changes: &CountChanges) -> Result
         let key = (video.as_bytes(), *segment);
         let before = plays.get(key)?.map_or(0, |count| count.value());
         plays.insert(key, before.saturating_add(*more))?;
+    }
+    let mut table = transaction.open_table(TOTALS)?;
+    for (video, more) in &changes.totals {
+        let mut sum = totals(&table, *video)?;
+        sum.add(*more);
+        table.insert(video.as_bytes(), encode(&sum)?.as_slice())?;
     }
     Ok(())
 }

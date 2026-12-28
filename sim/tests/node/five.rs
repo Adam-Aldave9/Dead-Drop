@@ -1,6 +1,6 @@
 //! Five whole nodes, of which three keep metadata, and a sixth that is only a gateway.
 
-use std::{cell::Cell, future::pending, net::Ipv4Addr, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, future::pending, rc::Rc, sync::Arc, time::Duration};
 
 use hyper::{Method, StatusCode};
 use reel_rpc::{KnownMap, RemoteChunks};
@@ -37,7 +37,6 @@ fn config_of(node: usize) -> Config {
 
 fn gateway_config() -> Config {
     Config {
-        listen: (Ipv4Addr::UNSPECIFIED, 8080).into(),
         storage: None,
         ..config_of(0)
     }
@@ -133,13 +132,13 @@ fn five_nodes_and_a_gateway_share_videos_and_notice_a_lost_node() {
         }
         let path = format!("/v1/videos/{}", doomed.id);
         let first = Client::new();
-        let deleted = first.send(request(Method::DELETE, &path, "")).await;
+        let deleted = first.admin().send(request(Method::DELETE, &path, "")).await;
         assert_eq!(deleted.status, StatusCode::NO_CONTENT);
         through_4.wait(2).await;
         for client in [&through_4, &gateway] {
             let answer = client.get(&original(doomed.id)).await;
             assert_eq!(answer.status, StatusCode::NOT_FOUND);
-            let list: VideoList = client.get("/v1/videos").await.json();
+            let list: VideoList = client.admin().get("/v1/videos").await.json();
             assert_eq!(list.videos, std::slice::from_ref(&video));
         }
 

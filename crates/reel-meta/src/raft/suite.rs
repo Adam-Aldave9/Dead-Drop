@@ -85,6 +85,7 @@ fn commit(upload_id: UploadId, video_id: VideoId) -> Command {
         media_type: "video/mp4".into(),
         object: object(),
         first_job: None,
+        owner: None,
     }
 }
 
@@ -158,6 +159,7 @@ impl ApplicationStoreBuilder<TypeConfig, LogStore, StateMachine, TempDir> for Bu
             media_type: "video/mp4".into(),
             created_at: NOW,
             original: object(),
+            owner: None,
         };
         Visible {
             videos: vec![Arc::new(video)],

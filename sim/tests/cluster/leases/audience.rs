@@ -126,5 +126,5 @@ async fn watch(
         over: length.unwrap_or_default() / 2,
         length,
     };
-    reel_cli::load(env.clone(), gateways, &video.to_string(), crowd).await
+    reel_cli::load(env.clone(), gateways, video, crowd).await
 }

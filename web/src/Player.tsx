@@ -1,58 +1,63 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
-import { showVideo, type Version, type Video } from "./api";
+import type { Version, VideoDetails } from "./api";
 import { HlsVideo } from "./HlsVideo";
-import { Original } from "./Original";
+import { Original, type OriginalProblem } from "./Original";
 import type { Position } from "./position";
-import { Processing } from "./Processing";
-import { Replays } from "./Replays";
-import { usePolling } from "./usePolling";
-
-const PERIOD = 2_000;
+import { Preparation } from "./Preparation";
+import { Problem } from "./Problem";
+import { isBeingPrepared } from "./processing";
+import type { Playback } from "./usePlayback";
 
 type Props = {
-  video: Video;
-  /** In whole seconds, or `undefined` once nobody can say. */
-  onBuffer: (secondsAhead: number | undefined) => void;
+  video: VideoDetails;
+  playback: Playback;
+  /** Called when the server seems to be gone. */
+  onTrouble: () => void;
 };
 
-export function Player({ video, onBuffer }: Props) {
-  const ask = useCallback(() => showVideo(video.id), [video.id]);
-  const { last, problem } = usePolling(ask, PERIOD);
-  const [playing, setPlaying] = useState<Version | "original">();
-  const [originalProblem, setOriginalProblem] = useState<string>();
+export function Player({ video: { id, processing }, playback, onTrouble }: Props) {
+  const newest = processing?.newest_version ?? undefined;
+  const [playing, setPlaying] = useState<Version | "original">(newest ?? "original");
+  const [problem, setProblem] = useState<OriginalProblem>();
   const position = useRef<Position>({ at: 0, wasPlaying: false });
-  useEffect(() => () => onBuffer(undefined), [onBuffer]);
 
-  const newest = last?.processing?.newest_version ?? undefined;
-  if (last && !playing) {
-    setPlaying(newest ?? "original");
-  }
-  if (playing === "original" && originalProblem && newest) {
+  if (playing === "original" && problem && newest) {
     setPlaying(newest);
+  }
+  const isWatchable = playing !== "original" || !problem;
+  // Nothing is wrong with a file that is only not ready for this browser yet.
+  const isExpected =
+    problem?.isFormat && (isBeingPrepared(processing) || processing?.state === "refused");
+
+  function giveUp(problem: OriginalProblem) {
+    setProblem(problem);
+    onTrouble();
   }
 
   return (
-    <section>
-      {!playing && <p className="message">{problem ?? "Loading…"}</p>}
-      {playing === "original" && (
+    <>
+      {playing === "original" ? (
         <Original
-          id={video.id}
+          id={id}
           position={position}
-          problem={originalProblem}
-          onProblem={setOriginalProblem}
+          playback={playback}
+          hasProblem={!!problem}
+          onProblem={giveUp}
         />
-      )}
-      {playing && playing !== "original" && (
+      ) : (
         <HlsVideo
-          id={video.id}
+          id={id}
           version={playing.number}
           position={position}
-          onBuffer={(secondsAhead) => onBuffer(Math.floor(secondsAhead))}
+          playback={playback}
+          onTrouble={onTrouble}
         />
       )}
-      {newest && <Replays id={video.id} />}
-      {playing && newest && isNewer(newest, playing) && (
+      {playing === "original" && problem && !isExpected && (
+        <Problem reason={problem.reason} onRetry={() => setProblem(undefined)} />
+      )}
+      {newest && isNewer(newest, playing) && (
         <p className="notice" role="status">
           {whatIsNew(newest, playing)}
           <button type="button" onClick={() => setPlaying(newest)}>
@@ -60,9 +65,8 @@ export function Player({ video, onBuffer }: Props) {
           </button>
         </p>
       )}
-      <h2>{video.title}</h2>
-      {last?.processing && <Processing id={video.id} status={last.processing} />}
-    </section>
+      <Preparation status={processing} isWatchable={isWatchable} />
+    </>
   );
 }
 

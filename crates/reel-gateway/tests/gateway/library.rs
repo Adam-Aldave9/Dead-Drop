@@ -5,17 +5,17 @@ use std::{
     sync::Arc,
 };
 
-use axum::{body::Bytes, serve::Listener};
+use axum::{Router, body::Bytes, serve::Listener};
 use futures_util::FutureExt;
 use reel_env::Env;
 use reel_events::{Faults, MemoryLog};
-use reel_gateway::{Services, WebPage};
+use reel_gateway::{Routers, Services, Sizes, WebPage};
 use reel_rpc::KnownMap;
 use reel_types::{
     Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog as _, FrameRate, Homes,
-    Metadata, NodeId, Object, Offset, Outcome, Plan, Planned, PlaybackEvent, Processing, Progress,
-    Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp, Timing, Upload, UploadId,
-    Version, VersionNumber, Video, VideoId, api::ClusterStatus,
+    Metadata, NodeId, Object, Offset, Outcome, OwnerHash, OwnerKey, Plan, Planned, PlaybackEvent,
+    Processing, Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp,
+    Timing, Upload, UploadId, Version, VersionNumber, Video, VideoId, api::ClusterStatus,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
@@ -26,6 +26,9 @@ pub const TALK: VideoId = VideoId::from_bytes([1; 16]);
 pub const NEW: VideoId = VideoId::from_bytes([2; 16]);
 pub const UNKNOWN: VideoId = VideoId::from_bytes([3; 16]);
 pub const SEGMENTS: u32 = 3;
+pub const LARGEST_FILE: u64 = 2_500;
+/// The uploader of the talk has it. Nobody has one for the new video.
+pub const KEY: OwnerKey = OwnerKey::from_bytes([9; 16]);
 pub const SESSION: &str = "0123456789abcdef0123456789abcdef";
 /// Has every chunk.
 pub const NODE: NodeId = NodeId::new(2);
@@ -86,8 +89,17 @@ fn processing() -> Processing {
 }
 
 impl Metadata for Library {
-    fn propose(&self, _: RequestId, _: Change) -> Reply<'_, Outcome> {
-        Box::pin(async { Err(StoreError::Unavailable("nothing changes here".into())) })
+    /// Forgets every change at once.
+    fn propose(&self, _: RequestId, change: Change) -> Reply<'_, Outcome> {
+        Box::pin(async move {
+            match change {
+                Change::DeleteVideo { video_id } => Ok(Outcome::VideoDeleted(video_id)),
+                Change::StartProcessing { .. } => Ok(Outcome::ProcessingStarted),
+                Change::OpenUpload | Change::CommitVideo { .. } | Change::SetHot { .. } => {
+                    Err(StoreError::Unavailable("nothing is saved here".into()))
+                }
+            }
+        })
     }
 
     fn video(&self, id: VideoId) -> Reply<'_, Option<Arc<Video>>> {
@@ -98,6 +110,7 @@ impl Metadata for Library {
                 media_type: "video/mp4".into(),
                 created_at: Timestamp::from_millis(0),
                 original: Object::new(1, 1, vec![ChunkId::of(b"original")]).unwrap(),
+                owner: (id == TALK).then(|| OwnerHash::of(&KEY)),
             };
             Ok((id != UNKNOWN).then(|| Arc::new(video)))
         })
@@ -210,6 +223,14 @@ pub async fn send_with(log: &Arc<MemoryLog>, request: String) -> Answer {
 
 /// Sends one request to a new gateway that has these services as well.
 pub async fn send_to(add: impl FnOnce(&mut Services), request: String) -> Answer {
+    exchange(routers(add).public, request).await
+}
+
+pub async fn send_to_admin(add: impl FnOnce(&mut Services), request: String) -> Answer {
+    exchange(routers(add).admin, request).await
+}
+
+pub fn routers(add: impl FnOnce(&mut Services)) -> Routers {
     let env = Env::real();
     let library = Arc::new(Library);
     let mut services = Services {
@@ -221,7 +242,14 @@ pub async fn send_to(add: impl FnOnce(&mut Services), request: String) -> Answer
         analytics: None,
     };
     add(&mut services);
-    let router = reel_gateway::router(env, services, WebPage::default(), 1_000);
+    let sizes = Sizes {
+        part: 1_000,
+        largest_file: LARGEST_FILE,
+    };
+    reel_gateway::routers(env, services, WebPage::default(), sizes)
+}
+
+pub async fn exchange(router: Router, request: String) -> Answer {
     let (connections, accepted) = mpsc::channel(1);
     let (mut stream, server) = duplex(64 * 1024);
     connections.send(server).await.unwrap();

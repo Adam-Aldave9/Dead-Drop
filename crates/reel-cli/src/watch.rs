@@ -279,6 +279,7 @@ impl Playhead {
     fn news(&mut self, is_leaving: bool, now: Instant) -> Vec<PlayerEvent> {
         let position = self.position(now);
         let played = self.started_before(position);
+        let start = (self.plays_told == 0 && played > 0).then_some(PlayerEvent::Start);
         let is_over = |stall: &Stall| is_leaving || stall.at < position;
         let over = self.stalls.partition_point(is_over);
         let plays = (self.plays_told..played).map(|segment| PlayerEvent::Play {
@@ -289,7 +290,7 @@ impl Playhead {
             segment: self.started_before(stall.at).saturating_sub(1) as u32,
             millis: u32::try_from(stall.lasted.as_millis()).unwrap_or(u32::MAX),
         });
-        let news = plays.chain(stalls).collect();
+        let news = start.into_iter().chain(plays).chain(stalls).collect();
         (self.plays_told, self.stalls_told) = (played, over);
         news
     }

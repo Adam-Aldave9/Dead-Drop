@@ -27,7 +27,7 @@ use reel_types::api::VideoInfo;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LARGE_PART, LONGEST_DELAY, Machine, NO_LIMIT, NODES, builder,
+    LARGE_PART, LONGEST_DELAY, Machine, NO_LIMIT, NODES, PORT, builder,
     client::{Client, original, request, with},
     config, crash, create_data_dir, file,
     put::{Cli, VIDEO},
@@ -317,7 +317,7 @@ impl Viewer {
     }
 
     async fn ask(&self, video: &VideoInfo, from: usize) -> Option<Incoming> {
-        let connecting = self.env.network.connect(NODES[self.node.get()], 8080);
+        let connecting = self.env.network.connect(NODES[self.node.get()], PORT);
         let connected = self.env.timeout(LONGEST_SILENCE, connecting).await;
         let stream = TokioIo::new(connected.ok()?.ok()?);
         let (mut sender, connection) = http1::handshake(stream).await.ok()?;

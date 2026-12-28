@@ -31,7 +31,15 @@ impl RaftMetadata {
                 title,
                 media_type,
                 object,
+                owner,
             } => {
+                if owner.is_some() {
+                    // Only the leader's map says for sure what the others know.
+                    self.leading_term()?;
+                    if !self.all_know(CommandSet::OWNERS) {
+                        return Err(RaftMetadataError::OldNode);
+                    }
+                }
                 let commit = |_| Command::CommitVideo {
                     upload_id,
                     video_id: VideoId::from_bytes(self.env.random_bytes()),
@@ -41,6 +49,7 @@ impl RaftMetadata {
                         .all_know(CommandSet::JOBS)
                         .then(|| Job::first(object.id(), self.tool.clone())),
                     object,
+                    owner,
                 };
                 self.write(request_id, commit).await
             }

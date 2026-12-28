@@ -9,8 +9,8 @@ use axum::{
 use http_body_util::BodyExt;
 use reel_env::Env;
 use reel_types::{
-    Change, ChunkId, MAX_CHUNKS, Object, Outcome, RequestId, UploadId,
-    api::{CommitUpload, OpenedUpload, StoredPart, VideoInfo},
+    Change, ChunkId, MAX_CHUNKS, Object, Outcome, OwnerHash, RequestId, UploadId,
+    api::{CommitUpload, Limits, OpenedUpload, StoredPart, VideoInfo},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, info};
@@ -18,7 +18,14 @@ use tracing::{debug, info};
 use crate::{
     BODY_TIME, Gateway,
     error::{ApiError, MAX_TEXT},
+    owner,
 };
+
+pub(crate) async fn limits(State(gateway): State<Gateway>) -> Json<Limits> {
+    Json(Limits {
+        largest_file: gateway.sizes.largest_file,
+    })
+}
 
 pub(crate) async fn open(
     State(gateway): State<Gateway>,
@@ -53,7 +60,7 @@ pub(crate) async fn open(
     let opened = OpenedUpload {
         id: upload.id,
         deadline: upload.deadline,
-        part_size: gateway.part_size,
+        part_size: gateway.sizes.part,
     };
     Ok((StatusCode::CREATED, Json(opened)))
 }
@@ -69,7 +76,9 @@ pub(crate) async fn store_part(
     }
     // Read first: a client that is refused while it still sends may never see the answer.
     let slots = &gateway.part_slots;
-    let data = read_part(&gateway.env, slots, body, gateway.part_size).await?;
+    let data = read_part(&gateway.env, slots, body, gateway.sizes.part).await?;
+    let before = number as u64 * u64::from(gateway.sizes.part);
+    gateway.check_size(before + data.len() as u64)?;
     gateway.check_upload(upload_id).await?;
 
     let hashed = data.clone();
@@ -87,6 +96,7 @@ pub(crate) async fn commit(
 ) -> Result<Json<VideoInfo>, ApiError> {
     let Path(upload_id) = path?;
     let request_id = gateway.request_id(&headers)?;
+    let owner = owner::key(&headers)?.map(|key| OwnerHash::of(&key));
     let body = Json::<CommitUpload>::from_request(request, &());
     let Json(commit) = gateway.env.timeout(BODY_TIME, body).await??;
     check_text("title", &commit.title)?;
@@ -98,6 +108,7 @@ pub(crate) async fn commit(
         title: commit.title,
         media_type: commit.media_type,
         object,
+        owner,
     };
     let id = match gateway.metadata.propose(request_id, change).await? {
         Outcome::VideoCommitted(id) => id,
@@ -148,11 +159,22 @@ impl Gateway {
         }
     }
 
+    fn check_size(&self, file: u64) -> Result<(), ApiError> {
+        let largest = self.sizes.largest_file;
+        if file > largest {
+            return Err(ApiError::FileTooLarge(largest));
+        }
+        Ok(())
+    }
+
     /// Takes the sizes from the chunk store, because a client could get them wrong.
     async fn object(&self, upload_id: UploadId, parts: Vec<ChunkId>) -> Result<Object, ApiError> {
         if parts.len() > MAX_CHUNKS {
             return Err(ApiError::TooManyParts);
         }
+        // Even if the last part is tiny. This way, a client learns it before it sends anything.
+        let full = parts.len().saturating_sub(1) as u64 * u64::from(self.sizes.part);
+        self.check_size(full.saturating_add(1))?;
         let confirmed = self.chunks.confirm(parts.clone()).await?;
         let mut seen = BTreeSet::new();
         let missing: Vec<_> = parts
@@ -171,16 +193,17 @@ impl Gateway {
             && let Some((part, size)) = full
                 .iter()
                 .enumerate()
-                .find(|(_, size)| **size != self.part_size)
+                .find(|(_, size)| **size != self.sizes.part)
         {
             return Err(ApiError::WrongPartSize {
                 part,
                 size: *size,
-                expected: self.part_size,
+                expected: self.sizes.part,
             });
         }
         let size = sizes.into_iter().map(u64::from).sum();
-        Ok(Object::new(size, self.part_size, parts)?)
+        self.check_size(size)?;
+        Ok(Object::new(size, self.sizes.part, parts)?)
     }
 }
 

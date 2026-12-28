@@ -4,8 +4,8 @@ use reel_env::{Env, sim::SimDisk};
 use reel_meta::{Members, State};
 use reel_sim::dice::Dice;
 use reel_types::{
-    Change, ChunkId, ClusterMap, NodeState, Object, Outcome, RequestId, StoreError, UploadId,
-    VideoId,
+    Change, ChunkId, ClusterMap, NodeState, Object, Outcome, OwnerHash, OwnerKey, RequestId,
+    StoreError, UploadId, VideoId,
 };
 use tokio::task::JoinSet;
 
@@ -33,6 +33,10 @@ pub fn title(upload: UploadId) -> String {
 
 pub fn object(upload: UploadId) -> Object {
     Object::new(1, 1, vec![ChunkId::of(upload.as_bytes())]).unwrap()
+}
+
+pub fn owner(upload: UploadId) -> OwnerHash {
+    OwnerHash::of(&OwnerKey::from_bytes(*upload.as_bytes()))
 }
 
 impl Clients {
@@ -212,6 +216,7 @@ async fn ask(
             title: title(upload_id),
             media_type: "video/mp4".into(),
             object: object(upload_id),
+            owner: Some(owner(upload_id)),
         },
         Question::Delete(video_id) => Change::DeleteVideo { video_id },
         Question::FindVideo(id) => return node.group.video(id).await.map(Answer::Video),

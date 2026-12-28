@@ -35,6 +35,12 @@ pub(crate) enum ApiError {
     ReusedKey,
     #[error("Reel-Session must be 32 lower-case hex digits")]
     InvalidSession,
+    #[error("Reel-Owner-Key must be 32 lower-case hex digits")]
+    InvalidOwnerKey,
+    #[error("only whoever uploaded this video can do this")]
+    NotTheUploader,
+    #[error("this port cannot be used with a domain name")]
+    DomainName,
     #[error("the upload is unknown or has expired")]
     NoSuchUpload,
     #[error("there is no such video")]
@@ -55,6 +61,8 @@ pub(crate) enum ApiError {
     EmptyPart,
     #[error("a file has at most {MAX_CHUNKS} parts")]
     TooManyParts,
+    #[error("a file has at most {0} bytes")]
+    FileTooLarge(u64),
     #[error("part {part} has {size} bytes, but every part before the last needs {expected}")]
     WrongPartSize {
         part: usize,
@@ -91,9 +99,12 @@ impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Malformed { status, .. } => *status,
-            Self::InvalidKey | Self::InvalidSession | Self::CutOff(_) | Self::EmptyPart => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::InvalidKey
+            | Self::InvalidSession
+            | Self::InvalidOwnerKey
+            | Self::CutOff(_)
+            | Self::EmptyPart => StatusCode::BAD_REQUEST,
+            Self::NotTheUploader | Self::DomainName => StatusCode::FORBIDDEN,
             Self::NoSuchAddress
             | Self::NoSuchUpload
             | Self::NoSuchVideo
@@ -102,9 +113,10 @@ impl ApiError {
             Self::WrongMethod => StatusCode::METHOD_NOT_ALLOWED,
             Self::TooSlow(_) => StatusCode::REQUEST_TIMEOUT,
             Self::MissingParts(_) => StatusCode::CONFLICT,
-            Self::PartTooLarge(_) | Self::TooManyParts | Self::TooManyEvents => {
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
+            Self::PartTooLarge(_)
+            | Self::TooManyParts
+            | Self::FileTooLarge(_)
+            | Self::TooManyEvents => StatusCode::PAYLOAD_TOO_LARGE,
             Self::OutsideVideo { .. } => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::ReusedKey
             | Self::WrongPartSize { .. }

@@ -26,6 +26,8 @@ fn events(events: &[&str]) -> String {
     format!(r#"{{"events":[{}]}}"#, events.join(","))
 }
 
+const START: &str = r#"{"kind":"start"}"#;
+
 fn play(segment: u32) -> String {
     events(&[&format!(r#"{{"kind":"play","segment":{segment}}}"#)])
 }
@@ -50,6 +52,7 @@ async fn what_a_player_says_is_accepted() {
 async fn the_event_log_gets_all_that_a_player_says() {
     let log = new_log();
     let body = events(&[
+        START,
         r#"{"kind":"play","segment":0}"#,
         r#"{"kind":"stall","segment":1,"millis":1200}"#,
         r#"{"kind":"seek","from":2,"to":0}"#,
@@ -58,6 +61,7 @@ async fn the_event_log_gets_all_that_a_player_says() {
     assert_eq!(send_with(&log, request).await.status, 202);
     let (video, session) = (TALK, SESSION.parse().unwrap());
     let expected = [
+        PlaybackEvent::Started { video, session },
         PlaybackEvent::SegmentPlayed {
             video,
             session,
@@ -117,6 +121,28 @@ async fn only_what_can_be_streamed_can_be_played() {
     refused.assert_refused(404, "no such video");
     let refused = report(NEW, Some(SESSION), &play(0)).await;
     refused.assert_refused(404, "ready to stream");
+}
+
+#[tokio::test]
+async fn any_video_that_exists_can_be_started() {
+    for (video, log) in [(TALK, new_log()), (NEW, new_log())] {
+        let body = events(&[START]);
+        let request = head(video, Some(SESSION), body.len()) + &body;
+        assert_eq!(send_with(&log, request).await.status, 202);
+        let session = SESSION.parse().unwrap();
+        let expected = [PlaybackEvent::Started { video, session }];
+        assert_eq!(stored(&log).await, expected);
+    }
+    let refused = report(UNKNOWN, Some(SESSION), &events(&[START])).await;
+    refused.assert_refused(404, "no such video");
+
+    let log = new_log();
+    let body = events(&[START, r#"{"kind":"play","segment":0}"#]);
+    let request = head(NEW, Some(SESSION), body.len()) + &body;
+    send_with(&log, request)
+        .await
+        .assert_refused(404, "ready to stream");
+    assert_eq!(stored(&log).await, []);
 }
 
 #[tokio::test]

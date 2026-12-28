@@ -12,14 +12,15 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use axum::Router;
+use futures_util::future;
 pub use reel_analytics::Thresholds;
 use reel_env::Env;
-use reel_gateway::WebPage;
+use reel_gateway::{Sizes, WebPage};
 pub use reel_meta::{InvalidLimits, SilenceLimits};
 use reel_rpc::{ClusterChunks, KnownMap, RemoteAnalytics};
 pub use reel_storage::Deletion;
 use reel_types::{FailureDomain, GarbageLimits, NodeId};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tracing::{info, warn};
 
 pub use analytics::{AnalyticsConfig, count_events};
@@ -38,8 +39,11 @@ const TIME_FOR_CALLS: Duration = Duration::from_secs(3);
 pub struct Config {
     /// The gRPC address of each node that keeps metadata. Every node needs the same list.
     pub metadata_nodes: BTreeMap<NodeId, String>,
-    /// Where to serve HTTP.
+    /// Where to serve HTTP for everyone who has a link.
     pub listen: SocketAddr,
+    /// Where to serve it for whoever runs Reel, with all videos and the cluster. It has no
+    /// password, so only they may reach it.
+    pub admin_listen: SocketAddr,
     /// `None` for a node that is only a gateway.
     pub storage: Option<StorageConfig>,
     /// The folder with the built web page. Without it, the node serves only the API.
@@ -51,6 +55,8 @@ pub struct Config {
     pub analytics: Option<String>,
     /// The size of every part of an upload but the last.
     pub part_size: u32,
+    /// Files with more bytes are refused.
+    pub largest_file: u64,
 }
 
 /// For a node that stores chunks. If it is on the list of metadata nodes, it keeps metadata too.
@@ -107,6 +113,8 @@ pub async fn run(
         }
         None => None,
     };
+    let admin_listener = NodeListener::bind(&env, config.admin_listen).await?;
+    info!(address = %admin_listener.address()?, "listening for the admin");
     let http_listener = NodeListener::bind(&env, config.listen).await?;
     info!(address = %http_listener.address()?, "listening");
 
@@ -128,7 +136,7 @@ pub async fn run(
     });
     let events = Events::connect(&env, config.kafka);
     let (metadata, cluster) = role.metadata();
-    let router = reel_gateway::router(
+    let routers = reel_gateway::routers(
         env.clone(),
         reel_gateway::Services {
             chunks: Arc::clone(&chunks) as Arc<_>,
@@ -139,11 +147,18 @@ pub async fn run(
             analytics: analytics.map(|analytics| Arc::new(analytics) as Arc<_>),
         },
         web_page,
-        config.part_size,
+        Sizes {
+            part: config.part_size,
+            largest_file: config.largest_file,
+        },
     );
 
     let serve_clients = async {
-        serve_http(&env, http_listener, router, shutdown).await?;
+        let ports = [
+            (http_listener, routers.public),
+            (admin_listener, routers.admin),
+        ];
+        serve_http(&env, ports, shutdown).await?;
         // The other nodes still need this one while it finishes its copies and hands over.
         chunks.shutdown().await;
         role.hand_over().await;
@@ -170,24 +185,27 @@ pub async fn run(
     Ok(())
 }
 
-/// Returns once every stream has finished or has run out of time.
+/// Returns once every stream on both ports has finished or has run out of time.
 async fn serve_http(
     env: &Env,
-    listener: NodeListener,
-    router: Router,
-    shutdown: impl Future<Output = ()> + Send + 'static,
+    ports: [(NodeListener, Router); 2],
+    shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    let (stopping, stopped) = oneshot::channel();
-    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
-        shutdown.await;
-        let _ = stopping.send(());
+    let (stop, stopping) = watch::channel(false);
+    let [public, admin] = ports.map(|(listener, router)| {
+        let mut stopping = stopping.clone();
+        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+            let _ = stopping.wait_for(|stop| *stop).await;
+        });
+        server.into_future()
     });
     let out_of_time = async {
-        let _ = stopped.await;
+        shutdown.await;
+        stop.send_replace(true);
         env.clock.sleep(TIME_TO_FINISH).await;
     };
     tokio::select! {
-        served = server => served,
+        served = future::try_join(public, admin) => served.map(|_| ()),
         () = out_of_time => {
             warn!("cutting the streams that are still open");
             Ok(())

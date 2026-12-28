@@ -1,6 +1,7 @@
-import { type ClusterEvent, type Outbox, showTimeline, type Video } from "./api";
-import { formatMoment, formatNumber } from "./format";
-import { usePolling } from "./usePolling";
+import type { Video } from "../api";
+import { formatMoment, formatNumber } from "../format";
+import { usePolling } from "../usePolling";
+import { type ClusterEvent, type Outbox, showTimeline } from "./api";
 import { VideoTitle } from "./VideoTitle";
 
 const PERIOD = 5_000;

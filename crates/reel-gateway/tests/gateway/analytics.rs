@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 use reel_env::Env;
 use reel_types::{
     Analytics, ClusterEvent, ClusterId, EventNumber, HotList, LogPosition, Logged, News, NodeId,
-    Reply, StoreError, Timestamp, VideoId,
+    Reply, StoreError, Timestamp, Totals, VideoId, VideoStats,
 };
 
 use crate::library::{Answer, NEW, TALK, UNKNOWN, send_to_admin};
@@ -40,9 +40,17 @@ impl Analytics for Counted {
         self.answer(viewers.collect())
     }
 
-    fn plays(&self, video: VideoId) -> Reply<'_, Option<BTreeMap<u32, u64>>> {
-        assert_eq!(video, TALK);
-        self.answer(BTreeMap::from([(0, 5), (2, 7), (9, 1)]))
+    fn stats(&self, video: VideoId) -> Reply<'_, Option<VideoStats>> {
+        assert_ne!(video, UNKNOWN);
+        self.answer(VideoStats {
+            viewers: (video == TALK).then_some(4),
+            totals: Totals {
+                views: 6,
+                stalls: 2,
+                stalled_millis: 900,
+            },
+            plays: BTreeMap::from([(0, 5), (2, 7), (9, 1)]),
+        })
     }
 
     fn timeline(&self) -> Reply<'_, Option<Vec<Logged<ClusterEvent>>>> {
@@ -67,8 +75,8 @@ fn request(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nhost: gateway\r\nconnection: close\r\n\r\n")
 }
 
-fn replays(video: VideoId) -> String {
-    format!("/v1/videos/{video}/replays")
+fn analytics(video: VideoId) -> String {
+    format!("/v1/videos/{video}/analytics")
 }
 
 async fn ask(counted: Counted, hot: &[VideoId], path: &str) -> Answer {
@@ -95,20 +103,20 @@ async fn only_hot_videos_show_their_viewers() {
 }
 
 #[tokio::test]
-async fn every_segment_has_its_plays() {
-    let answer = ask(Counted::Everything, &[], &replays(TALK)).await;
-    assert_eq!(
-        (answer.status, &*answer.body),
-        (200, r#"{"plays":[5,0,7]}"#)
-    );
+async fn a_video_has_its_views_and_the_plays_of_every_segment() {
+    let answer = ask(Counted::Everything, &[], &analytics(TALK)).await;
+    let expected = r#"{"viewers":4,"views":6,"stalls":2,"stalled_millis":900,"watched_seconds":72,"plays":[5,0,7]}"#;
+    assert_eq!((answer.status, &*answer.body), (200, expected));
 }
 
+/// It already has views, because somebody may play the file as it was uploaded.
 #[tokio::test]
-async fn only_what_can_be_streamed_has_plays() {
-    let answer = ask(Counted::Everything, &[], &replays(UNKNOWN)).await;
+async fn what_cannot_be_streamed_yet_has_no_segments() {
+    let answer = ask(Counted::Everything, &[], &analytics(NEW)).await;
+    let expected = r#"{"viewers":null,"views":6,"stalls":2,"stalled_millis":900,"watched_seconds":0,"plays":[]}"#;
+    assert_eq!((answer.status, &*answer.body), (200, expected));
+    let answer = ask(Counted::Everything, &[], &analytics(UNKNOWN)).await;
     answer.assert_refused(404, "no such video");
-    let answer = ask(Counted::Everything, &[], &replays(NEW)).await;
-    answer.assert_refused(404, "ready to stream");
 }
 
 #[tokio::test]
@@ -123,7 +131,7 @@ async fn the_timeline_starts_with_the_oldest_event() {
 #[tokio::test(start_paused = true)]
 async fn without_counts_there_is_no_answer_but_a_reason() {
     let clock = Env::real().clock;
-    for path in [VIEWERS, TIMELINE, &replays(TALK)] {
+    for path in [VIEWERS, TIMELINE, &analytics(TALK)] {
         let answer = send_to_admin(|_| {}, request(path)).await;
         answer.assert_refused(503, "has no analytics node");
         for (counted, reason, seconds) in [

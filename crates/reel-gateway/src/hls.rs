@@ -107,10 +107,12 @@ impl Gateway {
         Err(ApiError::NothingToStream)
     }
 
-    /// How many segments the picture has, in every size.
-    pub(crate) async fn segment_count(&self, id: VideoId) -> Result<usize, ApiError> {
-        let record = self.processing(id).await?;
-        let count = planned(&record).and_then(playlists::segment_count);
-        count.ok_or(ApiError::NothingToStream)
+    /// How many segments the picture has, in every size. `None` if there is nothing to stream yet.
+    pub(crate) async fn segment_count(&self, id: VideoId) -> Result<Option<usize>, ApiError> {
+        let Some(record) = self.metadata.processing(id).await? else {
+            self.video(id).await?;
+            return Ok(None);
+        };
+        Ok(planned(&record).and_then(playlists::segment_count))
     }
 }

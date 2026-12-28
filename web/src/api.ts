@@ -9,6 +9,7 @@ const RETRY_PAUSE = 1_000;
 const COMMIT_TIME_LIMIT = 60_000;
 
 const OWNER_HEADER = "Reel-Owner-Key";
+export const NODE_HEADER = "Reel-Node";
 export const SESSION_HEADER = "Reel-Session";
 /** Stands for one viewer, and is stored nowhere. The server counts no request without it. */
 export const SESSION = randomHex();
@@ -43,9 +44,22 @@ export type Version = { number: number; qualities: number[]; has_sound: boolean 
 
 /** `PlayerEvent` in the same file. Segments count from 0 through the whole video. */
 export type PlayerEvent =
+  | { kind: "start" }
   | { kind: "play"; segment: number }
   | { kind: "stall"; segment: number; millis: number }
   | { kind: "seek"; from: number; to: number };
+
+/** `VideoAnalytics` in the same file. */
+export type VideoAnalytics = {
+  /** `null` while nobody can tell how many watch right now. */
+  viewers: number | null;
+  views: number;
+  stalls: number;
+  stalled_millis: number;
+  watched_seconds: number;
+  /** How often each segment was played, from the first one to the last. */
+  plays: number[];
+};
 
 /** `status` is missing if no server answered. */
 export type Answer<T> = { ok: true; body: T } | Refusal;
@@ -115,9 +129,8 @@ export function sendReport(id: string, events: PlayerEvent[]) {
   return ask(`/v1/videos/${id}/events`, request, async () => undefined);
 }
 
-/** How often each segment was played, from the first one to the last. */
-export function showReplays(id: string) {
-  return get<{ plays: number[] }>(`/v1/videos/${id}/replays`);
+export function showAnalytics(id: string) {
+  return get<VideoAnalytics>(`/v1/videos/${id}/analytics`);
 }
 
 export function masterUrl(id: string) {

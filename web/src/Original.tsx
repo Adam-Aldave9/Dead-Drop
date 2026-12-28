@@ -2,6 +2,7 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { originalUrl, showVideo } from "./api";
 import { notePosition, type Position } from "./position";
+import type { Playback } from "./usePlayback";
 
 /** Together about as long as the cluster needs to replace a node that died. */
 const MOST_RETRIES = 10;
@@ -15,16 +16,17 @@ export type OriginalProblem = { reason: string; isFormat: boolean };
 type Props = {
   id: string;
   position: RefObject<Position>;
+  playback: Playback;
   /** Then nothing is played until it is solved. */
   hasProblem: boolean;
   onProblem: (problem: OriginalProblem) => void;
 };
 
 /** Plays the file as it was uploaded, if the browser can. */
-export function Original({ id, position, hasProblem, onProblem }: Props) {
+export function Original({ id, position, playback, hasProblem, onProblem }: Props) {
+  const { player, handlers } = playback;
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasPicture, setHasPicture] = useState(true);
-  const player = useRef<HTMLVideoElement>(null);
   const retries = useRef(0);
   const isSilent = useRef(false);
   const hadLoaded = useRef(false);
@@ -35,7 +37,7 @@ export function Original({ id, position, hasProblem, onProblem }: Props) {
     return () => {
       if (element) notePosition(position, element);
     };
-  }, [position, hasProblem]);
+  }, [player, position, hasProblem]);
 
   async function recover(element: HTMLVideoElement) {
     const { error, readyState, currentTime } = element;
@@ -103,6 +105,7 @@ export function Original({ id, position, hasProblem, onProblem }: Props) {
           ref={player}
           src={originalUrl(id)}
           controls
+          {...handlers}
           onLoadedMetadata={(event) => resume(event.currentTarget)}
           onError={(event) => void recover(event.currentTarget)}
           onProgress={() => {
@@ -112,7 +115,10 @@ export function Original({ id, position, hasProblem, onProblem }: Props) {
             isSilent.current = true;
             recoverFromSilence(event.currentTarget);
           }}
-          onWaiting={(event) => recoverFromSilence(event.currentTarget)}
+          onWaiting={(event) => {
+            handlers.onWaiting();
+            recoverFromSilence(event.currentTarget);
+          }}
         />
       )}
       {isRetrying && (

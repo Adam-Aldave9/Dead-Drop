@@ -182,7 +182,7 @@ fn shared_routes() -> Router<Gateway> {
             "/v1/videos/{id}/events",
             post(reports::receive).layer(DefaultBodyLimit::max(reports::MOST_BYTES)),
         )
-        .route("/v1/videos/{id}/replays", get(analytics::replays))
+        .route("/v1/videos/{id}/analytics", get(analytics::of_video))
         .route("/readyz", get(readiness::show))
 }
 

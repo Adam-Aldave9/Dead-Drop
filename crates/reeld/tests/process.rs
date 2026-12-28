@@ -40,7 +40,8 @@ use reel_types::{
     api::{
         ClusterStatus, CommitUpload, Health, HotVideoViewers, Limits, MissingParts, NODE_HEADER,
         OWNER_HEADER, OpenedUpload, PlaybackReport, PlayerEvent, ProcessingState, ProcessingStatus,
-        Replays, SESSION_HEADER, StoredPart, Timeline, TimelineEvent, VideoDetails, VideoInfo,
+        SESSION_HEADER, StoredPart, Timeline, TimelineEvent, VideoAnalytics, VideoDetails,
+        VideoInfo,
     },
 };
 use tempfile::TempDir;
@@ -1094,7 +1095,7 @@ async fn an_analytics_node_answers_gateways_even_without_kafka() {
     let (status, body) = ask(VIEWERS).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("no current numbers"), "{body}");
-    let unknown = format!("/v1/videos/{}/replays", "0".repeat(32));
+    let unknown = format!("/v1/videos/{}/analytics", "0".repeat(32));
     assert_eq!(ask(&unknown).await.0, StatusCode::NOT_FOUND);
 
     let second = count_events(&cluster, "127.0.0.1:0", &nobody, folder.path());
@@ -1222,9 +1223,9 @@ impl Streaming {
         NodeId::new(node.parse().unwrap())
     }
 
-    /// Says that the segment was played, as the page does.
+    /// Says that a page was opened and has played the segment.
     async fn report(&self, segment: u32, session: SessionId) {
-        let events = vec![PlayerEvent::Play { segment }];
+        let events = vec![PlayerEvent::Start, PlayerEvent::Play { segment }];
         let report = serde_json::to_vec(&PlaybackReport { events }).unwrap();
         let request = Request::post(format!("/v1/videos/{}/events", self.video))
             .header("host", "node")
@@ -1305,10 +1306,12 @@ async fn one_viewer_makes_a_video_hot_and_counts_as_one_even_after_a_kill() {
         let status: ClusterStatus = serde_json::from_slice(&status).unwrap();
         status.hot_videos.contains_key(&video)
     };
-    let replays = format!("/v1/videos/{video}/replays");
+    let analytics = format!("/v1/videos/{video}/analytics");
     let counted = async || {
-        let counted = node.body(&replays).await;
-        let counted: Replays = serde_json::from_slice(&counted).unwrap();
+        let counted = node.body(&analytics).await;
+        let counted: VideoAnalytics = serde_json::from_slice(&counted).unwrap();
+        // Each report has both.
+        assert_eq!(counted.totals.views, counted.plays.iter().sum::<u64>());
         counted.plays
     };
     let has_counted = async |plays: [u64; 2]| {

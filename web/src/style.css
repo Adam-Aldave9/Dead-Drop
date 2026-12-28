@@ -88,6 +88,50 @@ progress {
   font-variant-numeric: tabular-nums;
 }
 
+.tabs {
+  margin-top: 1.5rem;
+}
+
+.tabs [role="tablist"] {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs [role="tab"] {
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tabs [aria-selected="true"] {
+  border-bottom-color: var(--reads);
+  color: inherit;
+  font-weight: bold;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 0 0 1.25rem;
+}
+
+.facts dt {
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+
+.facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
 .notice {
   display: block;
   margin: 0 0 0.75rem;

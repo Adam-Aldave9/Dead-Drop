@@ -3,9 +3,11 @@ import { useCallback, useState } from "react";
 import {
   deleteVideo,
   type ProcessingStatus,
+  showAnalytics,
   showVideo,
   startProcessing,
   type Video,
+  type VideoAnalytics,
 } from "../api";
 import { DeleteButton } from "../DeleteButton";
 import { formatDate, formatNumber, formatSize } from "../format";
@@ -14,6 +16,8 @@ import { usePolling } from "../usePolling";
 
 const PAGE = 50;
 const PERIOD = 5_000;
+/** The server counts anew only every 10 seconds. */
+const PERIOD_OF_COUNTS = 10_000;
 const ID = /[0-9a-f]{32}/;
 
 type Props = {
@@ -55,6 +59,10 @@ export function Videos({ videos, problem }: Props) {
               <tr>
                 <th>Title</th>
                 <th className="number">Size</th>
+                <th className="number">Views</th>
+                <th className="number" title="For each hour watched">
+                  Stalls per hour
+                </th>
                 <th>Uploaded</th>
                 <th>State</th>
                 <th>Actions</th>
@@ -99,6 +107,8 @@ function Row({ video, onDeleted }: { video: Video; onDeleted: () => void }) {
   const { id, title, size, created_at } = video;
   const ask = useCallback(() => showVideo(id), [id]);
   const { last, wake } = usePolling(ask, PERIOD, isSettled);
+  const count = useCallback(() => showAnalytics(id), [id]);
+  const { last: analytics } = usePolling(count, PERIOD_OF_COUNTS);
   const [problem, setProblem] = useState<string>();
   const remove = useCallback(() => deleteVideo(id), [id]);
 
@@ -114,6 +124,8 @@ function Row({ video, onDeleted }: { video: Video; onDeleted: () => void }) {
         {title}
       </th>
       <td className="number">{formatSize(size)}</td>
+      <td className="number">{analytics ? formatNumber(analytics.views) : "–"}</td>
+      <td className="number">{describeStalls(analytics)}</td>
       <td>{formatDate(created_at)}</td>
       <td className="state">{problem ?? describe(last?.processing)}</td>
       <td className="actions">
@@ -129,6 +141,12 @@ function Row({ video, onDeleted }: { video: Video; onDeleted: () => void }) {
       </td>
     </tr>
   );
+}
+
+function describeStalls(analytics: VideoAnalytics | undefined) {
+  if (!analytics || analytics.watched_seconds === 0) return "–";
+  const each = analytics.stalls / (analytics.watched_seconds / 3_600);
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(each);
 }
 
 /** `null` if the gateway cannot find out right now, and `undefined` before its first answer. */

@@ -142,6 +142,8 @@ pub enum PlaybackEvent {
         session: SessionId,
         segment: u32,
     },
+    /// Somebody began to watch the video, which counts as a view.
+    Started { video: VideoId, session: SessionId },
     Stall {
         video: VideoId,
         session: SessionId,
@@ -169,6 +171,7 @@ impl Event for PlaybackEvent {
         match self {
             Self::SegmentSent { video, .. }
             | Self::SegmentPlayed { video, .. }
+            | Self::Started { video, .. }
             | Self::Stall { video, .. }
             | Self::Seek { video, .. } => Target::Key(video.to_string()),
             Self::Tick { partition, .. } => Target::Partition(*partition),

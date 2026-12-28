@@ -60,6 +60,17 @@ export function formatTime(millis: number, signDisplay: "auto" | "exceptZero" = 
   }).format(millis / length);
 }
 
+/** Hours alone, because these are sums over many people. */
+export function formatHours(seconds: number) {
+  const hours = seconds / 3_600;
+  return new Intl.NumberFormat(undefined, {
+    style: "unit",
+    unit: "hour",
+    unitDisplay: "long",
+    maximumFractionDigits: hours < 10 ? 1 : 0,
+  }).format(hours);
+}
+
 /** Only roughly, because nobody knows it better. */
 export function formatTimeLeft(seconds: number) {
   if (seconds < 60) return "less than a minute left";

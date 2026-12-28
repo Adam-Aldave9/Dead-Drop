@@ -47,7 +47,7 @@ service Jobs {
 // Only the node that counts the events has this. It leaves out what it cannot answer right now.
 service Analytics {
   rpc CountViewers(CountViewersRequest) returns (CountViewersReply);
-  rpc GetPlays(GetPlaysRequest) returns (GetPlaysReply);
+  rpc GetStats(GetStatsRequest) returns (GetStatsReply);
   rpc GetTimeline(GetTimelineRequest) returns (GetTimelineReply);
 }
 
@@ -727,17 +727,22 @@ message Viewers {
   repeated uint64 counts = 1;
 }
 
-message GetPlaysRequest {
+message GetStatsRequest {
   bytes video_id = 1;
 }
 
-message GetPlaysReply {
-  Plays plays = 1;
+message GetStatsReply {
+  Stats stats = 1;
 }
 
-message Plays {
+message Stats {
+  // Missing while the node cannot tell.
+  optional uint64 viewers = 1;
+  uint64 views = 2;
+  uint64 stalls = 3;
+  uint64 stalled_millis = 4;
   // By segment. Those that nobody has played are missing.
-  map<uint32, uint64> counts = 1;
+  map<uint32, uint64> plays = 5;
 }
 
 message GetTimelineRequest {}

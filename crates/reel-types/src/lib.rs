@@ -14,7 +14,7 @@ mod processing;
 mod store;
 mod time;
 
-pub use analytics::Analytics;
+pub use analytics::{Analytics, Totals, VideoStats};
 pub use cluster::{
     CheckIn, CheckInAnswer, ClusterMap, Counters, FailureDomain, HotList, Missing, News, Node,
     NodeState,

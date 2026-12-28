@@ -74,7 +74,7 @@ async fn both_ports_take_uploads_and_play_videos() {
             (&format!("{video}/master.m3u8"), 200),
             (&format!("{video}/hls/1/360p.m3u8"), 200),
             (&format!("{video}/hls/1/360p/0.m4s"), 200),
-            (&format!("{video}/replays"), 503),
+            (&format!("{video}/analytics"), 503),
             ("/readyz", 503),
         ] {
             let answer = ask(port, "GET", path, host).await;

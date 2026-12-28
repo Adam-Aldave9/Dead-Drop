@@ -611,7 +611,7 @@ fn run(run: &Run<Happening>, planted: Planted) -> Report {
             audience::check_that_nobody_waits(&env, &watchable, &told).await;
         }
         if let Some(stop_deciding) = stop_deciding {
-            analytics::check_the_plays(&env, &nodes, &told.take(), &watchable, log_always_works)
+            analytics::check_the_counts(&env, &nodes, &told.take(), &watchable, log_always_works)
                 .await;
             // What is hot must no longer change, also not through a late message.
             stop_deciding.await;

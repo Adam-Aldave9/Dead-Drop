@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use reel_env::Env;
-use reel_types::{Analytics, ClusterEvent, Event, Logged, Reply, VideoId};
+use reel_types::{Analytics, ClusterEvent, Event, Logged, Reply, Totals, VideoId, VideoStats};
 use tonic::{Request, Response, Status};
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     convert::{bytes, video_id},
     link::Link,
     proto::{
-        self, CountViewersReply, CountViewersRequest, GetPlaysReply, GetPlaysRequest,
+        self, CountViewersReply, CountViewersRequest, GetStatsReply, GetStatsRequest,
         GetTimelineReply, GetTimelineRequest, analytics_client::AnalyticsClient, analytics_server,
     },
     server::failure,
@@ -50,14 +50,22 @@ impl RemoteAnalytics {
         }
     }
 
-    async fn plays(&self, video: VideoId) -> Result<Option<BTreeMap<u32, u64>>, RpcError> {
-        let request = GetPlaysRequest {
+    async fn stats(&self, video: VideoId) -> Result<Option<VideoStats>, RpcError> {
+        let request = GetStatsRequest {
             video_id: bytes(video.as_bytes()),
         };
         let mut client = AnalyticsClient::new(self.link.channel());
-        let asking = async { Ok(client.get_plays(request).await?.into_inner()) };
-        let GetPlaysReply { plays } = self.link.once(ANSWER_TIME, asking).await?;
-        Ok(plays.map(|plays| plays.counts.into_iter().collect()))
+        let asking = async { Ok(client.get_stats(request).await?.into_inner()) };
+        let GetStatsReply { stats } = self.link.once(ANSWER_TIME, asking).await?;
+        Ok(stats.map(|stats| VideoStats {
+            viewers: stats.viewers,
+            totals: Totals {
+                views: stats.views,
+                stalls: stats.stalls,
+                stalled_millis: stats.stalled_millis,
+            },
+            plays: stats.plays.into_iter().collect(),
+        }))
     }
 
     async fn timeline(&self) -> Result<Option<Vec<Logged<ClusterEvent>>>, RpcError> {
@@ -83,8 +91,8 @@ impl Analytics for RemoteAnalytics {
         Box::pin(async move { Ok(self.viewers(videos).await?) })
     }
 
-    fn plays(&self, video: VideoId) -> Reply<'_, Option<BTreeMap<u32, u64>>> {
-        Box::pin(async move { Ok(self.plays(video).await?) })
+    fn stats(&self, video: VideoId) -> Reply<'_, Option<VideoStats>> {
+        Box::pin(async move { Ok(self.stats(video).await?) })
     }
 
     fn timeline(&self) -> Reply<'_, Option<Vec<Logged<ClusterEvent>>>> {
@@ -109,18 +117,28 @@ impl analytics_server::Analytics for AnalyticsService {
         }))
     }
 
-    async fn get_plays(
+    async fn get_stats(
         &self,
-        request: Request<GetPlaysRequest>,
-    ) -> Result<Response<GetPlaysReply>, Status> {
+        request: Request<GetStatsRequest>,
+    ) -> Result<Response<GetStatsReply>, Status> {
         let video = video_id(&request.into_inner().video_id)?;
-        let plays = self.0.plays(video).await;
-        let plays = plays.map_err(|error| failure(&error))?;
-        Ok(Response::new(GetPlaysReply {
-            plays: plays.map(|plays| proto::Plays {
-                counts: plays.into_iter().collect(),
-            }),
-        }))
+        let stats = self.0.stats(video).await;
+        let stats = stats.map_err(|error| failure(&error))?;
+        let stats = stats.map(|stats| {
+            let VideoStats {
+                viewers,
+                totals,
+                plays,
+            } = stats;
+            proto::Stats {
+                viewers,
+                views: totals.views,
+                stalls: totals.stalls,
+                stalled_millis: totals.stalled_millis,
+                plays: plays.into_iter().collect(),
+            }
+        });
+        Ok(Response::new(GetStatsReply { stats }))
     }
 
     async fn get_timeline(

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ChunkId, ClusterEvent, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality,
-    Timestamp, ToolVersion, UploadId, VersionNumber, Video, VideoId, WorkerId,
+    Timestamp, ToolVersion, Totals, UploadId, VersionNumber, Video, VideoId, WorkerId,
 };
 
 /// Names the [`SessionId`](crate::SessionId) of a viewer. Without it, a request is not counted.
@@ -121,6 +121,9 @@ pub struct PlaybackReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlayerEvent {
+    /// The video began to play on a page that was just opened, or for the first time in a long while.
+    /// It needs nothing to stream, because the player may play the file as it was uploaded.
+    Start,
     /// The segment began to play, also if the player still had it from before.
     Play {
         segment: u32,
@@ -142,10 +145,17 @@ pub struct VideoList {
     pub videos: Vec<VideoInfo>,
 }
 
-/// Answers `GET /v1/videos/{id}/replays`.
+/// Answers `GET /v1/videos/{id}/analytics`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Replays {
-    /// How often each segment was played, from the first one to the last.
+pub struct VideoAnalytics {
+    /// How many watch right now. Empty while nobody can tell.
+    pub viewers: Option<u64>,
+    #[serde(flatten)]
+    pub totals: Totals,
+    /// By all viewers together.
+    pub watched_seconds: u64,
+    /// How often each segment was played, from the first one to the last. Empty while there is
+    /// nothing to stream.
     pub plays: Vec<u64>,
 }
 
@@ -577,9 +587,26 @@ mod tests {
         };
         let expected = json!({"viewers": {"0b".repeat(16): 12}});
         assert_eq!(serde_json::to_value(&viewers).unwrap(), expected);
-        let replays = Replays { plays: vec![3, 0] };
-        let expected = json!({"plays": [3, 0]});
-        assert_eq!(serde_json::to_value(&replays).unwrap(), expected);
+        let analytics = VideoAnalytics {
+            viewers: None,
+            totals: Totals {
+                views: 2,
+                stalls: 1,
+                stalled_millis: 400,
+            },
+            watched_seconds: 18,
+            plays: vec![3, 0],
+        };
+        let expected = json!({
+            "viewers": null, "views": 2, "stalls": 1, "stalled_millis": 400, "watched_seconds": 18,
+            "plays": [3, 0],
+        });
+        assert_eq!(serde_json::to_value(&analytics).unwrap(), expected);
+        let report = PlaybackReport {
+            events: vec![PlayerEvent::Start],
+        };
+        let expected = json!({"events": [{"kind": "start"}]});
+        assert_eq!(serde_json::to_value(&report).unwrap(), expected);
 
         let node = NodeId::new(3);
         let changes = [

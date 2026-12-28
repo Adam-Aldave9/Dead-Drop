@@ -1,11 +1,12 @@
 import type Hls from "hls.js";
-import type { LoadPolicy, RetryConfig } from "hls.js";
+import type { FragLoadedData, LoadPolicy, RetryConfig } from "hls.js";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
-import { masterUrl, SESSION, SESSION_HEADER } from "./api";
+import { masterUrl, NODE_HEADER, SESSION, SESSION_HEADER } from "./api";
 import { notePosition, type Position } from "./position";
 import { Problem } from "./Problem";
 import { reportPlayback } from "./reportPlayback";
+import type { Playback, Segment } from "./usePlayback";
 
 /** Much more would hide a lost node. */
 const BUFFER_SECONDS = 12;
@@ -35,13 +36,14 @@ type Props = {
   /** Another number loads the video again and carries on at the same position. */
   version: number;
   position: RefObject<Position>;
+  playback: Playback;
   /** Called whenever the server does not send something, even if the player tries again. */
   onTrouble: () => void;
 };
 
-export function HlsVideo({ id, version, position, onTrouble }: Props) {
+export function HlsVideo({ id, version, position, playback, onTrouble }: Props) {
+  const { player: video, handlers, setSegment } = playback;
   const [problem, setProblem] = useState<string>();
-  const video = useRef<HTMLVideoElement>(null);
   const lastPlayed = useRef<number>(undefined);
 
   useEffect(() => {
@@ -63,6 +65,10 @@ export function HlsVideo({ id, version, position, onTrouble }: Props) {
       hls = new HlsJs({ ...SETTINGS, startPosition: at });
       report = reportPlayback({ id, hls, player, startsAt: at, lastPlayed });
       hls.on(HlsJs.Events.FRAG_CHANGED, (_, { frag }) => report?.show(frag.sn));
+      hls.on(HlsJs.Events.FRAG_LOADED, (_, loaded) => {
+        const segment = hls && describeSegment(hls, loaded);
+        if (segment) setSegment(segment);
+      });
       hls.on(HlsJs.Events.MANIFEST_PARSED, () => {
         // The browser may refuse. The person can then press play.
         if (wasPlaying) player.play().catch(() => undefined);
@@ -95,14 +101,26 @@ export function HlsVideo({ id, version, position, onTrouble }: Props) {
       report?.stop();
       hls?.destroy();
     };
-  }, [id, version, position, onTrouble, problem]);
+  }, [id, version, position, video, setSegment, onTrouble, problem]);
 
   return (
     <>
       {problem && <Problem reason={problem} onRetry={() => setProblem(undefined)} />}
-      <video ref={video} controls hidden={problem !== undefined} />
+      <video ref={video} controls hidden={problem !== undefined} {...handlers} />
     </>
   );
+}
+
+/** `undefined` for the sound, which often comes from another node. */
+function describeSegment(hls: Hls, { frag, networkDetails }: FragLoadedData): Segment | undefined {
+  const level = hls.levels[frag.level];
+  if (frag.type !== "main" || !level) return undefined;
+  const [request] = performance.getEntriesByName(frag.url).slice(-1);
+  // The browser keeps only a few hundred of them, and then adds no more.
+  performance.clearResourceTimings();
+  const isCached = request instanceof PerformanceResourceTiming && request.transferSize === 0;
+  const node = (networkDetails as XMLHttpRequest).getResponseHeader(NODE_HEADER) ?? undefined;
+  return { node: isCached ? undefined : node, quality: Math.min(level.width, level.height) };
 }
 
 function retryUpTo(maxNumRetry: number): LoadPolicy {

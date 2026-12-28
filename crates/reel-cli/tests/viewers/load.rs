@@ -81,9 +81,16 @@ fn plays<'a>(reports: impl Iterator<Item = &'a Request>) -> Vec<u32> {
     let events = reports.flat_map(events);
     let plays = events.filter_map(|event| match event {
         PlayerEvent::Play { segment } => Some(segment),
-        PlayerEvent::Stall { .. } | PlayerEvent::Seek { .. } => None,
+        PlayerEvent::Start | PlayerEvent::Stall { .. } | PlayerEvent::Seek { .. } => None,
     });
     plays.collect()
+}
+
+/// Whether the reports of one viewer begin with its only start.
+fn has_one_start<'a>(reports: impl Iterator<Item = &'a Request>) -> bool {
+    let events: Vec<_> = reports.flat_map(events).collect();
+    let is_start = |event: &&PlayerEvent| matches!(event, PlayerEvent::Start);
+    events.first() == Some(&PlayerEvent::Start) && events.iter().filter(is_start).count() == 1
 }
 
 #[tokio::test(start_paused = true)]
@@ -120,6 +127,7 @@ async fn each_viewer_reports_every_segment_once() {
         starts.push((first.at, &*first.host));
         let all: Vec<_> = (0..SEGMENTS as u32).collect();
         assert_eq!(plays(of_viewer().filter(is_report)), all);
+        assert!(has_one_start(of_viewer().filter(is_report)));
         for (number, report) in (1..).zip(of_viewer().filter(is_report)) {
             assert_close(report.at, first.at + PERIOD * number);
         }
@@ -157,11 +165,11 @@ async fn a_segment_that_has_not_arrived_is_not_played() {
         .filter(during)
         .flat_map(|report| events(report));
     let expected = [0, 1, 2, 3].map(|segment| PlayerEvent::Play { segment });
-    assert_eq!(told.collect::<Vec<_>>(), expected);
+    assert_eq!(told.skip(1).collect::<Vec<_>>(), expected);
     let stalls = reports.iter().flat_map(|report| events(report));
     let stalls = stalls.filter_map(|event| match event {
         PlayerEvent::Stall { segment, millis } => Some((segment, millis)),
-        PlayerEvent::Play { .. } | PlayerEvent::Seek { .. } => None,
+        PlayerEvent::Start | PlayerEvent::Play { .. } | PlayerEvent::Seek { .. } => None,
     });
     let [(3, millis)] = stalls.collect::<Vec<_>>()[..] else {
         panic!("{:?}", load.viewers);
@@ -248,8 +256,9 @@ async fn a_new_viewer_takes_the_place_of_each_one_that_reaches_the_end() {
     assert_eq!(viewers.len(), expected.len());
     for (requests, (start, played)) in viewers.into_iter().zip(expected) {
         assert_close(requests[0].at, Duration::from_secs(start));
-        let reports = requests.iter().copied().filter(is_report);
-        assert_eq!(plays(reports), (0..played).collect::<Vec<_>>());
+        let reports = || requests.iter().copied().filter(is_report);
+        assert_eq!(plays(reports()), (0..played).collect::<Vec<_>>());
+        assert!(has_one_start(reports()));
         let last = requests.last().unwrap();
         assert!(is_report(last));
         let left = Duration::from_secs(start) + LENGTH;
@@ -293,7 +302,7 @@ async fn a_viewer_that_leaves_during_a_stall_has_not_given_up() {
     let reports = requests.iter().filter(is_report);
     let stalls = reports.flat_map(events).filter_map(|event| match event {
         PlayerEvent::Stall { segment, .. } => Some(segment),
-        PlayerEvent::Play { .. } | PlayerEvent::Seek { .. } => None,
+        PlayerEvent::Start | PlayerEvent::Play { .. } | PlayerEvent::Seek { .. } => None,
     });
     assert_eq!(stalls.collect::<Vec<_>>(), [3]);
 }
@@ -301,9 +310,12 @@ async fn a_viewer_that_leaves_during_a_stall_has_not_given_up() {
 #[tokio::test(start_paused = true)]
 async fn nobody_takes_the_place_of_a_viewer_that_gives_up() {
     let broken: Faults = |_, path, _| path.contains("/hls/").then_some(Fault::Refused(500));
-    let (load, _) = start_crowd(VIDEO, crowd(2, 5, Some(LENGTH * 5)), broken).await;
+    let (load, requests) = start_crowd(VIDEO, crowd(2, 5, Some(LENGTH * 5)), broken).await;
     let load = load.unwrap();
     assert_eq!((load.viewers.len(), load.gave_up().count()), (2, 2));
+    // A video that never began to play has no view.
+    let told: Vec<_> = requests.iter().filter(is_report).flat_map(events).collect();
+    assert_eq!(told, []);
 }
 
 #[tokio::test(start_paused = true)]

@@ -7,13 +7,15 @@ use axum::{
     extract::{Path, State, rejection::PathRejection},
 };
 use reel_types::{
-    Analytics, Reply, VideoId,
-    api::{HotVideoViewers, Replays, Timeline, TimelineEvent},
+    Analytics, Reply, VideoId, VideoStats,
+    api::{HotVideoViewers, Timeline, TimelineEvent, VideoAnalytics},
 };
 
 use crate::{Gateway, error::ApiError};
 
 const LONGEST_WAIT: Duration = Duration::from_secs(2);
+/// The worker cuts at the nearest whole frame.
+const SECONDS_PER_SEGMENT: u64 = 6;
 
 pub(crate) async fn viewers(
     State(gateway): State<Gateway>,
@@ -25,17 +27,26 @@ pub(crate) async fn viewers(
     Ok(Json(HotVideoViewers { viewers }))
 }
 
-pub(crate) async fn replays(
+pub(crate) async fn of_video(
     State(gateway): State<Gateway>,
     path: Result<Path<VideoId>, PathRejection>,
-) -> Result<Json<Replays>, ApiError> {
+) -> Result<Json<VideoAnalytics>, ApiError> {
     let Path(id) = path?;
-    let segments = gateway.segment_count(id).await?;
-    let played = gateway.ask(|analytics| analytics.plays(id)).await?;
+    let segments = gateway.segment_count(id).await?.unwrap_or_default();
+    let VideoStats {
+        viewers,
+        totals,
+        plays: played,
+    } = gateway.ask(|analytics| analytics.stats(id)).await?;
     let plays = (0..).take(segments);
     let plays = plays.map(|segment| played.get(&segment).copied().unwrap_or_default());
-    Ok(Json(Replays {
-        plays: plays.collect(),
+    let plays: Vec<_> = plays.collect();
+    let all_plays = plays.iter().copied().fold(0, u64::saturating_add);
+    Ok(Json(VideoAnalytics {
+        viewers,
+        totals,
+        watched_seconds: all_plays.saturating_mul(SECONDS_PER_SEGMENT),
+        plays,
     }))
 }
 

@@ -29,7 +29,8 @@ use reel_sim::trace::logged;
 use reel_types::{
     Analytics, Change, ClusterEvent, ClusterId, Event, EventLog, EventNumber, Heat, HotList,
     LogPosition, Logged, Metadata, News, NodeId, Outcome, PlaybackEvent, Processing, Quality,
-    Reply, RequestId, SessionId, StoreError, TimeWindow, Upload, UploadId, Video, VideoId,
+    Reply, RequestId, SessionId, StoreError, TimeWindow, Totals, Upload, UploadId, Video, VideoId,
+    VideoStats,
 };
 use turmoil::Sim;
 
@@ -38,6 +39,7 @@ const SECOND: Duration = Duration::from_secs(1);
 const VIDEO: VideoId = VideoId::from_bytes([1; 16]);
 const NOBODY_WATCHES: VideoId = VideoId::from_bytes([2; 16]);
 const VIEWERS: u8 = 3;
+const STALL: u32 = 40;
 /// Three viewers are enough for a hot video, and nobody has to leave for long.
 const FEW: Thresholds = Thresholds {
     hot: 3,
@@ -301,6 +303,7 @@ impl World {
     }
 }
 
+/// Every viewer stalls in every segment.
 fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent> {
     (0..VIEWERS).flat_map(move |viewer| {
         let session = SessionId::from_bytes([viewer; 16]);
@@ -316,8 +319,30 @@ fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent
             session,
             segment,
         };
-        [sent, played]
+        let stalled = PlaybackEvent::Stall {
+            video,
+            session,
+            segment,
+            millis: STALL,
+        };
+        let started = PlaybackEvent::Started { video, session };
+        let started = (segment == 0).then_some(started);
+        started.into_iter().chain([sent, played, stalled])
     })
+}
+
+/// If every viewer has played these and nothing is missing.
+fn complete(plays: BTreeMap<u32, u64>, viewers: Option<u64>) -> VideoStats {
+    let stalls = plays.values().sum();
+    VideoStats {
+        viewers,
+        totals: Totals {
+            views: VIEWERS.into(),
+            stalls,
+            stalled_millis: stalls * u64::from(STALL),
+        },
+        plays,
+    }
 }
 
 async fn accept(env: &Env) -> impl Stream<Item = Connection> + use<> {
@@ -334,12 +359,12 @@ async fn watch(env: &Env, analytics: &AnalyticsNode, shown: &RefCell<Vec<Shown>>
         let viewers = analytics.viewers(vec![VIDEO, NOBODY_WATCHES]);
         let viewers = viewers.await.unwrap();
         assert!(viewers.as_ref().is_none_or(|viewers| viewers[1] == 0));
-        let plays = analytics.plays(VIDEO).await.ok().flatten();
+        let stats = analytics.stats(VIDEO).await.ok().flatten();
         let cluster_events = analytics.timeline().await.unwrap();
         shown.borrow_mut().push(Shown {
             second: turmoil::sim_elapsed().unwrap().as_secs(),
             viewers: viewers.map(|viewers| viewers[0]),
-            plays: plays.map(|plays| plays.values().sum()),
+            plays: stats.map(|stats| stats.plays.values().sum()),
             cluster_events: cluster_events.map(|events| events.len()),
         });
         env.clock.sleep(SECOND).await;
@@ -493,13 +518,19 @@ fn another_node_gets_the_same_answers_or_none() {
     let videos = || vec![NOBODY_WATCHES, VIDEO];
     let viewers = world.ask(async move |node| node.viewers(videos()).await);
     assert_eq!(viewers.unwrap(), Some(vec![0, 3]));
-    let plays = world.ask(async |node| node.plays(VIDEO).await);
-    let plays = plays.unwrap().unwrap();
+    let stats = world.ask(async |node| node.stats(VIDEO).await);
+    let stats = stats.unwrap().unwrap();
+    assert_eq!(stats, complete(stats.plays.clone(), Some(3)));
+    let plays = stats.plays;
     assert!(plays.len() >= 30, "{plays:?}");
     assert!(plays.keys().copied().eq(0..plays.len() as u32));
     assert!(plays.values().all(|&plays| plays == 3), "{plays:?}");
-    let nothing = world.ask(async |node| node.plays(NOBODY_WATCHES).await);
-    assert_eq!(nothing.unwrap(), Some(BTreeMap::new()));
+    let nothing = world.ask(async |node| node.stats(NOBODY_WATCHES).await);
+    let nobody = VideoStats {
+        viewers: Some(0),
+        ..VideoStats::default()
+    };
+    assert_eq!(nothing.unwrap(), Some(nobody));
     let events = world.ask(async |node| node.timeline().await);
     let events = events.unwrap().unwrap();
     assert!(events.len() >= 30, "{events:?}");
@@ -510,8 +541,11 @@ fn another_node_gets_the_same_answers_or_none() {
     world.restart();
     let viewers = world.ask(async move |node| node.viewers(videos()).await);
     assert_eq!(viewers.unwrap(), None);
-    let still = world.ask(async |node| node.plays(VIDEO).await);
-    assert!(still.unwrap().unwrap().len() >= plays.len());
+    // Only the viewers of this moment are missing.
+    let still = world.ask(async |node| node.stats(VIDEO).await);
+    let still = still.unwrap().unwrap();
+    assert_eq!(still, complete(still.plays.clone(), None));
+    assert!(still.plays.len() >= plays.len());
 
     world.sim.crash("analytics");
     let gone = world.ask(async |node| node.timeline().await);
@@ -543,8 +577,8 @@ fn stop_after(time: Duration, disk_calls: Option<u64>) {
             AnalyticsNode::new(env, log, metadata, map, ROOT.into(), FEW)
         };
         let count = async |node: &AnalyticsNode| {
-            let plays = node.plays(VIDEO).await.unwrap().unwrap();
-            plays.values().sum::<u64>()
+            let stats = node.stats(VIDEO).await.unwrap().unwrap();
+            stats.plays.values().sum::<u64>()
         };
 
         let sent = Cell::new(0);
@@ -582,6 +616,8 @@ fn stop_after(time: Duration, disk_calls: Option<u64>) {
         let node = start(env(4));
         node.run(clock.sleep(SECOND * 15)).await;
         assert_eq!(count(&node).await, sent.get());
+        let stats = node.stats(VIDEO).await.unwrap().unwrap();
+        assert_eq!(stats, complete(stats.plays.clone(), stats.viewers));
         Ok(())
     });
     sim.run().unwrap();
@@ -595,7 +631,7 @@ fn a_clean_stop_saves_the_last_counts() {
 }
 
 #[test]
-fn a_disk_that_fails_during_the_stop_costs_no_plays_and_repeats_none() {
+fn a_disk_that_fails_during_the_stop_costs_no_counts_and_repeats_none() {
     for time in (12_000..14_000).step_by(410) {
         for calls in 0..15 {
             stop_after(Duration::from_millis(time), Some(calls));

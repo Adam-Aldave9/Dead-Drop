@@ -29,9 +29,10 @@ pub(crate) async fn receive(
         return Err(ApiError::TooManyEvents);
     }
     let count = gateway.segment_count(video_id).await?;
-    let mut segments = events.iter().flat_map(segments);
-    if let Some(unknown) = segments.find(|&segment| segment as usize >= count) {
-        return Err(ApiError::NoSuchSegment(unknown));
+    for segment in events.iter().flat_map(segments) {
+        if segment as usize >= count.ok_or(ApiError::NothingToStream)? {
+            return Err(ApiError::NoSuchSegment(segment));
+        }
     }
     debug!(video = %video_id, %session, events = events.len(), "playback reported");
     for event in events {
@@ -42,6 +43,7 @@ pub(crate) async fn receive(
 
 fn playback_event(video: VideoId, session: SessionId, event: PlayerEvent) -> PlaybackEvent {
     match event {
+        PlayerEvent::Start => PlaybackEvent::Started { video, session },
         PlayerEvent::Play { segment } => PlaybackEvent::SegmentPlayed {
             video,
             session,
@@ -63,9 +65,10 @@ fn playback_event(video: VideoId, session: SessionId, event: PlayerEvent) -> Pla
 }
 
 fn segments(event: &PlayerEvent) -> impl Iterator<Item = u32> + use<> {
-    let (one, other) = match *event {
-        PlayerEvent::Play { segment } | PlayerEvent::Stall { segment, .. } => (segment, None),
-        PlayerEvent::Seek { from, to } => (from, Some(to)),
+    let segments = match *event {
+        PlayerEvent::Start => [None, None],
+        PlayerEvent::Play { segment } | PlayerEvent::Stall { segment, .. } => [Some(segment), None],
+        PlayerEvent::Seek { from, to } => [Some(from), Some(to)],
     };
-    [Some(one), other].into_iter().flatten()
+    segments.into_iter().flatten()
 }

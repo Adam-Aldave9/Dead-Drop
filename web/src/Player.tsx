@@ -7,15 +7,16 @@ import type { Position } from "./position";
 import { Preparation } from "./Preparation";
 import { Problem } from "./Problem";
 import { isBeingPrepared } from "./processing";
-import { Replays } from "./Replays";
+import type { Playback } from "./usePlayback";
 
 type Props = {
   video: VideoDetails;
+  playback: Playback;
   /** Called when the server seems to be gone. */
   onTrouble: () => void;
 };
 
-export function Player({ video: { id, processing }, onTrouble }: Props) {
+export function Player({ video: { id, processing }, playback, onTrouble }: Props) {
   const newest = processing?.newest_version ?? undefined;
   const [playing, setPlaying] = useState<Version | "original">(newest ?? "original");
   const [problem, setProblem] = useState<OriginalProblem>();
@@ -37,14 +38,25 @@ export function Player({ video: { id, processing }, onTrouble }: Props) {
   return (
     <>
       {playing === "original" ? (
-        <Original id={id} position={position} hasProblem={!!problem} onProblem={giveUp} />
+        <Original
+          id={id}
+          position={position}
+          playback={playback}
+          hasProblem={!!problem}
+          onProblem={giveUp}
+        />
       ) : (
-        <HlsVideo id={id} version={playing.number} position={position} onTrouble={onTrouble} />
+        <HlsVideo
+          id={id}
+          version={playing.number}
+          position={position}
+          playback={playback}
+          onTrouble={onTrouble}
+        />
       )}
       {playing === "original" && problem && !isExpected && (
         <Problem reason={problem.reason} onRetry={() => setProblem(undefined)} />
       )}
-      {newest && <Replays id={id} />}
       {newest && isNewer(newest, playing) && (
         <p className="notice" role="status">
           {whatIsNew(newest, playing)}

@@ -25,7 +25,8 @@ type Props = {
 /** Plays the file as it was uploaded, if the browser can. */
 export function Original({ id, position, playback, hasProblem, onProblem }: Props) {
   const { player, handlers } = playback;
-  const [isRetrying, setIsRetrying] = useState(false);
+  /** What the page says while it tries again. */
+  const [notice, setNotice] = useState<string>();
   const [hasPicture, setHasPicture] = useState(true);
   const retries = useRef(0);
   const isSilent = useRef(false);
@@ -68,12 +69,12 @@ export function Original({ id, position, playback, hasProblem, onProblem }: Prop
     }
     if (retries.current >= most) {
       retries.current = 0;
-      setIsRetrying(false);
+      setNotice(undefined);
       onProblem(problem);
       return;
     }
     retries.current += 1;
-    setIsRetrying(true);
+    setNotice(hadLoaded.current ? "The video stopped. Trying again…" : "Loading…");
     setTimeout(() => player.current?.load(), error ? RETRY_PAUSE : 0);
   }
 
@@ -86,7 +87,7 @@ export function Original({ id, position, playback, hasProblem, onProblem }: Prop
   }
 
   function resume(player: HTMLVideoElement) {
-    setIsRetrying(false);
+    setNotice(undefined);
     setHasPicture(player.videoWidth > 0);
     const { at, wasPlaying } = position.current;
     if (at > 0) {
@@ -121,9 +122,9 @@ export function Original({ id, position, playback, hasProblem, onProblem }: Prop
           }}
         />
       )}
-      {isRetrying && (
+      {notice && (
         <p className="message" role="status">
-          The video stopped. Trying again…
+          {notice}
         </p>
       )}
       {!hasProblem && !hasPicture && (

@@ -8,7 +8,7 @@ import { NoVideo } from "./NoVideo";
 import { OwnerBar } from "./OwnerBar";
 import { forgetOwned } from "./owned";
 import { Player } from "./Player";
-import { isSettled } from "./processing";
+import { isGone, isSettled } from "./processing";
 import { Tabs } from "./Tabs";
 import { useOwnerKey } from "./useOwnerKey";
 import { usePlayback } from "./usePlayback";
@@ -29,7 +29,7 @@ export function VideoPage({ id }: { id: string }) {
   }, [id, key, settle]);
   const { last: video, problem, status, failures, wake } = usePolling(ask, PERIOD, isSettled);
   const count = useCallback(() => showAnalytics(id), [id]);
-  const { last: analytics } = usePolling(count, PERIOD_OF_COUNTS);
+  const { last: analytics } = usePolling(count, PERIOD_OF_COUNTS, isGone);
   const playback = usePlayback(id);
   const [isDeleted, setIsDeleted] = useState(false);
 

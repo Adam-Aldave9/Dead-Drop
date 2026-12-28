@@ -16,6 +16,8 @@ const SHORTEST = 10_000;
 const FAR_LONGER = 3;
 /** The same as in `reel put`. */
 const PATIENCE = 120_000;
+/** Two that get stuck on a slow connection would use up all of that time. */
+const FEWEST_TRIES = 5;
 const FIRST_PAUSE = 500;
 const LONGEST_PAUSE = 5_000;
 const TICK = 500;
@@ -57,6 +59,7 @@ export class Upload {
   /** How long the last full part took. */
   private lastTook: number | undefined;
   private lastProgress = performance.now();
+  /** Tries in a row. Parts that fail together count as one. */
   private failures = 0;
   private isPausing = false;
   /** A part that is sent again is no progress, or a server that loses all could go on forever. */
@@ -313,18 +316,26 @@ export class Upload {
       this.stop();
       return;
     }
-    if (performance.now() - this.lastProgress >= PATIENCE) {
+    this.change({ trouble: reason });
+    if (this.isPausing) return;
+    this.failures += 1;
+    if (this.hasTriedEnough()) {
       this.pause(reason);
       return;
     }
-    const pause = Math.min(FIRST_PAUSE * 2 ** this.failures, LONGEST_PAUSE);
-    this.failures += 1;
+    const pause = Math.min(FIRST_PAUSE * 2 ** (this.failures - 1), LONGEST_PAUSE);
     this.isPausing = true;
     window.setTimeout(() => {
       this.isPausing = false;
       this.wake();
     }, pause);
-    this.change({ trouble: reason });
+  }
+
+  private hasTriedEnough() {
+    // Not one full part has arrived yet, so more tries would not help either.
+    const isHopeless = this.progress.isTooSlow && this.lastTook === undefined;
+    const waited = performance.now() - this.lastProgress;
+    return waited >= PATIENCE && (isHopeless || this.failures >= FEWEST_TRIES);
   }
 
   private pause(reason: string) {

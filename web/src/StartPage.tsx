@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { showLimits } from "./api";
+import { type Answer, showLimits } from "./api";
 import { formatSize } from "./format";
 import { manageLinkTo } from "./owned";
 import { DropField } from "./upload/DropField";
@@ -15,19 +15,17 @@ import {
 } from "./upload/record";
 import { Upload } from "./upload/Upload";
 import { UploadPanel } from "./upload/UploadPanel";
+import { usePolling } from "./usePolling";
 import { YourUploads } from "./YourUploads";
 
+const PERIOD = 5_000;
+
 export function StartPage() {
-  const [largest, setLargest] = useState<number>();
+  const { last: limits } = usePolling(showLimits, PERIOD, isAnswered);
+  const largest = limits?.largest_file;
   const [upload, setUpload] = useState<Upload>();
   const [unfinished, setUnfinished] = useState(listRecords);
   const [problem, setProblem] = useState<string>();
-
-  useEffect(() => {
-    showLimits().then((answer) => {
-      if (answer.ok) setLargest(answer.body.largest_file);
-    });
-  }, []);
 
   // Its answer was lost when the page was closed, and the video may exist already.
   useEffect(() => {
@@ -115,6 +113,10 @@ export function StartPage() {
       <YourUploads />
     </>
   );
+}
+
+function isAnswered(answer: Answer<unknown>) {
+  return answer.ok;
 }
 
 function refuse({ name, size }: File, mediaType: string | undefined, largest = Infinity) {

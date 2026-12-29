@@ -34,6 +34,8 @@ export type VideoDetails = Video & {
 export type ProcessingStatus = {
   state: "not_started" | "running" | "done" | "failed" | "refused";
   newest_version: Version | null;
+  /** Every size that the video gets, ready or not. Missing from an older gateway. */
+  planned_qualities?: number[];
   jobs_done: number;
   jobs: number | null;
   problem: string | null;

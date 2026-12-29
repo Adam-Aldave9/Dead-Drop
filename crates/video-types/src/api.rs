@@ -83,6 +83,10 @@ pub struct ProcessingStatus {
     pub state: ProcessingState,
     /// What the master playlist shows. Empty until there is something to stream.
     pub newest_version: Option<PublishedVersion>,
+    /// Every size that the video gets, ready or not. Empty until the first job is done. A gateway
+    /// that runs an older version leaves it out.
+    #[serde(default)]
+    pub planned_qualities: BTreeSet<Quality>,
     pub jobs_done: u64,
     /// Empty until the first job is done, which plans all of these.
     pub jobs: Option<u64>,
@@ -323,6 +327,7 @@ impl ProcessingStatus {
         let not_started = Self {
             state: ProcessingState::NotStarted,
             newest_version: None,
+            planned_qualities: BTreeSet::new(),
             jobs_done: 0,
             jobs: None,
             problem: None,
@@ -358,6 +363,7 @@ impl ProcessingStatus {
                         ProcessingState::Running
                     },
                     newest_version: PublishedVersion::newest(planned),
+                    planned_qualities: planned.plan.renditions.keys().copied().collect(),
                     jobs_done: done,
                     jobs: Some(all),
                     problem,
@@ -411,6 +417,7 @@ mod tests {
                     qualities: BTreeSet::from([Quality::new(360)]),
                     has_sound: false,
                 }),
+                planned_qualities: BTreeSet::from([Quality::new(360), Quality::new(720)]),
                 jobs_done: 5,
                 jobs: Some(6),
                 problem: Some("no sound".into()),
@@ -426,6 +433,7 @@ mod tests {
             "processing": {
                 "state": "failed",
                 "newest_version": {"number": 4, "qualities": [360], "has_sound": false},
+                "planned_qualities": [360, 720],
                 "jobs_done": 5,
                 "jobs": 6,
                 "problem": "no sound",
@@ -447,6 +455,19 @@ mod tests {
         for (state, name) in states {
             assert_eq!(serde_json::to_value(state).unwrap(), name);
         }
+    }
+
+    #[test]
+    fn a_status_from_an_older_gateway_can_be_read() {
+        let json = json!({
+            "state": "running",
+            "newest_version": null,
+            "jobs_done": 1,
+            "jobs": 5,
+            "problem": null,
+        });
+        let status: ProcessingStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(status.planned_qualities, BTreeSet::new());
     }
 
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.

@@ -18,6 +18,12 @@ export function usePlayback(id: string) {
   const player = useRef<HTMLVideoElement>(null);
   const [stalls, setStalls] = useState(0);
   const [segment, setSegment] = useState<Segment>();
+  /** That of the stream on the screen, which can be older than the last segment. */
+  const [shownQuality, setShownQuality] = useState<number>();
+  /** The last segment that was reported, so that it does not count again after a change of source. */
+  const lastPlayed = useRef<number>(undefined);
+  /** Then the browser knows the format, whatever else goes wrong. */
+  const hasPlayedOriginal = useRef(false);
 
   const handlers = useMemo(() => {
     let lastWatched: number | undefined;
@@ -48,5 +54,15 @@ export function usePlayback(id: string) {
     };
   }, [id]);
 
-  return { player, handlers, stalls, segment, setSegment };
+  return {
+    player,
+    handlers,
+    stalls,
+    segment,
+    setSegment,
+    shownQuality,
+    setShownQuality,
+    lastPlayed,
+    hasPlayedOriginal,
+  };
 }

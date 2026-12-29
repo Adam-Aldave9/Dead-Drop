@@ -28,8 +28,8 @@ x-environment: &environment
   # The same on every node.
   VIDEO_METADATA_NODES: &metadata_nodes 1=node-1:9000,2=node-2:9000,3=node-3:9000
   VIDEO_CAPACITY: ${VIDEO_CAPACITY:-21474836480} # 20 GiB for each node
-  # 5 GiB, so that one video cannot fill the cluster.
-  VIDEO_MAX_FILE_SIZE: ${VIDEO_MAX_FILE_SIZE:-5368709120}
+  # 20 GiB. A file takes three times its size, so the largest one fills 60 of the 100 GiB.
+  VIDEO_MAX_FILE_SIZE: ${VIDEO_MAX_FILE_SIZE:-21474836480}
   # Outside of a demo, a lost node gets 10 minutes to return.
   VIDEO_DOWN_AFTER: ${VIDEO_DOWN_AFTER:-20}
   # `report` only logs the chunks that a node no longer needs, and `off` keeps them silently.

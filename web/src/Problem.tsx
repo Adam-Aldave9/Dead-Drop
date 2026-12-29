@@ -1,3 +1,6 @@
+/** `isFormat` says that the browser cannot play such a file at all. */
+export type PlaybackProblem = { reason: string; isFormat: boolean };
+
 type Props = { reason: string; onRetry: () => void };
 
 export function Problem({ reason, onRetry }: Props) {

@@ -43,16 +43,297 @@ p {
   color: var(--quiet);
 }
 
-video {
-  display: block;
+.player {
+  position: relative;
   width: 100%;
+  aspect-ratio: 16 / 9;
   max-height: 75vh;
   margin-bottom: 0.75rem;
+  container-type: inline-size;
+  outline: none;
+  background: black;
+  color: white;
+  color-scheme: dark;
+  --button: 2.5rem;
+}
+
+.player[hidden] {
+  display: none;
+}
+
+.player.idle:not(:has([aria-expanded="true"])) {
+  cursor: none;
+}
+
+.player video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.player .message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  margin: 0;
+  border: 0;
   background: black;
 }
 
-video[hidden] {
-  display: none;
+.player .note {
+  position: absolute;
+  inset: 0.75rem 1rem auto;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.25rem;
+  background: rgb(0 0 0 / 75%);
+}
+
+/* Long enough to read it. */
+.player .brief {
+  animation: disappear 0.3s 8s forwards;
+}
+
+@keyframes disappear {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.spinner {
+  position: absolute;
+  inset: 0;
+  width: 3rem;
+  height: 3rem;
+  margin: auto;
+  border: 0.25rem solid rgb(255 255 255 / 25%);
+  border-top-color: white;
+  border-radius: 50%;
+  pointer-events: none;
+  /* Not for a wait that nobody notices. */
+  opacity: 0;
+  animation:
+    turn 1s linear infinite,
+    appear 0s 0.4s forwards;
+}
+
+@keyframes turn {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes appear {
+  to {
+    opacity: 1;
+  }
+}
+
+.controls {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 2rem 0.5rem 0.25rem;
+  background: linear-gradient(transparent, rgb(0 0 0 / 80%));
+  transition: opacity 0.2s;
+}
+
+.idle .controls:not(:has(:focus-visible, [aria-expanded="true"])) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.controls .buttons {
+  display: flex;
+  align-items: center;
+}
+
+.controls button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: var(--button);
+  height: var(--button);
+  padding: 0;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.controls button:hover {
+  background: rgb(255 255 255 / 15%);
+}
+
+.controls :focus-visible {
+  outline: 2px solid white;
+  outline-offset: -2px;
+}
+
+.controls svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.controls .time {
+  margin-inline: 0.5rem auto;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.quality {
+  position: relative;
+}
+
+.controls .quality > button {
+  display: flex;
+  gap: 0.375rem;
+  align-items: center;
+  padding-inline: 0.625rem;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.quality .coming {
+  opacity: 0.6;
+}
+
+.quality [role="menu"] {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.25rem);
+  z-index: 1;
+  display: grid;
+  min-width: 13rem;
+  padding: 0.25rem;
+  border-radius: 0.5rem;
+  background: rgb(20 20 20 / 95%);
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 50%);
+}
+
+.quality [role="menuitemradio"] {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding-inline: 0.5rem;
+  font-size: 0.875rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.quality [role="menuitemradio"] span {
+  margin-inline-start: auto;
+  padding-inline-start: 1rem;
+  color: rgb(255 255 255 / 70%);
+  font-size: 0.8125rem;
+}
+
+.quality [role="menuitemradio"] svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.quality [aria-checked="false"] svg {
+  visibility: hidden;
+}
+
+.quality [aria-disabled="true"] {
+  color: rgb(255 255 255 / 45%);
+  cursor: default;
+}
+
+.controls input {
+  display: block;
+  width: 100%;
+  height: 1.25rem;
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.controls .volume {
+  width: 5rem;
+}
+
+.controls ::-webkit-slider-runnable-track {
+  height: 0.25rem;
+  border-radius: 0.125rem;
+  background: var(--track, rgb(255 255 255 / 40%));
+}
+
+.controls ::-moz-range-track {
+  height: 0.25rem;
+  border-radius: 0.125rem;
+  background: var(--track, rgb(255 255 255 / 40%));
+}
+
+.controls ::-webkit-slider-thumb {
+  width: 0.875rem;
+  height: 0.875rem;
+  margin-top: -0.3125rem;
+  border-radius: 50%;
+  appearance: none;
+  background: white;
+}
+
+.controls ::-moz-range-thumb {
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 0;
+  border-radius: 50%;
+  background: white;
+}
+
+.seek {
+  position: relative;
+  padding-inline: 0.5rem;
+  --track: linear-gradient(
+    to right,
+    var(--reads) var(--played),
+    rgb(255 255 255 / 50%) var(--played) var(--loaded),
+    rgb(255 255 255 / 25%) var(--loaded)
+  );
+}
+
+.seek output {
+  position: absolute;
+  bottom: 100%;
+  left: clamp(2rem, var(--played), 100% - 2rem);
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.25rem;
+  background: rgb(0 0 0 / 75%);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  translate: -50%;
+}
+
+@container (width < 30rem) {
+  .controls .volume {
+    display: none;
+  }
+}
+
+/* The times of a long video would not fit beside the quality. */
+@container (width < 25rem) {
+  .controls .time span {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .player {
+    --button: 2.75rem;
+  }
 }
 
 progress {

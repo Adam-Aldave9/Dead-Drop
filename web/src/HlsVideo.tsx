@@ -1,10 +1,10 @@
 import type Hls from "hls.js";
-import type { FragLoadedData, LoadPolicy, RetryConfig } from "hls.js";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import type { FragLoadedData, Level, LoadPolicy, RetryConfig } from "hls.js";
+import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 
 import { masterUrl, NODE_HEADER, SESSION, SESSION_HEADER } from "./api";
 import { notePosition, type Position } from "./position";
-import { Problem } from "./Problem";
+import type { PlaybackProblem } from "./Problem";
 import { reportPlayback } from "./reportPlayback";
 import type { Playback, Segment } from "./usePlayback";
 
@@ -13,6 +13,8 @@ const BUFFER_SECONDS = 12;
 /** Picture and sound share one count: 10 seconds if both fail, and up to 30 if only one does. */
 const MOST_RETRIES = 20;
 const MOST_RETRIES_OF_THE_FIRST_REQUEST = 10;
+/** So many segments in a row may be cut off halfway before a chosen quality is given up. */
+const MOST_CUT_OFF = 2;
 
 const SETTINGS = {
   // hls.js treats the first as a minimum, and may hold minutes without the second.
@@ -35,52 +37,89 @@ type Props = {
   id: string;
   /** Another number loads the video again and carries on at the same position. */
   version: number;
+  /** Another one changes the size while the video goes on. */
+  quality: number | "auto";
   position: RefObject<Position>;
   playback: Playback;
+  /** Then nothing is played until it is solved. */
+  hasProblem: boolean;
+  onProblem: (problem: PlaybackProblem) => void;
+  /** Called when the chosen quality is too much for the connection. */
+  onQualityFailed: () => void;
   /** Called whenever the server does not send something, even if the player tries again. */
   onTrouble: () => void;
 };
 
-export function HlsVideo({ id, version, position, playback, onTrouble }: Props) {
-  const { player: video, handlers, setSegment } = playback;
-  const [problem, setProblem] = useState<string>();
-  const lastPlayed = useRef<number>(undefined);
+/** Plays the stream. It shows nothing itself. */
+export function HlsVideo(props: Props) {
+  const { id, version, quality, position, playback, hasProblem, onTrouble } = props;
+  const { player: video, setSegment, setShownQuality, lastPlayed } = playback;
+  const stream = useRef<Hls>(undefined);
+  const giveUp = useEffectEvent((reason: string) => props.onProblem({ reason, isFormat: false }));
+  const giveUpQuality = useEffectEvent(props.onQualityFailed);
+  const getQuality = useEffectEvent(() => quality);
 
   useEffect(() => {
     const player = video.current;
-    if (!player || problem) return;
+    if (!player || hasProblem) return;
 
     let hls: Hls | undefined;
     let report: ReturnType<typeof reportPlayback> | undefined;
     let isGone = false;
+    let cutOff = 0;
 
     async function start(player: HTMLVideoElement) {
       const { default: HlsJs } = await import("hls.js");
       if (isGone) return;
       if (!HlsJs.isSupported()) {
-        setProblem("This browser cannot play this video.");
+        giveUp("This browser cannot play this video.");
         return;
       }
-      const { at, wasPlaying } = position.current;
+      const { at } = position.current;
       hls = new HlsJs({ ...SETTINGS, startPosition: at });
+      stream.current = hls;
       report = reportPlayback({ id, hls, player, startsAt: at, lastPlayed });
       hls.on(HlsJs.Events.FRAG_CHANGED, (_, { frag }) => report?.show(frag.sn));
       hls.on(HlsJs.Events.FRAG_LOADED, (_, loaded) => {
         const segment = hls && describeSegment(hls, loaded);
-        if (segment) setSegment(segment);
+        if (!segment) return;
+        cutOff = 0;
+        setSegment(segment);
       });
-      hls.on(HlsJs.Events.MANIFEST_PARSED, () => {
+      hls.on(HlsJs.Events.LEVEL_SWITCHED, (_, { level }) => {
+        const shown = hls?.levels[level];
+        if (!shown) return;
+        setShownQuality(qualityOf(shown));
+        // A paused browser keeps the old picture until it has to look for one.
+        const isOld = qualityOf(shown) !== Math.min(player.videoWidth, player.videoHeight);
+        if (player.paused && isOld) player.currentTime = player.currentTime;
+      });
+      hls.on(HlsJs.Events.MANIFEST_PARSED, (_, { levels }) => {
+        const chosen = findLevel(levels, getQuality());
+        if (hls && chosen >= 0) hls.loadLevel = chosen;
         // The browser may refuse. The person can then press play.
-        if (wasPlaying) player.play().catch(() => undefined);
+        if (position.current.wasPlaying) player.play().catch(() => undefined);
       });
       hls.on(HlsJs.Events.FRAG_BUFFERED, () => {
         // hls.js would avoid a size for the rest of the video once a single segment of it failed.
         for (const level of hls?.levels ?? []) level.fragmentError = 0;
       });
-      hls.on(HlsJs.Events.ERROR, (_, { fatal, type }) => {
+      hls.on(HlsJs.Events.ERROR, (_, { details, fatal, frag, type }) => {
         if (type === HlsJs.ErrorTypes.NETWORK_ERROR) onTrouble();
-        if (!fatal) return;
-        setProblem(
+        if (!fatal) {
+          if (!hls || getQuality() === "auto") return;
+          const hadBegun = frag?.type === "main" && frag.stats.loading.first > 0;
+          if (hadBegun && details === HlsJs.ErrorDetails.FRAG_LOAD_TIMEOUT) cutOff += 1;
+          // After its last retry, hls.js itself goes back to choosing the size.
+          if (cutOff >= MOST_CUT_OFF || hls.autoLevelEnabled) {
+            cutOff = 0;
+            // At once, because the next try follows right away.
+            hls.loadLevel = -1;
+            giveUpQuality();
+          }
+          return;
+        }
+        giveUp(
           type === HlsJs.ErrorTypes.NETWORK_ERROR
             ? "The server stopped sending this video."
             : "This browser cannot play this video.",
@@ -91,7 +130,7 @@ export function HlsVideo({ id, version, position, playback, onTrouble }: Props) 
     }
     start(player).catch(() => {
       if (isGone) return;
-      setProblem("The server cannot be reached.");
+      giveUp("The server cannot be reached.");
       onTrouble();
     });
 
@@ -100,15 +139,49 @@ export function HlsVideo({ id, version, position, playback, onTrouble }: Props) 
       notePosition(position, player);
       report?.stop();
       hls?.destroy();
+      stream.current = undefined;
     };
-  }, [id, version, position, video, setSegment, onTrouble, problem]);
+  }, [id, version, position, video, setSegment, setShownQuality, lastPlayed, onTrouble, hasProblem]);
 
-  return (
-    <>
-      {problem && <Problem reason={problem} onRetry={() => setProblem(undefined)} />}
-      <video ref={video} controls hidden={problem !== undefined} {...handlers} />
-    </>
+  useEffect(() => {
+    if (stream.current && video.current) switchTo(stream.current, quality, video.current);
+  }, [quality, video]);
+
+  useEffect(
+    () => () => {
+      setSegment(undefined);
+      setShownQuality(undefined);
+    },
+    [setSegment, setShownQuality],
   );
+
+  return null;
+}
+
+function switchTo(hls: Hls, quality: number | "auto", { paused }: HTMLVideoElement) {
+  const level = findLevel(hls.levels, quality);
+  if (quality === "auto") {
+    hls.loadLevel = -1;
+  } else if (level >= 0) {
+    const isShown = hls.currentLevel === level && hls.loadLevel === level;
+    if (isShown) {
+      // Keeps what is loaded, and only stops hls.js from changing the size.
+      hls.loadLevel = level;
+    } else if (paused) {
+      hls.currentLevel = level;
+    } else {
+      hls.nextLevel = level;
+    }
+  }
+}
+
+/** -1 if there is none, such as for `auto` or before the playlist has arrived. */
+function findLevel(levels: Level[], quality: number | "auto") {
+  return levels.findIndex((level) => qualityOf(level) === quality);
+}
+
+function qualityOf({ width, height }: Level) {
+  return Math.min(width, height);
 }
 
 /** `undefined` for the sound, which often comes from another node. */
@@ -120,7 +193,7 @@ function describeSegment(hls: Hls, { frag, networkDetails }: FragLoadedData): Se
   performance.clearResourceTimings();
   const isCached = request instanceof PerformanceResourceTiming && request.transferSize === 0;
   const node = (networkDetails as XMLHttpRequest).getResponseHeader(NODE_HEADER) ?? undefined;
-  return { node: isCached ? undefined : node, quality: Math.min(level.width, level.height) };
+  return { node: isCached ? undefined : node, quality: qualityOf(level) };
 }
 
 function retryUpTo(maxNumRetry: number): LoadPolicy {

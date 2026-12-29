@@ -429,6 +429,11 @@ impl Viewer {
     async fn newest_version(&self, id: VideoId) -> Option<PublishedVersion> {
         self.details(id).await.processing.unwrap().newest_version
     }
+
+    async fn planned_qualities(&self, id: VideoId) -> BTreeSet<Quality> {
+        let status = self.details(id).await.processing.unwrap();
+        status.planned_qualities
+    }
 }
 
 fn with_gateway<F: Future<Output = ()> + 'static>(
@@ -639,7 +644,10 @@ fn a_video_tells_how_far_it_is() {
 
         let video = library.upload("talk", true);
         assert_eq!(viewer.progress(video).await, (Running, 0, None, None));
+        assert_eq!(viewer.planned_qualities(video).await, BTreeSet::new());
         library.finish(is_first);
+        let both = BTreeSet::from([SMALL, LARGE]);
+        assert_eq!(viewer.planned_qualities(video).await, both);
         library.finish(is_small);
         assert_eq!(viewer.progress(video).await, (Running, 2, Some(5), None));
         assert_eq!(viewer.newest_version(video).await, None);
@@ -650,6 +658,7 @@ fn a_video_tells_how_far_it_is() {
         assert_eq!(viewer.progress(video).await, expected);
         let first = version(1, &[SMALL], false);
         assert_eq!(viewer.newest_version(video).await, Some(first));
+        assert_eq!(viewer.planned_qualities(video).await, both);
 
         library.finish(is_large);
         assert_eq!(viewer.progress(video).await, (Failed, 4, Some(5), reason));

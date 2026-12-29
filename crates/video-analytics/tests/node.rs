@@ -514,7 +514,8 @@ fn a_full_hot_list_costs_one_question_in_each_window_and_frees_its_places() {
 #[test]
 fn another_node_gets_the_same_answers_or_none() {
     let mut world = World::new(Thresholds::default());
-    world.run(150);
+    // Every 5 seconds there are new events. After 3 more they have arrived and are saved.
+    world.run(151);
     let videos = || vec![NOBODY_WATCHES, VIDEO];
     let viewers = world.ask(async move |node| node.viewers(videos()).await);
     assert_eq!(viewers.unwrap(), Some(vec![0, 3]));
@@ -537,6 +538,7 @@ fn another_node_gets_the_same_answers_or_none() {
     let positions = events.iter().map(|event| event.number.position.get());
     assert!(positions.eq(0..events.len() as u64));
 
+    world.run(1);
     world.log.stop();
     world.restart();
     let viewers = world.ask(async move |node| node.viewers(videos()).await);

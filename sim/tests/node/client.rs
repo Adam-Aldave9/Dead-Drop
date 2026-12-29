@@ -92,6 +92,10 @@ pub fn original(id: VideoId) -> String {
     format!("/v1/videos/{id}/original")
 }
 
+pub fn download(id: VideoId) -> String {
+    format!("/v1/videos/{id}/download")
+}
+
 impl Client {
     pub fn new() -> Self {
         Self::of(GATEWAY)

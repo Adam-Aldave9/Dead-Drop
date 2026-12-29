@@ -97,7 +97,8 @@ export function StartPage() {
           </p>
         )}
         <p className="quiet">
-          Anyone with the link can watch. Nobody can find the video without it.
+          Anyone with the link can watch and download the video. Nobody can find it without the
+          link.
         </p>
       </section>
       {!upload && (

@@ -6,7 +6,10 @@ use axum::{
     extract::{Path, State, rejection::PathRejection},
     http::{
         HeaderMap, Method, StatusCode,
-        header::{ACCEPT_RANGES, CONTENT_RANGE, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+        header::{
+            ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_RANGE, CONTENT_TYPE, ETAG,
+            X_CONTENT_TYPE_OPTIONS,
+        },
     },
     response::{IntoResponse, Response},
 };
@@ -16,7 +19,14 @@ use video_types::{
     api::{ProcessingStatus, VideoDetails, VideoInfo, VideoList},
 };
 
-use crate::{Gateway, error::ApiError, owner, playback::Playback, range};
+use crate::{
+    Gateway,
+    attachment::{attachment, without_parameters},
+    error::ApiError,
+    owner,
+    playback::Playback,
+    range,
+};
 
 const VIDEO_TYPES: [&str; 9] = [
     "video/mp2t",
@@ -71,8 +81,41 @@ pub(crate) async fn original(
 ) -> Result<Response, ApiError> {
     let Path(id) = path?;
     let video = gateway.video(id).await?;
+    file(gateway, video, &method, &headers, None)
+}
+
+/// The original as a file with a name. It has a version, because a browser starts over after a
+/// break if it cannot tell that the file is still the same.
+pub(crate) async fn download(
+    State(gateway): State<Gateway>,
+    path: Result<Path<VideoId>, PathRejection>,
+    method: Method,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Path(id) = path?;
+    let video = gateway.video(id).await?;
+    let name = attachment(&video.title, &video.media_type);
+    let version = format!("\"{}\"", video.original.id());
+    let answer = file(gateway, video, &method, &headers, Some(&version))?;
+    let more = [
+        (CONTENT_DISPOSITION, name),
+        (ETAG, version),
+        // Because of the version, a browser would otherwise keep a second copy.
+        (CACHE_CONTROL, "no-store".to_owned()),
+    ];
+    Ok((more, answer).into_response())
+}
+
+fn file(
+    gateway: Gateway,
+    video: Arc<Video>,
+    method: &Method,
+    headers: &HeaderMap,
+    version: Option<&str>,
+) -> Result<Response, ApiError> {
     let size = video.original.size();
-    let (status, bytes, content_range) = match range::requested(&method, &headers, size)? {
+    let requested = range::requested(method, headers, size, version)?;
+    let (status, bytes, content_range) = match requested {
         None => (StatusCode::OK, 0..size, None),
         Some(bytes) => {
             let value = format!("bytes {}-{}/{size}", bytes.start, bytes.end - 1);
@@ -175,9 +218,9 @@ impl Gateway {
 
 /// The client chose the type, and a browser would run a script in a file sent as HTML.
 fn safe_type(claimed: &str) -> &'static str {
-    let (claimed, _parameters) = claimed.split_once(';').unwrap_or((claimed, ""));
+    let claimed = without_parameters(claimed);
     VIDEO_TYPES
         .into_iter()
-        .find(|known| known.eq_ignore_ascii_case(claimed.trim()))
+        .find(|known| known.eq_ignore_ascii_case(claimed))
         .unwrap_or("application/octet-stream")
 }

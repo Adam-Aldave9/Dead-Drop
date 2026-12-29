@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { Analytics } from "./Analytics";
-import { showAnalytics, showVideo, type VideoAnalytics } from "./api";
+import { downloadUrl, showAnalytics, showVideo, type VideoAnalytics } from "./api";
 import { CopyLink, LinkField } from "./CopyLink";
 import { Details } from "./Details";
-import { formatDate, formatNumber, formatViews } from "./format";
+import { formatDate, formatNumber, formatSize, formatViews } from "./format";
+import { Icon } from "./Icons";
 import { Manage } from "./Manage";
 import { NoVideo } from "./NoVideo";
 import { forgetOwned, linkTo, manageLinkTo } from "./owned";
@@ -74,13 +75,19 @@ export function VideoPage({ id }: { id: string }) {
           <h1>{video.title}</h1>
           <p className="quiet">
             {[
-              ...(ownerKey ? ["Anyone with the link can watch"] : []),
+              ...(ownerKey ? ["Anyone with the link can watch and download"] : []),
               ...describeCounts(analytics),
               formatDate(video.created_at),
             ].join(" · ")}
           </p>
         </div>
-        {ownerKey && <CopyLink label="Copy link" link={linkTo(id)} icon="link" />}
+        <div className="share">
+          {ownerKey && <CopyLink label="Copy link" link={linkTo(id)} icon="link" />}
+          <a className="button" href={downloadUrl(id)} download>
+            <Icon name="download" />
+            Download <span className="quiet">{formatSize(video.size)}</span>
+          </a>
+        </div>
       </div>
       {isWrong && (
         <p className="notice" role="alert">

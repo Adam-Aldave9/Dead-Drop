@@ -71,6 +71,7 @@ async fn both_ports_take_uploads_and_play_videos() {
             ("/v1/limits", 200),
             (&*video, 200),
             (&format!("{video}/original"), 200),
+            (&format!("{video}/download"), 200),
             (&format!("{video}/master.m3u8"), 200),
             (&format!("{video}/hls/1/360p.m3u8"), 200),
             (&format!("{video}/hls/1/360p/0.m4s"), 200),

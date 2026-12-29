@@ -6,6 +6,7 @@
 )]
 
 mod analytics;
+mod downloads;
 mod library;
 mod limits;
 mod ports;

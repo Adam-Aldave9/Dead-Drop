@@ -41,6 +41,11 @@ fn lost() -> ChunkId {
     ChunkId::of(b"lost")
 }
 
+/// The file of every video.
+pub fn original() -> Object {
+    Object::new(4, 4, vec![ChunkId::of(b"original")]).unwrap()
+}
+
 fn processing() -> Processing {
     let number = |number| NonZeroU32::new(number).unwrap();
     let small = Quality::new(360);
@@ -109,7 +114,7 @@ impl Metadata for Library {
                 title: "talk".into(),
                 media_type: "video/mp4".into(),
                 created_at: Timestamp::from_millis(0),
-                original: Object::new(1, 1, vec![ChunkId::of(b"original")]).unwrap(),
+                original: original(),
                 owner: (id == TALK).then(|| OwnerHash::of(&KEY)),
             };
             Ok((id != UNKNOWN).then(|| Arc::new(video)))

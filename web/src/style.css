@@ -445,10 +445,20 @@ progress {
   margin-block: 1rem 0.75rem;
 }
 
-.heading > div,
+.heading > div:first-child,
 .manage section > div {
   flex: 1 1 18rem;
   min-width: 0;
+}
+
+.share {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.share:has(.link) {
+  flex: 1 1 18rem;
 }
 
 .heading p,
@@ -520,11 +530,17 @@ progress {
   cursor: default;
 }
 
-.heading button {
+.heading button,
+.heading .button {
+  box-sizing: border-box;
   display: inline-flex;
   gap: 0.5rem;
   align-items: center;
   justify-content: center;
+  text-decoration: none;
+}
+
+.heading button {
   /* "Copied" is shorter, and must not move anything. */
   min-width: 8rem;
   border-color: transparent;

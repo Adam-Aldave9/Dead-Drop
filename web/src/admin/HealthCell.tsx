@@ -10,7 +10,7 @@ const HEALTH = {
 export function HealthCell({ health }: { health: Health }) {
   const { mark, text } = HEALTH[health];
   return (
-    <td className={health}>
+    <td className={`health ${health}`}>
       <span aria-hidden="true">{mark}</span> {text}
     </td>
   );

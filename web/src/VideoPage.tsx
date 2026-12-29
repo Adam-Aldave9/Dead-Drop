@@ -4,7 +4,7 @@ import { Analytics } from "./Analytics";
 import { showAnalytics, showVideo, type VideoAnalytics } from "./api";
 import { CopyLink, LinkField } from "./CopyLink";
 import { Details } from "./Details";
-import { formatDate, formatNumber } from "./format";
+import { formatDate, formatNumber, formatViews } from "./format";
 import { Manage } from "./Manage";
 import { NoVideo } from "./NoVideo";
 import { forgetOwned, linkTo, manageLinkTo } from "./owned";
@@ -19,8 +19,6 @@ import { usePolling } from "./usePolling";
 const PERIOD = 2_000;
 /** The server counts anew only every 10 seconds. */
 const PERIOD_OF_COUNTS = 10_000;
-/** One alone can be a request that a dying node took with it. */
-const FAILURES_TO_MENTION = 2;
 
 export function VideoPage({ id }: { id: string }) {
   const { key, isKept, isWrong, settle } = useOwnerKey(id);
@@ -29,11 +27,12 @@ export function VideoPage({ id }: { id: string }) {
     if (key && answer.ok) settle(key, answer.body);
     return answer;
   }, [id, key, settle]);
-  const { last: video, problem, status, failures, wake } = usePolling(ask, PERIOD, isSettled);
+  const { last: video, problem, status, isFailing, wake } = usePolling(ask, PERIOD, isSettled);
   const count = useCallback(() => showAnalytics(id), [id]);
   const { last: analytics } = usePolling(count, PERIOD_OF_COUNTS, isGone);
   const playback = usePlayback(id);
   const [isDeleted, setIsDeleted] = useState(false);
+  const [tab, setTab] = useState("Analytics");
 
   useEffect(() => {
     if (video) document.title = video.title;
@@ -65,7 +64,7 @@ export function VideoPage({ id }: { id: string }) {
         retry={ownerKey && <RetryButton id={id} ownerKey={ownerKey} onRetry={wake} />}
         onTrouble={wake}
       />
-      {failures >= FAILURES_TO_MENTION && (
+      {isFailing && (
         <p className="notice" role="status">
           {problem} Trying again…
         </p>
@@ -98,6 +97,8 @@ export function VideoPage({ id }: { id: string }) {
       )}
       <Tabs
         label="About this video"
+        open={tab}
+        onOpen={setTab}
         tabs={[
           { name: "Analytics", content: <Analytics analytics={analytics} /> },
           { name: "Details", content: <Details video={video} playback={playback} /> },
@@ -127,6 +128,6 @@ export function VideoPage({ id }: { id: string }) {
 function describeCounts(analytics: VideoAnalytics | undefined) {
   if (!analytics) return [];
   const { views, viewers } = analytics;
-  const all = views === 1 ? "1 view" : `${formatNumber(views)} views`;
+  const all = formatViews(views);
   return viewers === null ? [all] : [all, `${formatNumber(viewers)} watching now`];
 }

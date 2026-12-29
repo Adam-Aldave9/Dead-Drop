@@ -5,15 +5,17 @@ import type { Answer } from "./api";
 /** A node can be a moment behind, and give an old answer right after a change. */
 const AWAKE_AT_LEAST = 10_000;
 
-type Polled<T> = {
+export type Polled<T> = {
   /** The last good answer, even if a later request failed. */
   last?: T;
+  /** When it came. */
+  answeredAt?: number;
   /** Why the newest request failed. */
   problem?: string;
   /** That of the newest request, if it failed and a server answered. */
   status?: number;
-  /** How many requests in a row have failed. */
-  failures: number;
+  /** Two or more in a row failed. One alone can be a request that a dying node took with it. */
+  isFailing: boolean;
 };
 
 /**
@@ -26,7 +28,7 @@ export function usePolling<T>(
   period: number,
   isFinal?: (answer: Answer<T>) => boolean,
 ) {
-  const [polled, setPolled] = useState<Polled<T>>({ failures: 0 });
+  const [polled, setPolled] = useState<Polled<T>>({ isFailing: false });
   const [round, setRound] = useState(0);
   const isAsleep = useRef(false);
   const awakeUntil = useRef(0);
@@ -41,10 +43,17 @@ export function usePolling<T>(
       if (stopped) {
         return;
       }
-      setPolled(({ last, failures }) =>
+      const now = Date.now();
+      setPolled(({ last, answeredAt, problem }) =>
         answer.ok
-          ? { last: answer.body, failures: 0 }
-          : { last, problem: answer.reason, status: answer.status, failures: failures + 1 },
+          ? { last: answer.body, answeredAt: now, isFailing: false }
+          : {
+              last,
+              answeredAt,
+              problem: answer.reason,
+              status: answer.status,
+              isFailing: problem !== undefined,
+            },
       );
       if (isFinal?.(answer) && performance.now() >= awakeUntil.current) {
         isAsleep.current = true;

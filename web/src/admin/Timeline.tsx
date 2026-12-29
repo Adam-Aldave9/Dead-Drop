@@ -1,43 +1,43 @@
 import type { Video } from "../api";
 import { formatMoment, formatNumber } from "../format";
-import { usePolling } from "../usePolling";
-import { type ClusterEvent, type Outbox, showTimeline } from "./api";
+import type { Polled } from "../usePolling";
+import type { ClusterEvent, Timeline as Events } from "./api";
+import { isAnalyticsAway } from "./faults";
 import { VideoTitle } from "./VideoTitle";
 
-const PERIOD = 5_000;
 const MOST_ROWS = 10;
-/** Events also wait for a second or two while Kafka works. */
-const LONGEST_USUAL_WAIT = 5_000;
 
 type Props = {
-  outbox: Outbox | null | undefined;
+  timeline: Polled<Events>;
+  /** How many events were lost while Kafka was away. */
+  dropped: number;
   /** `undefined` while it loads. */
   library: Video[] | undefined;
 };
 
-export function Timeline({ outbox, library }: Props) {
-  const { last, problem } = usePolling(showTimeline, PERIOD);
-  const events = problem ? undefined : last?.events;
-  const isKafkaAway = (outbox?.oldest_millis_ago ?? 0) > LONGEST_USUAL_WAIT;
-  const dropped = outbox?.dropped ?? 0;
+export function Timeline({ timeline, dropped, library }: Props) {
+  const { last, problem, isFailing } = timeline;
+  if (isAnalyticsAway(timeline)) {
+    return <p>Only the analytics node knows the events, and it does not answer.</p>;
+  }
+  if (!last) {
+    return <p>{problem ? `${problem} Trying again…` : "Loading…"}</p>;
+  }
   return (
     <>
-      {isKafkaAway && (
-        <p role="status" className="note">
-          Kafka is away, so new events show up later. Uploads, playback and repair go on.
-        </p>
-      )}
-      {events && events.length > 0 && (
-        <div className="table">
-          <table>
+      {last.events.length === 0 ? (
+        <p>Nothing has happened yet.</p>
+      ) : (
+        <div className={isFailing ? "table outdated" : "table"}>
+          <table className="events">
             <thead>
               <tr>
                 <th>Time</th>
-                <th>Latest events</th>
+                <th>Event</th>
               </tr>
             </thead>
             <tbody>
-              {events
+              {last.events
                 .slice(-MOST_ROWS)
                 .reverse()
                 .map(({ at, change }, index) => (
@@ -52,10 +52,8 @@ export function Timeline({ outbox, library }: Props) {
           </table>
         </div>
       )}
-      {events && dropped > 0 && (
-        <p className="note">
-          These events have a gap. Lost while Kafka was away: {formatNumber(dropped)}.
-        </p>
+      {dropped > 0 && (
+        <p>These events have a gap. Lost while Kafka was away: {formatNumber(dropped)}.</p>
       )}
     </>
   );

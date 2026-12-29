@@ -1,9 +1,6 @@
-import { formatAge, formatNumber } from "../format";
+import { formatAge, formatId, formatNumber } from "../format";
 import type { WorkerJob, WorkerStatus, WorkerTask } from "./api";
 import { HealthCell } from "./HealthCell";
-
-/** Enough of an ID to tell workers apart. */
-const SHORT = 8;
 
 type Props = { workers: WorkerStatus[]; areOutdated: boolean };
 
@@ -27,14 +24,19 @@ export function Workers({ workers, areOutdated }: Props) {
           {workers.map((worker) => (
             <tr key={worker.id}>
               <th scope="row" title={worker.id}>
-                {worker.id.slice(0, SHORT)}
+                {formatId(worker.id)}
               </th>
               <HealthCell health={worker.health} />
-              <td className="number">{formatAge(worker.millis_ago)}</td>
-              <td className={worker.health === "responding" ? undefined : "outdated"}>
+              <td className="number" data-label="Last heard">
+                {formatAge(worker.millis_ago)}
+              </td>
+              <td
+                className={worker.health === "responding" ? "work" : "work outdated"}
+                data-label="Working on"
+              >
                 <Jobs jobs={worker.jobs} />
               </td>
-              <td>{worker.tool}</td>
+              <td data-label="Tools">{worker.tool}</td>
             </tr>
           ))}
         </tbody>

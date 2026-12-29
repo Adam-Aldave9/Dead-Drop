@@ -71,6 +71,9 @@ export type ClusterEvent =
   | { video_hot: { video: string } }
   | { video_cool: { video: string } };
 
+/** `Timeline` in `crates/video-types/src/api.rs`. The oldest event comes first. */
+export type Timeline = { events: { at: number; change: ClusterEvent }[] };
+
 export function listVideos() {
   return get<{ videos: Video[] }>("/v1/videos");
 }
@@ -84,7 +87,6 @@ export function showViewers() {
   return get<{ viewers: Record<string, number> }>("/v1/cluster/viewers");
 }
 
-/** The oldest event comes first. */
 export function showTimeline() {
-  return get<{ events: { at: number; change: ClusterEvent }[] }>("/v1/cluster/events");
+  return get<Timeline>("/v1/cluster/events");
 }

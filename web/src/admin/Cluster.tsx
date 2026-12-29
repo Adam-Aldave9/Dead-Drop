@@ -1,85 +1,92 @@
 import type { Video } from "../api";
 import { formatAge, formatNumber, formatSize, formatTime } from "../format";
-import { usePolling } from "../usePolling";
-import { type ClusterStatus, type NodeStatus, showCluster } from "./api";
+import type { Polled } from "../usePolling";
+import type { ClusterStatus, NodeStatus, Timeline as Events } from "./api";
 import { HealthCell } from "./HealthCell";
 import { HotVideos } from "./HotVideos";
 import { Timeline } from "./Timeline";
 import { Workers } from "./Workers";
 
-const PERIOD = 1_000;
-
 type Props = {
+  cluster: Polled<ClusterStatus>;
+  timeline: Polled<Events>;
   /** `undefined` while it loads. */
   library: Video[] | undefined;
 };
 
-export function Cluster({ library }: Props) {
-  const { last: status, problem } = usePolling(showCluster, PERIOD);
-
+export function Cluster({ cluster, timeline, library }: Props) {
+  const { last: status, problem, isFailing } = cluster;
+  if (!status) {
+    return <p>{problem ? `${problem} Trying again…` : "Loading…"}</p>;
+  }
+  const { leader, workers, hot_videos: hotVideos, outbox } = status;
+  const isUnknown = leader === null && <p>Only a leader knows this, and there is none.</p>;
   return (
-    <section aria-labelledby="cluster">
-      <h2 id="cluster">Cluster</h2>
-      <p role="status">{summary(status, problem)}</p>
-      {status && status.missing.lost > 0 && (
-        <p role="alert" className="alert">
-          <span aria-hidden="true">✕</span> Some videos cannot be played in full. Missing copies that
-          no other node can supply: {formatNumber(status.missing.lost)}.
-        </p>
+    <>
+      <section aria-labelledby="nodes">
+        <h2 id="nodes">Nodes</h2>
+        <p>{describeMap(status)}</p>
+        {status.nodes.length > 0 && <Nodes status={status} areOutdated={isFailing} />}
+      </section>
+      {workers && (
+        <section aria-labelledby="workers">
+          <h2 id="workers">Workers</h2>
+          {isUnknown || <Workers workers={workers} areOutdated={isFailing} />}
+        </section>
       )}
-      {status && status.nodes.length > 0 && (
-        <div className={problem ? "table outdated" : "table"}>
-          <table>
-            <thead>
-              <tr>
-                <th>Node</th>
-                <th>State</th>
-                <th>Address</th>
-                <th className="number">Last check-in</th>
-                <th className="number">Chunks</th>
-                <th className="number">Stored</th>
-                <th className="number">Missing</th>
-                <th className="number">Clock</th>
-                <th>Reads in 10 seconds</th>
-              </tr>
-            </thead>
-            <tbody>
-              {status.nodes.map((node) => (
-                <NodeRow key={node.id} node={node} status={status} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {status?.hot_videos && status.leader !== null && (
-        <HotVideos
-          hotVideos={status.hot_videos}
-          library={library}
-          areOutdated={problem !== undefined}
-        />
-      )}
-      {status?.workers && status.leader !== null && (
-        <Workers workers={status.workers} areOutdated={problem !== undefined} />
-      )}
-      <Timeline outbox={status?.outbox} library={library} />
-    </section>
+      <div className="pair">
+        <section aria-labelledby="events">
+          <h2 id="events">Latest events</h2>
+          <Timeline timeline={timeline} dropped={outbox?.dropped ?? 0} library={library} />
+        </section>
+        {hotVideos && (
+          <section aria-labelledby="hot">
+            <h2 id="hot">Hot videos</h2>
+            {isUnknown || (
+              <HotVideos hotVideos={hotVideos} library={library} areOutdated={isFailing} />
+            )}
+          </section>
+        )}
+      </div>
+    </>
   );
 }
 
-function summary(status: ClusterStatus | undefined, problem: string | undefined) {
-  if (problem) {
-    return status ? `${problem} This is the last answer.` : problem;
+function describeMap({ epoch, leader, nodes }: ClusterStatus) {
+  const map = `Cluster map ${epoch}.`;
+  if (nodes.length === 0) {
+    return `${map} No node is on it.`;
   }
-  if (!status) {
-    return "Loading…";
-  }
-  const map = `Cluster map ${status.epoch}`;
-  if (status.nodes.length === 0) {
-    return `${map}. No node is on it.`;
-  }
-  return status.leader === null
-    ? `${map}. There is no leader, so this is only what one node knows by itself.`
-    : `${map}. Node ${status.leader} leads. Missing copies: ${formatNumber(status.missing.copies)}.`;
+  return leader === null
+    ? `There is no leader, so this is only what one node knows by itself. ${map}`
+    : `Node ${leader} leads. ${map}`;
+}
+
+function Nodes({ status, areOutdated }: { status: ClusterStatus; areOutdated: boolean }) {
+  return (
+    <div className={areOutdated ? "table outdated" : "table"}>
+      <table>
+        <thead>
+          <tr>
+            <th>Node</th>
+            <th>State</th>
+            <th>Address</th>
+            <th className="number">Last check-in</th>
+            <th className="number">Chunks</th>
+            <th className="number">Stored</th>
+            <th className="number">Missing</th>
+            <th className="number">Clock</th>
+            <th>Reads in 10 seconds</th>
+          </tr>
+        </thead>
+        <tbody>
+          {status.nodes.map((node) => (
+            <NodeRow key={node.id} node={node} status={status} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function NodeRow({ node, status }: { node: NodeStatus; status: ClusterStatus }) {
@@ -87,20 +94,30 @@ function NodeRow({ node, status }: { node: NodeStatus; status: ClusterStatus }) 
   const leads = node.id === status.leader;
   return (
     <tr>
-      <th scope="row">
+      <th scope="row" data-label="Node">
         {node.id}
         {leads && <small> leader</small>}
       </th>
       <HealthCell health={node.health} />
-      <td>{node.address}</td>
-      <td className="number">{last ? formatAge(last.millis_ago) : "–"}</td>
-      <td className="number">{last ? formatNumber(last.chunks) : "–"}</td>
-      <td className="number">{last ? formatSize(last.bytes) : "–"}</td>
-      <td className="number">{last?.missing ? formatNumber(last.missing.copies) : "–"}</td>
-      <td className="number">
+      <td data-label="Address">{node.address}</td>
+      <td className="number" data-label="Last check-in">
+        {last ? formatAge(last.millis_ago) : "–"}
+      </td>
+      <td className="number" data-label="Chunks">
+        {last ? formatNumber(last.chunks) : "–"}
+      </td>
+      <td className="number" data-label="Stored">
+        {last ? formatSize(last.bytes) : "–"}
+      </td>
+      <td className="number" data-label="Missing">
+        {last?.missing ? formatNumber(last.missing.copies) : "–"}
+      </td>
+      <td className="number" data-label="Clock">
         {last && !leads ? formatTime(last.clock_ahead_millis, "exceptZero") : "–"}
       </td>
-      <td>{last ? <Reads reads={last.recent_reads} of={totalReads(status)} /> : "–"}</td>
+      <td className="share" data-label="Reads in 10 seconds">
+        {last ? <Reads reads={last.recent_reads} of={totalReads(status)} /> : "–"}
+      </td>
     </tr>
   );
 }

@@ -1,100 +1,133 @@
-import { useCallback, useState } from "react";
+import { useEffect, useState } from "react";
 
-import {
-  deleteVideo,
-  type ProcessingStatus,
-  showAnalytics,
-  showVideo,
-  startProcessing,
-  type Video,
-  type VideoAnalytics,
-} from "../api";
-import { DeleteButton } from "../DeleteButton";
-import { formatDate, formatNumber, formatSize } from "../format";
-import { isSettled } from "../processing";
-import { usePolling } from "../usePolling";
+import type { Video } from "../api";
+import { formatNumber, formatVideos } from "../format";
+import { FleetingButton } from "./FleetingButton";
+import { VideoRow } from "./VideoRow";
 
 const PAGE = 50;
-const PERIOD = 5_000;
-/** The server counts anew only every 10 seconds. */
-const PERIOD_OF_COUNTS = 10_000;
 const ID = /[0-9a-f]{32}/;
 
 type Props = {
   /** `undefined` while it loads. */
   videos: Video[] | undefined;
-  /** Why the list could not be read again. */
+  /** Why the newest request for the list failed. */
   problem: string | undefined;
+  areOutdated: boolean;
+  /** Whether that is so for the views and stalls. */
+  areCountsOutdated: boolean;
+  /** Whether a video has failed. Without an entry, its row does not know it yet. */
+  failures: ReadonlyMap<string, boolean>;
+  onFailed: (id: string, hasFailed: boolean) => void;
+  /** Leaves out all others. */
+  onlyFailed: boolean;
 };
 
-export function Videos({ videos, problem }: Props) {
+export function Videos(props: Props) {
+  const { videos, problem, areOutdated, areCountsOutdated, failures, onFailed, onlyFailed } = props;
   const [search, setSearch] = useState("");
   const [most, setMost] = useState(PAGE);
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(new Set());
+  const [news, setNews] = useState<string>();
+  const isPicked = usePicked(failures, onlyFailed);
 
-  const found = videos?.filter((video) => !deleted.has(video.id) && matches(video, search));
+  const existing = videos?.filter(({ id }) => !deleted.has(id));
+  const found = existing?.filter((video) => onlyFailed || matches(video, search)) ?? [];
   // Each row asks for its state, and on a node that is only a gateway each answer is a call to
   // another node.
-  const shown = found?.slice(0, most) ?? [];
+  const listed = found.filter(({ id }, index) => index < most || (onlyFailed && isPicked(id)));
+  const isHidden = ({ id }: Video) => onlyFailed && !isPicked(id);
+  const shown = listed.filter((video) => !isHidden(video));
+  const next = Math.min(PAGE, found.length - listed.length);
 
   return (
-    <section aria-labelledby="videos">
-      <h2 id="videos">Videos</h2>
-      <p role="status">{summary()}</p>
-      <label className="search">
-        Find a title, an ID or a link
-        <input
-          type="search"
-          value={search}
-          onChange={(event) => {
-            setSearch(event.target.value);
-            setMost(PAGE);
-          }}
-        />
-      </label>
-      {shown.length > 0 && (
-        <div className={problem ? "table outdated" : "table"}>
-          <table>
+    <>
+      <div className="toolbar">
+        {onlyFailed ? (
+          <a href="#videos">Show all videos</a>
+        ) : (
+          <label className="search">
+            Find a title, an ID or a link
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setMost(PAGE);
+                setNews(undefined);
+              }}
+            />
+          </label>
+        )}
+        <p role="status" aria-atomic="false">
+          {news && <span>{news} </span>}
+          <span>{describeList()}</span>
+        </p>
+      </div>
+      {listed.length > 0 && (
+        // Hidden rows still ask for their state, so that a new failure shows up.
+        <div className={areOutdated ? "table outdated" : "table"} hidden={shown.length === 0}>
+          <table className="videos">
             <thead>
               <tr>
                 <th>Title</th>
-                <th className="number">Size</th>
+                <th>State</th>
                 <th className="number">Views</th>
                 <th className="number" title="For each hour watched">
                   Stalls per hour
                 </th>
+                <th className="number">Size</th>
                 <th>Uploaded</th>
-                <th>State</th>
-                <th>Actions</th>
+                <th aria-label="Delete" />
               </tr>
             </thead>
             <tbody>
-              {shown.map((video) => (
-                <Row
+              {listed.map((video) => (
+                <VideoRow
                   key={video.id}
                   video={video}
-                  onDeleted={() => setDeleted((before) => new Set(before).add(video.id))}
+                  isHidden={isHidden(video)}
+                  areCountsOutdated={areCountsOutdated}
+                  onFailed={onFailed}
+                  onNews={setNews}
+                  onDeleted={() => {
+                    setDeleted((before) => new Set(before).add(video.id));
+                    onFailed(video.id, false);
+                  }}
                 />
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {found && found.length > shown.length && (
-        <button type="button" onClick={() => setMost(most + PAGE)}>
-          Show {formatNumber(Math.min(PAGE, found.length - shown.length))} more
-        </button>
+      {next > 0 && (
+        <FleetingButton findHeir={findLastTitle} onClick={() => setMost(most + PAGE)}>
+          {onlyFailed ? "Check" : "Show"} {formatNumber(next)} more
+        </FleetingButton>
       )}
-    </section>
+    </>
   );
 
-  function summary() {
-    if (!videos || !found) return problem ?? "Loading…";
-    if (problem) return `${problem} This is the last answer.`;
-    if (videos.length === 0) return "Nobody has uploaded a video yet.";
-    if (found.length === 0) return "No video matches.";
-    return found.length === 1 ? "1 video" : `${formatNumber(found.length)} videos`;
+  function describeList() {
+    if (!existing) return problem ? `${problem} Trying again…` : "Loading…";
+    if (onlyFailed) {
+      if (shown.length > 0) return `${formatVideos(shown.length)} that failed`;
+      const areChecked = listed.every(({ id }) => failures.has(id));
+      return areChecked ? "No video in the list failed." : "Checking the videos…";
+    }
+    if (existing.length === 0) return "Nobody has uploaded a video yet.";
+    return found.length === 0 ? "No video matches." : formatVideos(found.length);
   }
+}
+
+/** One that is tried again stays among the failed ones, so that its new state can be seen there. */
+function usePicked(failures: ReadonlyMap<string, boolean>, onlyFailed: boolean) {
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const failed = [...failures.keys()].filter((id) => failures.get(id));
+    setPicked((before) => new Set(onlyFailed ? [...before, ...failed] : failed));
+  }, [failures, onlyFailed]);
+  return (id: string) => picked.has(id) || failures.get(id) === true;
 }
 
 function matches({ id, title }: Video, search: string) {
@@ -103,68 +136,9 @@ function matches({ id, title }: Video, search: string) {
   return wantedId === id || title.toLowerCase().includes(wanted.toLowerCase());
 }
 
-function Row({ video, onDeleted }: { video: Video; onDeleted: () => void }) {
-  const { id, title, size, created_at } = video;
-  const ask = useCallback(() => showVideo(id), [id]);
-  const { last, wake } = usePolling(ask, PERIOD, isSettled);
-  const count = useCallback(() => showAnalytics(id), [id]);
-  const { last: analytics } = usePolling(count, PERIOD_OF_COUNTS);
-  const [problem, setProblem] = useState<string>();
-  const remove = useCallback(() => deleteVideo(id), [id]);
-
-  async function repeat() {
-    const answer = await startProcessing(id);
-    setProblem(answer.ok ? undefined : answer.reason);
-    wake();
-  }
-
-  return (
-    <tr>
-      <th scope="row" className="title" title={`${title}\n${id}`}>
-        {title}
-      </th>
-      <td className="number">{formatSize(size)}</td>
-      <td className="number">{analytics ? formatNumber(analytics.views) : "–"}</td>
-      <td className="number">{describeStalls(analytics)}</td>
-      <td>{formatDate(created_at)}</td>
-      <td className="state">{problem ?? describe(last?.processing)}</td>
-      <td className="actions">
-        <a href={`/f/${id}`} aria-label={`Open ${title}`}>
-          Open
-        </a>
-        {last?.processing?.state === "failed" && (
-          <button type="button" aria-label={`Try again: ${title}`} onClick={() => void repeat()}>
-            Try again
-          </button>
-        )}
-        <DeleteButton title={title} remove={remove} onDeleted={onDeleted} />
-      </td>
-    </tr>
-  );
-}
-
-function describeStalls(analytics: VideoAnalytics | undefined) {
-  if (!analytics || analytics.watched_seconds === 0) return "–";
-  const each = analytics.stalls / (analytics.watched_seconds / 3_600);
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(each);
-}
-
-/** `null` if the gateway cannot find out right now, and `undefined` before its first answer. */
-function describe(status: ProcessingStatus | null | undefined) {
-  if (!status) return "–";
-  const { state, jobs_done, jobs, problem } = status;
-  switch (state) {
-    case "not_started":
-      return "Not started";
-    case "running":
-      return jobs === null
-        ? "Looking at the file"
-        : `Being prepared: ${formatNumber(jobs_done)} of ${formatNumber(jobs)}`;
-    case "done":
-      return "Ready";
-    case "failed":
-      return `A step failed: ${problem}`;
-    case "refused":
-      return `Cannot be processed: ${problem}`;
-  }
+/** The new videos follow it. */
+function findLastTitle(button: HTMLElement) {
+  const panel = button.closest<HTMLElement>('[role="tabpanel"]');
+  const titles = panel?.querySelectorAll<HTMLElement>("tr:not([hidden]) .title a") ?? [];
+  return [...titles].at(-1) ?? panel;
 }

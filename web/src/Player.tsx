@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import type { Version, VideoDetails } from "./api";
 import { HlsVideo } from "./HlsVideo";
@@ -17,6 +17,8 @@ const UNPLAYABLE = "This browser cannot play the original.";
 type Props = {
   video: VideoDetails;
   playback: Playback;
+  /** The button to prepare the video again, if this person may do that. */
+  retry: ReactNode;
   /** Called when the server seems to be gone. */
   onTrouble: () => void;
 };
@@ -26,7 +28,8 @@ type Playing =
   | { choice: Exclude<Choice, "original">; version: Version }
   | { choice: "original"; version: Version | undefined };
 
-export function Player({ video: { id, size, processing }, playback, onTrouble }: Props) {
+export function Player({ video, playback, retry, onTrouble }: Props) {
+  const { id, size, processing } = video;
   // The gateway sometimes cannot find out. What was ready before still is.
   const [status, setStatus] = useState(processing);
   if (processing && processing !== status) {
@@ -148,7 +151,7 @@ export function Player({ video: { id, size, processing }, playback, onTrouble }:
           </button>
         </p>
       )}
-      <Preparation status={processing} isWatchable={isWatchable} />
+      <Preparation status={processing} isWatchable={isWatchable} retry={retry} />
     </>
   );
 }

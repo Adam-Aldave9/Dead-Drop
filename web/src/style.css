@@ -31,7 +31,8 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-section > h1 {
+section > h1,
+.heading h1 {
   margin-bottom: 0.25rem;
 }
 
@@ -419,7 +420,127 @@ progress {
 }
 
 .notice button {
-  margin-inline-start: 0.5rem;
+  margin-inline: 0.5rem;
+}
+
+.warning {
+  padding: 0.75rem;
+  border: 1px solid var(--critical);
+  border-radius: 0.5rem;
+}
+
+.heading,
+.manage section {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: center;
+}
+
+.heading {
+  align-items: flex-start;
+  margin-block: 1rem 0.75rem;
+}
+
+.heading > div,
+.manage section > div {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.heading p,
+.manage p {
+  margin: 0;
+}
+
+.manage section {
+  padding-block: 1rem;
+}
+
+.manage section:first-child {
+  padding-top: 0;
+}
+
+.manage section + section {
+  border-top: 1px solid var(--line);
+}
+
+/* Keeps the two answers side by side on a phone. */
+@media (width < 40rem) {
+  .manage .question [role="status"] {
+    width: 100%;
+  }
+}
+
+.manage h2 {
+  margin-bottom: 0.25rem;
+  font-size: 1rem;
+}
+
+.manage p {
+  max-width: 65ch;
+}
+
+.heading button,
+.manage button,
+.notice button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+  color: inherit;
+  font: inherit;
+  font-size: 0.875rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .heading button,
+  .manage button,
+  .notice button {
+    min-height: 2.75rem;
+  }
+}
+
+.manage button:hover,
+.notice button:hover {
+  background: color-mix(in srgb, CanvasText 12%, Canvas);
+}
+
+.manage button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.heading button {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  /* "Copied" is shorter, and must not move anything. */
+  min-width: 8rem;
+  border-color: transparent;
+  background: CanvasText;
+  color: Canvas;
+  font-weight: 600;
+}
+
+.heading button:hover {
+  background: color-mix(in srgb, CanvasText 85%, Canvas);
+}
+
+.heading svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.heading .link,
+.manage .link {
+  flex: 1 1 18rem;
+  width: auto;
+  margin: 0;
 }
 
 .message {
@@ -560,17 +681,6 @@ progress {
 .uploads .title {
   width: auto;
   max-width: none;
-}
-
-.owner {
-  margin-bottom: 1rem;
-  padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-}
-
-.owner p:last-child {
-  margin-bottom: 0;
 }
 
 .state {

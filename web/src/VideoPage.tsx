@@ -2,13 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Analytics } from "./Analytics";
 import { showAnalytics, showVideo, type VideoAnalytics } from "./api";
+import { CopyLink, LinkField } from "./CopyLink";
 import { Details } from "./Details";
 import { formatDate, formatNumber } from "./format";
+import { Manage } from "./Manage";
 import { NoVideo } from "./NoVideo";
-import { OwnerBar } from "./OwnerBar";
-import { forgetOwned } from "./owned";
+import { forgetOwned, linkTo, manageLinkTo } from "./owned";
 import { Player } from "./Player";
 import { isGone, isSettled } from "./processing";
+import { RetryButton } from "./RetryButton";
 import { Tabs } from "./Tabs";
 import { useOwnerKey } from "./useOwnerKey";
 import { usePlayback } from "./usePlayback";
@@ -54,41 +56,68 @@ export function VideoPage({ id }: { id: string }) {
       </p>
     );
   }
+  const ownerKey = video.yours ? key : undefined;
   return (
     <section>
+      <Player
+        video={video}
+        playback={playback}
+        retry={ownerKey && <RetryButton id={id} ownerKey={ownerKey} onRetry={wake} />}
+        onTrouble={wake}
+      />
+      {failures >= FAILURES_TO_MENTION && (
+        <p className="notice" role="status">
+          {problem} Trying again…
+        </p>
+      )}
+      <div className="heading">
+        <div>
+          <h1>{video.title}</h1>
+          <p className="quiet">
+            {[
+              ...(ownerKey ? ["Anyone with the link can watch"] : []),
+              ...describeCounts(analytics),
+              formatDate(video.created_at),
+            ].join(" · ")}
+          </p>
+        </div>
+        {ownerKey && <CopyLink label="Copy link" link={linkTo(id)} icon="link" />}
+      </div>
       {isWrong && (
         <p className="notice" role="alert">
           The key in this manage link does not belong to the video. You can watch it, but not delete
           it.
         </p>
       )}
-      {key && video.yours && (
-        <OwnerBar
-          video={video}
-          ownerKey={key}
-          isKept={isKept}
-          onDeleted={() => {
-            forgetOwned(id);
-            setIsDeleted(true);
-          }}
-          onRetry={wake}
-        />
-      )}
-      <Player video={video} playback={playback} onTrouble={wake} />
-      {failures >= FAILURES_TO_MENTION && (
-        <p className="notice" role="status">
-          {problem} Trying again…
+      {ownerKey && !isKept && (
+        <p className="warning" role="alert">
+          This browser cannot remember that the video is yours. Keep this manage link, because only
+          with it can you delete the video later:
+          <LinkField label="Manage link" link={manageLinkTo(id, ownerKey)} />
         </p>
       )}
-      <h1>{video.title}</h1>
-      <p className="quiet">
-        {[...describeCounts(analytics), formatDate(video.created_at)].join(" · ")}
-      </p>
       <Tabs
         label="About this video"
         tabs={[
           { name: "Analytics", content: <Analytics analytics={analytics} /> },
           { name: "Details", content: <Details video={video} playback={playback} /> },
+          ...(ownerKey
+            ? [
+                {
+                  name: "Manage",
+                  content: (
+                    <Manage
+                      video={video}
+                      ownerKey={ownerKey}
+                      onDeleted={() => {
+                        forgetOwned(id);
+                        setIsDeleted(true);
+                      }}
+                    />
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
     </section>

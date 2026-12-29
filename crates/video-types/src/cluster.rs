@@ -21,18 +21,13 @@ pub struct Node {
     /// The most bytes of chunks that it keeps.
     pub capacity: u64,
     pub failure_domain: FailureDomain,
-    /// Logs and snapshots from before milestone 3 do not have it.
-    #[serde(default)]
     pub state: NodeState,
-    /// Logs and snapshots from before milestone 4 do not have it.
-    #[serde(default)]
     pub commands: CommandSet,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeState {
-    #[default]
     Up,
     /// It was silent for too long. It gets no chunks until it checks in again.
     Down,

@@ -71,10 +71,10 @@ function findClusterFaults(status: ClusterStatus) {
   }
   // A new leader starts with an empty list of workers.
   const knowsWorkers = leader !== null && nodes.every(({ health }) => health !== "unknown");
-  if (workers?.length === 0 && knowsWorkers) {
+  if (workers.length === 0 && knowsWorkers) {
     faults.push({ what: "No worker is there, so new videos are not prepared.", isSevere: false });
   }
-  const silent = workers?.filter(({ health }) => health !== "responding") ?? [];
+  const silent = workers.filter(({ health }) => health !== "responding");
   if (silent.length > 0) {
     const ids = silent.map(({ id }) => formatId(id));
     faults.push({ what: describe("Worker", ids, "not responding"), isSevere: false });

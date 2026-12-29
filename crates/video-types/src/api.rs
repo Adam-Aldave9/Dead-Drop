@@ -83,9 +83,7 @@ pub struct ProcessingStatus {
     pub state: ProcessingState,
     /// What the master playlist shows. Empty until there is something to stream.
     pub newest_version: Option<PublishedVersion>,
-    /// Every size that the video gets, ready or not. Empty until the first job is done. A gateway
-    /// that runs an older version leaves it out.
-    #[serde(default)]
+    /// Every size that the video gets, ready or not. Empty until the first job is done.
     pub planned_qualities: BTreeSet<Quality>,
     pub jobs_done: u64,
     /// Empty until the first job is done, which plans all of these.
@@ -97,7 +95,7 @@ pub struct ProcessingStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessingState {
-    /// It starts by itself once every metadata node knows how.
+    /// The node that was asked has not heard of the video's first job yet.
     NotStarted,
     Running,
     Done,
@@ -191,22 +189,15 @@ pub struct ClusterStatus {
     pub leader: Option<NodeId>,
     /// Every node on the map, in order of its number.
     pub nodes: Vec<NodeStatus>,
-    /// What all nodes together lack, as far as they have said so. A node that runs an older version
-    /// leaves it out.
-    #[serde(default)]
+    /// What all nodes together lack, as far as they have said so.
     pub missing: Missing,
     /// The hot videos, and how many of their fourth and fifth copies all nodes together lack. Empty
-    /// for a video while a node has not looked yet. A node that runs an older version leaves this
-    /// out.
-    #[serde(default)]
+    /// for a video while a node has not looked yet.
     pub hot_videos: BTreeMap<VideoId, Option<u64>>,
     /// The workers that the leader has heard from lately. A new leader takes a second or two to hear
-    /// from all of them. A node that runs an older version leaves this out.
-    #[serde(default)]
+    /// from all of them.
     pub workers: Vec<WorkerStatus>,
-    /// Empty if the cluster has no Kafka, or if no leader answered. A node that runs an older
-    /// version leaves this out.
-    #[serde(default)]
+    /// Empty if the cluster has no Kafka, or if no leader answered.
     pub outbox: Option<OutboxStatus>,
 }
 
@@ -457,19 +448,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_status_from_an_older_gateway_can_be_read() {
-        let json = json!({
-            "state": "running",
-            "newest_version": null,
-            "jobs_done": 1,
-            "jobs": 5,
-            "problem": null,
-        });
-        let status: ProcessingStatus = serde_json::from_value(json).unwrap();
-        assert_eq!(status.planned_qualities, BTreeSet::new());
-    }
-
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.
     #[test]
     fn a_playback_report_has_the_names_that_the_web_page_sends() {
@@ -653,15 +631,6 @@ mod tests {
             let expected = json!({"events": [{"at": 7, "change": {name: about}}]});
             assert_eq!(serde_json::to_value(&timeline).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn an_older_node_says_nothing_about_workers_and_hot_videos() {
-        let answer = json!({"epoch": 3, "leader": 1, "nodes": []});
-        let status: ClusterStatus = serde_json::from_value(answer).unwrap();
-        assert_eq!(status.workers, []);
-        assert_eq!(status.hot_videos, BTreeMap::new());
-        assert_eq!(status.outbox, None);
     }
 
     #[test]

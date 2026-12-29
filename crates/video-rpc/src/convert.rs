@@ -471,21 +471,13 @@ impl From<Change> for propose_request::Change {
                 media_type,
                 object,
                 owner,
-            } => {
-                let commit = proto::CommitVideo {
-                    upload_id: bytes(upload_id.as_bytes()),
-                    title,
-                    media_type,
-                    object: Some((&object).into()),
-                };
-                match owner {
-                    None => Self::CommitVideo(commit),
-                    Some(owner) => Self::CommitOwnedVideo(proto::CommitOwnedVideo {
-                        commit: Some(commit),
-                        owner: bytes(owner.as_bytes()),
-                    }),
-                }
-            }
+            } => Self::CommitVideo(proto::CommitVideo {
+                upload_id: bytes(upload_id.as_bytes()),
+                title,
+                media_type,
+                object: Some((&object).into()),
+                owner: owner.map(|owner| bytes(owner.as_bytes())),
+            }),
             Change::DeleteVideo { video_id } => Self::DeleteVideo(proto::DeleteVideo {
                 id: bytes(video_id.as_bytes()),
             }),
@@ -517,11 +509,16 @@ impl TryFrom<propose_request::Change> for Change {
     fn try_from(change: propose_request::Change) -> Result<Self, Malformed> {
         Ok(match change {
             propose_request::Change::OpenUpload(proto::OpenUpload {}) => Self::OpenUpload,
-            propose_request::Change::CommitVideo(commit) => commit_video(commit, None)?,
-            propose_request::Change::CommitOwnedVideo(owned) => {
-                let commit = owned.commit.ok_or(Malformed::Missing("commit"))?;
-                commit_video(commit, Some(owner_hash(&owned.owner)?))?
-            }
+            propose_request::Change::CommitVideo(commit) => Self::CommitVideo {
+                upload_id: upload_id(&commit.upload_id)?,
+                title: commit.title,
+                media_type: commit.media_type,
+                object: commit
+                    .object
+                    .ok_or(Malformed::Missing("object"))?
+                    .try_into()?,
+                owner: commit.owner.as_ref().map(owner_hash).transpose()?,
+            },
             propose_request::Change::DeleteVideo(delete) => Self::DeleteVideo {
                 video_id: video_id(&delete.id)?,
             },
@@ -539,17 +536,6 @@ impl TryFrom<propose_request::Change> for Change {
             },
         })
     }
-}
-
-fn commit_video(commit: proto::CommitVideo, owner: Option<OwnerHash>) -> Result<Change, Malformed> {
-    let object = commit.object.ok_or(Malformed::Missing("object"))?;
-    Ok(Change::CommitVideo {
-        upload_id: upload_id(&commit.upload_id)?,
-        title: commit.title,
-        media_type: commit.media_type,
-        object: object.try_into()?,
-        owner,
-    })
 }
 
 impl From<Outcome> for propose_reply::Outcome {
@@ -680,9 +666,6 @@ mod tests {
                 owner,
             };
             let sent = propose_request::Change::from(change.clone());
-            let is_a_change_of_its_own =
-                matches!(sent, propose_request::Change::CommitOwnedVideo(_));
-            assert_eq!(is_a_change_of_its_own, owner.is_some());
             assert_eq!(Change::try_from(sent).unwrap(), change);
         }
     }

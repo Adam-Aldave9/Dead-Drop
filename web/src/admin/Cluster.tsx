@@ -28,25 +28,21 @@ export function Cluster({ cluster, timeline, library }: Props) {
         <p>{describeMap(status)}</p>
         {status.nodes.length > 0 && <Nodes status={status} areOutdated={isFailing} />}
       </section>
-      {workers && (
-        <section aria-labelledby="workers">
-          <h2 id="workers">Workers</h2>
-          {isUnknown || <Workers workers={workers} areOutdated={isFailing} />}
-        </section>
-      )}
+      <section aria-labelledby="workers">
+        <h2 id="workers">Workers</h2>
+        {isUnknown || <Workers workers={workers} areOutdated={isFailing} />}
+      </section>
       <div className="pair">
         <section aria-labelledby="events">
           <h2 id="events">Latest events</h2>
           <Timeline timeline={timeline} dropped={outbox?.dropped ?? 0} library={library} />
         </section>
-        {hotVideos && (
-          <section aria-labelledby="hot">
-            <h2 id="hot">Hot videos</h2>
-            {isUnknown || (
-              <HotVideos hotVideos={hotVideos} library={library} areOutdated={isFailing} />
-            )}
-          </section>
-        )}
+        <section aria-labelledby="hot">
+          <h2 id="hot">Hot videos</h2>
+          {isUnknown || (
+            <HotVideos hotVideos={hotVideos} library={library} areOutdated={isFailing} />
+          )}
+        </section>
       </div>
     </>
   );

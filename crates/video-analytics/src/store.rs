@@ -30,9 +30,6 @@ const TOTALS: TableDefinition<&[u8; 16], &[u8]> = TableDefinition::new("totals")
 /// By the number of the event.
 const TIMELINE: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("timeline");
 
-/// A file from before views were counted has only the others.
-const TABLES_WITHOUT_TOTALS: usize = 4;
-
 const TIMELINE_PLACE: (&str, u64) = (Topic::ClusterEvents.name(), 0);
 
 #[derive(Debug, thiserror::Error)]
@@ -125,18 +122,8 @@ impl Store {
             Ok(())
         })?;
         let store = Self { database };
-        store.add_totals()?;
         let saved = store.read()?;
         Ok((store, saved))
-    }
-
-    fn add_totals(&self) -> Result<(), FileError> {
-        if self.database.begin_read()?.list_tables()?.count() == TABLES_WITHOUT_TOTALS {
-            let transaction = self.database.begin_write()?;
-            transaction.open_table(TOTALS)?;
-            transaction.commit()?;
-        }
-        Ok(())
     }
 
     pub fn read(&self) -> Result<Saved, FileError> {

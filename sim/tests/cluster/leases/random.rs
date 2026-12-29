@@ -716,7 +716,7 @@ async fn check_the_videos(
                 let _ = env.timeout(SOON, nodes[0].ask(ask)).await;
                 continue;
             }
-            if state.jobs().next().is_none() && state.unprocessed().is_none() {
+            if state.jobs().next().is_none() {
                 break;
             }
             let waits = |queued: &QueuedJob| match queued.state {

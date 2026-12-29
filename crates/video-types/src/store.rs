@@ -174,8 +174,7 @@ pub struct Video {
     pub media_type: String,
     pub created_at: Timestamp,
     pub original: Object,
-    /// Only whoever has its key may delete the video. Videos from before milestone 6 do not have
-    /// one.
+    /// Only whoever has its key may delete the video. `None` if the client sent no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<OwnerHash>,
 }

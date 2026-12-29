@@ -350,7 +350,7 @@ async fn only_one_node_can_use_a_folder() {
 async fn an_unknown_layout_is_refused_and_left_alone() {
     let folder = tempfile::tempdir().unwrap();
     let format = folder.path().join("format.json");
-    for version in [1, 3] {
+    for version in [2, 4] {
         write(
             &format,
             format!(r#"{{"version":{version},"node":7}}"#).as_bytes(),

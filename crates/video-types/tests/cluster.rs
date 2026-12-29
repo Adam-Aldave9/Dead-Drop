@@ -19,7 +19,7 @@ fn a_cluster_map_survives_json() {
         epoch: Epoch::new(7),
         nodes: BTreeMap::from([(NodeId::new(2), node)]),
     };
-    let mut json = json!({
+    let json = json!({
         "epoch": 7,
         "nodes": {
             "2": {
@@ -37,13 +37,4 @@ fn a_cluster_map_survives_json() {
         serde_json::from_str::<ClusterMap>(&json.to_string()).unwrap(),
         map
     );
-
-    // As milestone 2 saved it.
-    let node = json["nodes"]["2"].as_object_mut().unwrap();
-    node.remove("state");
-    node.remove("commands");
-    let old = serde_json::from_value::<ClusterMap>(json).unwrap();
-    let old = &old.nodes[&NodeId::new(2)];
-    assert_eq!(old.state, NodeState::Up);
-    assert!(old.commands < CommandSet::JOBS);
 }

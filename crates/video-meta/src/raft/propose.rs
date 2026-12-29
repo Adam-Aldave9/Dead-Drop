@@ -2,8 +2,7 @@ use std::time::Duration;
 
 use tracing::warn;
 use video_types::{
-    Change, Command, CommandSet, Job, ObjectId, Outcome, RequestId, TimeWindow, Timestamp,
-    UploadId, VideoId,
+    Change, Command, CommandSet, Job, Outcome, RequestId, TimeWindow, Timestamp, UploadId, VideoId,
 };
 
 use super::{RaftMetadata, RaftMetadataError};
@@ -45,9 +44,7 @@ impl RaftMetadata {
                     video_id: VideoId::from_bytes(self.env.random_bytes()),
                     title,
                     media_type,
-                    first_job: self
-                        .all_know(CommandSet::JOBS)
-                        .then(|| Job::first(object.id(), self.tool.clone())),
+                    first_job: Some(Job::first(object.id(), self.tool.clone())),
                     object,
                     owner,
                 };
@@ -58,7 +55,19 @@ impl RaftMetadata {
                 self.write(request_id, delete).await
             }
             Change::StartProcessing { video_id } => match self.video(video_id).await? {
-                Some(video) => self.start_processing(request_id, video.original.id()).await,
+                Some(video) => {
+                    // Only the leader's map says for sure what the others know.
+                    self.leading_term()?;
+                    if !self.all_know(CommandSet::JOBS) {
+                        return Err(RaftMetadataError::OldNode);
+                    }
+                    let original = video.original.id();
+                    let start = |_| Command::StartProcessing {
+                        original,
+                        first_job: Job::first(original, self.tool.clone()),
+                    };
+                    self.write(request_id, start).await
+                }
                 None => Ok(Outcome::NoSuchVideo),
             },
             Change::SetHot {
@@ -83,23 +92,6 @@ impl RaftMetadata {
                 self.write(request_id, set).await
             }
         }
-    }
-
-    pub(super) async fn start_processing(
-        &self,
-        request_id: RequestId,
-        original: ObjectId,
-    ) -> Result<Outcome, RaftMetadataError> {
-        // Only the leader's map says for sure what the others know.
-        self.leading_term()?;
-        if !self.all_know(CommandSet::JOBS) {
-            return Err(RaftMetadataError::OldNode);
-        }
-        let start = |_| Command::StartProcessing {
-            original,
-            first_job: Job::first(original, self.tool.clone()),
-        };
-        self.write(request_id, start).await
     }
 }
 

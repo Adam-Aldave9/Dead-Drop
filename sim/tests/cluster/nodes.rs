@@ -520,7 +520,7 @@ impl Node {
             error = create_group => Err(error.into()),
             never = metadata.watch_nodes() => never,
             never = metadata.replace_lost_disks() => never,
-            never = metadata.process_older_videos() => never,
+            never = metadata.keep_renewing_jobs() => never,
             never = metadata.end_lost_leases() => never,
             never = publish_events => never,
             never = group.keep_checking_in(profile, &map, counters) => never,

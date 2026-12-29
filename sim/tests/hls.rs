@@ -51,8 +51,8 @@ struct Library {
     state: Mutex<State>,
     entries: AtomicU64,
     chunks: Mutex<BTreeMap<ChunkId, Bytes>>,
-    /// As if only older nodes were there to answer.
-    knows_no_jobs: AtomicBool,
+    /// As if no node could say anything about the processing of videos, or change it.
+    cannot_answer: AtomicBool,
     /// What the gateway has heard from the leader.
     heard: Arc<KnownMap>,
     /// How many homes the gateway took each chunk to have.
@@ -115,7 +115,7 @@ impl Library {
             state: Mutex::default(),
             entries: AtomicU64::default(),
             chunks: Mutex::default(),
-            knows_no_jobs: AtomicBool::default(),
+            cannot_answer: AtomicBool::default(),
         }
     }
 
@@ -277,8 +277,8 @@ impl Metadata for Library {
             }
         };
         Box::pin(async move {
-            if self.knows_no_jobs.load(Ordering::Relaxed) {
-                return Err(StoreError::Unavailable("an old node is left".into()));
+            if self.cannot_answer.load(Ordering::Relaxed) {
+                return Err(StoreError::Unavailable("nobody answers".into()));
             }
             Ok(command.map_or(unknown, |command| self.write(request_id, command)))
         })
@@ -296,7 +296,7 @@ impl Metadata for Library {
 
     fn processing(&self, id: VideoId) -> Reply<'_, Option<Arc<Processing>>> {
         Box::pin(async move {
-            if self.knows_no_jobs.load(Ordering::Relaxed) {
+            if self.cannot_answer.load(Ordering::Relaxed) {
                 return Err(StoreError::Failed("nobody knows this request".into()));
             }
             Ok(self.state.lock().unwrap().processing(id))
@@ -731,10 +731,10 @@ fn processing_starts_once_for_each_request() {
 }
 
 #[test]
-fn an_original_can_be_played_while_older_nodes_are_left() {
+fn an_original_can_be_played_while_nobody_knows_how_far_the_video_is() {
     with_gateway(|viewer, library| async move {
         let video = library.upload("talk", false);
-        library.knows_no_jobs.store(true, Ordering::Relaxed);
+        library.cannot_answer.store(true, Ordering::Relaxed);
         assert_eq!(viewer.details(video).await.processing, None);
         let original = viewer.get(&format!("/v1/videos/{video}/original")).await;
         assert_eq!(original.body, "talk");

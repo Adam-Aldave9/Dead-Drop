@@ -180,7 +180,7 @@ impl Node {
             let creator = Arc::clone(&metadata);
             tokio::spawn(async move { creator.create_group().await.unwrap() });
             let leader = Arc::clone(&metadata);
-            tokio::spawn(async move { leader.process_older_videos().await });
+            tokio::spawn(async move { leader.keep_renewing_jobs().await });
             let leader = Arc::clone(&metadata);
             tokio::spawn(async move { leader.end_lost_leases().await });
             let group = Arc::new(GroupMetadata::new(Arc::clone(&metadata)).unwrap());
@@ -965,18 +965,19 @@ fn an_upload_ends_12_hours_after_it_was_opened() {
     assert!((earliest..=latest).contains(&deadline));
 }
 
-/// During an update, a node that cannot read a new entry would stop. Once it is updated as well, the
-/// videos from in between are processed.
+/// During an update, a node that cannot read a new entry would stop. The first job is part of the
+/// entry that saves the video, so nobody has to start it later.
 #[test]
-fn jobs_wait_until_every_metadata_node_knows_them() {
+fn processing_is_repeated_once_every_metadata_node_knows_jobs() {
     let mut cluster = Cluster::started(RARELY);
     cluster.all_know_jobs();
     let old = cluster.kill_older_follower(1, CommandSet::default());
 
     let upload = cluster.open_upload(2);
     let video_id = cluster.commit_video(3, &upload, 1);
-    // Long enough for the leader to look for older videos.
-    cluster.pause(Duration::from_secs(3));
+    let state = cluster.settle();
+    assert!(state.processing(video_id).is_some());
+    assert_eq!(state.jobs().count(), 1);
     let start = Change::StartProcessing { video_id };
     let refused = cluster.running[&cluster.leader()].propose(4, start.clone());
     // On a busy machine, another node may lead by now.
@@ -987,22 +988,10 @@ fn jobs_wait_until_every_metadata_node_knows_them() {
         ),
         "{refused:?}"
     );
-    let state = cluster.settle();
-    assert_eq!(state.jobs().count(), 0);
-    assert_eq!(state.processing(video_id), None);
 
     cluster.start([old]);
-    cluster.wait("the older video is processed", |cluster| {
-        cluster.settle().processing(video_id)
-    });
-    assert_eq!(cluster.settle().jobs().count(), 1);
     assert_eq!(cluster.propose(5, &start), Outcome::ProcessingStarted);
-
-    let upload = cluster.open_upload(6);
-    let next = cluster.commit_video(7, &upload, 2);
-    let state = cluster.settle();
-    assert!(state.processing(next).is_some());
-    assert_eq!(state.jobs().count(), 2);
+    assert_eq!(cluster.settle().jobs().count(), 1);
 }
 
 /// An older node would skip the owner, so its state would differ from that of the others.

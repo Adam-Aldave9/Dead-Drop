@@ -16,11 +16,19 @@ use tokio::{
     task::JoinHandle,
 };
 use video_env::Env;
-use video_types::OwnerKey;
+use video_types::{Epoch, NodeId, OwnerKey, api::ClusterStatus};
 
 const NOBODY: &str = "http://127.0.0.1:1";
-/// The answer of a node that finds no leader.
-const ALONE: &str = r#"{"epoch":0,"leader":null,"nodes":[]}"#;
+
+/// Without a leader, it is the answer of a node that finds none.
+fn status_of(epoch: u64, leader: Option<u64>) -> String {
+    let status = ClusterStatus {
+        epoch: Epoch::new(epoch),
+        leader: leader.map(NodeId::new),
+        ..ClusterStatus::default()
+    };
+    serde_json::to_string(&status).unwrap()
+}
 
 /// Starts a node that gives this answer to one request.
 async fn node(status: &str, body: &str) -> (String, JoinHandle<Vec<String>>) {
@@ -162,7 +170,7 @@ async fn a_refused_status_is_reported() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_that_nobody_reads_is_an_error() {
-    let (gateway, answering) = node("200 OK", ALONE).await;
+    let (gateway, answering) = node("200 OK", &status_of(0, None)).await;
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
     let output = cluster_status(&[&gateway], writer.into());
@@ -173,16 +181,15 @@ async fn a_status_that_nobody_reads_is_an_error() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_status_comes_from_a_gateway_that_knows_the_leader() {
-    let leader = r#"{"epoch":3,"leader":2,"nodes":[]}"#;
-    let (alone, asked_first) = node("200 OK", ALONE).await;
-    let (follower, asked_next) = node("200 OK", leader).await;
+    let (alone, asked_first) = node("200 OK", &status_of(0, None)).await;
+    let (follower, asked_next) = node("200 OK", &status_of(3, Some(2))).await;
     let output = cluster_status(&[NOBODY, &alone, &follower, NOBODY], Stdio::piped());
     asked_first.await.unwrap();
     asked_next.await.unwrap();
     let shown = String::from_utf8(output.stdout).unwrap();
     assert!(shown.starts_with("epoch 3, node 2 leads"), "{shown}");
 
-    let (alone, asked) = node("200 OK", ALONE).await;
+    let (alone, asked) = node("200 OK", &status_of(0, None)).await;
     let output = cluster_status(&[NOBODY, &alone, NOBODY], Stdio::piped());
     asked.await.unwrap();
     let shown = String::from_utf8(output.stdout).unwrap();

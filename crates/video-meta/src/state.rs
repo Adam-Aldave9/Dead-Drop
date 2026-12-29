@@ -27,18 +27,10 @@ pub struct State {
     videos: BTreeMap<VideoId, Arc<Video>>,
     answers: BTreeMap<RequestId, Answer>,
     cluster_map: ClusterMap,
-    /// The last change to a video, to what was made of it or to the hot videos. Snapshots from
-    /// before milestone 3 do not have it.
-    #[serde(default)]
+    /// The last change to a video, to what was made of it or to the hot videos.
     last_video_change: LogPosition,
-    /// Snapshots from before milestone 4 do not have it.
-    #[serde(default)]
     work: Work,
-    /// Snapshots from before milestone 5 do not have it.
-    #[serde(default)]
     heat: HotVideos,
-    /// Snapshots from before milestone 5 do not have it.
-    #[serde(default)]
     outbox: Outbox,
 }
 
@@ -180,12 +172,6 @@ impl State {
     /// One for each original, however many videos share it.
     pub fn all_processing(&self) -> Vec<Arc<Processing>> {
         self.work.records().cloned().collect()
-    }
-
-    /// An original whose processing has not started. Videos from before milestone 4 have one.
-    pub fn unprocessed(&self) -> Option<ObjectId> {
-        let mut originals = self.videos.values().map(|video| video.original.id());
-        originals.find(|original| self.work.record(*original).is_none())
     }
 
     /// The jobs that are waiting or running.

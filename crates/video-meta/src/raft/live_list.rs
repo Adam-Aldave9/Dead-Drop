@@ -26,14 +26,11 @@ impl RaftMetadata {
     ) -> Result<Option<LiveList>, RaftMetadataError> {
         self.env.timeout(ANSWER_TIME, self.settle()).await??;
         let version = self.state.read(State::last_video_change);
-        // Snapshots from before milestone 3 do not say when a video last changed. Until the next
-        // change, two different lists could therefore have version 0.
-        let is_exact = version > LogPosition::default();
-        if is_exact && known == Some(version) {
+        if known == Some(version) {
             return Ok(None);
         }
         let ready = self.last_list().clone();
-        if is_exact && ready.as_ref().map(LiveList::version) == Some(version) {
+        if ready.as_ref().map(LiveList::version) == Some(version) {
             return Ok(ready);
         }
         let (version, videos, made, hot) = self.state.read(|state| {

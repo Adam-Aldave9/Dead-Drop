@@ -6,12 +6,12 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use video_meta::{Outbox, State};
+use video_meta::State;
 use video_types::{
     ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber, FailureDomain,
-    Heat, HotList, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node,
-    NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment,
-    Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    Heat, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node, NodeId,
+    NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment, Task,
+    TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -504,36 +504,4 @@ fn entries_are_still_written_and_read_as_before() {
     assert_eq!(written, STORED);
     let read = STORED.lines().map(serde_json::from_str::<Entry>);
     assert_eq!(read.map(Result::unwrap).collect::<Vec<_>>(), entries);
-}
-
-/// What milestone 3 left on the disks of its nodes.
-#[test]
-fn a_log_and_a_snapshot_from_milestone_3_still_load() {
-    let log = include_str!("milestone-3/entries.jsonl").lines();
-    let log: Vec<Entry> = log
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let snapshot = include_str!("milestone-3/snapshot.json");
-    let mut state = serde_json::from_str::<State>(snapshot).unwrap();
-    assert_eq!(replay(&log).0, state);
-
-    let videos = state.videos();
-    let [first, second] = videos.as_slice() else {
-        panic!("{videos:?}");
-    };
-    let shared = first.original.id();
-    assert_eq!(second.original.id(), shared);
-    assert_eq!([first.owner, second.owner], [None; 2]);
-    assert_eq!(state.unprocessed(), Some(shared));
-    let start = Command::StartProcessing {
-        original: shared,
-        first_job: Job::first(shared, ToolVersion::current()),
-    };
-    let entry = entry(99, state.now(), start);
-    assert_eq!(apply(&mut state, entry), Outcome::ProcessingStarted);
-    assert_eq!(state.unprocessed(), None);
-    assert!(state.processing(first.id).is_some());
-    assert_eq!(state.processing(first.id), state.processing(second.id));
-    assert_eq!(state.hot_list(), HotList::default());
-    assert_eq!(state.outbox(), &Outbox::default());
 }

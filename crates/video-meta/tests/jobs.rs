@@ -1074,9 +1074,7 @@ fn processing_starts_only_for_an_original_that_a_video_uses() {
     assert_eq!(log.start(1), Outcome::NoSuchVideo);
     let video = log.upload_with(1, None);
     assert_eq!(log.state.processing(video), None);
-    assert_eq!(log.state.unprocessed(), Some(file(1).id()));
     assert_eq!(log.start(1), Outcome::ProcessingStarted);
-    assert_eq!(log.state.unprocessed(), None);
     assert_eq!(log.start(1), Outcome::ProcessingStarted);
     assert_eq!(log.state.jobs().count(), 1);
     log.delete(video);

@@ -37,7 +37,7 @@ pub enum Command {
         title: String,
         media_type: String,
         object: Object,
-        /// Only used if the original is new. `None` while a metadata node does not know jobs yet.
+        /// Only used if the original is new.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         first_job: Option<Job>,
         /// `None` if the client sent no key.

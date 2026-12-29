@@ -54,6 +54,11 @@ pub async fn put(
             .unwrap_or_default()
             .to_string_lossy()
             .into(),
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
         media_type: media_type(path),
         stored: Mutex::default(),
     };
@@ -70,6 +75,7 @@ struct Put {
     key: OwnerKey,
     client: Client,
     title: String,
+    name: String,
     media_type: &'static str,
     /// The parts that this run has sent.
     stored: Mutex<BTreeSet<ChunkId>>,
@@ -125,6 +131,7 @@ impl Put {
         let request_id = self.client.new_request_id();
         let commit = Bytes::from(serde_json::to_vec(&CommitUpload {
             title: self.title.clone(),
+            name: self.name.clone(),
             media_type: self.media_type.to_owned(),
             parts: parts.hashes.clone(),
         })?);

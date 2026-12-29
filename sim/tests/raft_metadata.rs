@@ -27,10 +27,11 @@ use video_env::{
     sim::{Fault, SimDisk},
 };
 use video_meta::{RaftMetadata, RaftMetadataError, RaftSettings, SilenceLimits};
-use video_rpc::{KnownMap, MetadataServices, Services};
+use video_rpc::{CheckIns, KnownMap, MetadataServices, Services};
 use video_types::{
-    Change, ChunkId, GarbageLimits, Metadata, NodeChunks, NodeId, Object, Outcome, Reply,
-    RequestId, StoreError,
+    Change, CheckIn, CheckInAnswer, ChunkId, CommandSet, Counters, Epoch, FailureDomain, FileKind,
+    GarbageLimits, InstanceId, Metadata, Node, NodeChunks, NodeId, NodeState, Object, Outcome,
+    Reply, RequestId, StoreError, VideoFormat,
 };
 
 const ROOT: &str = "/data";
@@ -87,6 +88,26 @@ async fn start(env: &Env) -> Arc<RaftMetadata> {
         env.clock.sleep(Duration::from_millis(10)).await;
     }
     metadata
+}
+
+/// The leader saves no file before every metadata node has said that it can read the entry.
+async fn check_in(env: &Env, metadata: &RaftMetadata) {
+    let check_in = CheckIn {
+        node_id: NodeId::new(1),
+        node: Node {
+            instance_id: InstanceId::from_bytes([1; 16]),
+            address: "node:9000".into(),
+            capacity: 1,
+            failure_domain: FailureDomain::new("node"),
+            state: NodeState::Up,
+            commands: CommandSet::NEWEST,
+        },
+        epoch: Epoch::default(),
+        time: env.clock.now(),
+        counters: Counters::default(),
+    };
+    let answer = CheckIns::check_in(metadata, check_in).await.unwrap();
+    assert!(matches!(answer, CheckInAnswer::Accepted(_)), "{answer:?}");
 }
 
 async fn open_upload(metadata: &RaftMetadata, request: u8) -> Result<Outcome, StoreError> {
@@ -212,6 +233,7 @@ fn a_full_disk_stops_the_node_but_loses_nothing() {
             env.disk.create_dir(Path::new(ROOT))?;
             env.disk.sync_dir(Path::new("/"))?;
             let metadata = start(&env).await;
+            check_in(&env, &metadata).await;
             let mut change = Change::OpenUpload;
             for request in 1.. {
                 let Ok(outcome) = propose(&metadata, request, change.clone()).await else {
@@ -221,7 +243,9 @@ fn a_full_disk_stops_the_node_but_loses_nothing() {
                     Outcome::UploadOpened(upload) => Change::CommitVideo {
                         upload_id: upload.id,
                         title: "Talk".into(),
+                        name: "talk.mp4".into(),
                         media_type: "video/mp4".into(),
+                        kind: FileKind::Video(VideoFormat::Mp4),
                         object: Object::new(5_000, 1, vec![ChunkId::of(b"chunk"); 5_000])?,
                         owner: None,
                     },

@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use video_meta::{LogEvent, State};
 use video_types::{
-    ChunkId, ClusterEvent, ClusterId, Command, CommandSet, Entry, EventNumber, FailureDomain, Heat,
-    InstanceId, LogPosition, MapChange, Node, NodeId, NodeState, Object, Outcome, RequestId,
-    TimeWindow, Timestamp, UploadId, VideoEvent, VideoId,
+    ChunkId, ClusterEvent, ClusterId, Command, CommandSet, Entry, EventNumber, FailureDomain,
+    FileKind, Heat, InstanceId, LogPosition, MapChange, Node, NodeId, NodeState, Object, Outcome,
+    RequestId, TimeWindow, Timestamp, UploadId, VideoEvent, VideoFormat, VideoId,
 };
 
 const CLUSTER: ClusterId = ClusterId::from_bytes([1; 16]);
@@ -95,7 +95,9 @@ impl Log {
             upload_id: UploadId::from_bytes([upload; 16]),
             video_id: video(upload),
             title: "Talk".into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             object: file(),
             first_job: None,
             owner: None,
@@ -211,7 +213,7 @@ fn a_node_makes_an_event_when_it_comes_goes_or_loses_its_disk() {
         address: "elsewhere:7000".into(),
         capacity: 2_000,
         failure_domain: FailureDomain::new("rack-2"),
-        commands: CommandSet::JOBS,
+        commands: CommandSet::FILES,
         ..node(1, NodeState::Up)
     });
     log.made([]);

@@ -46,11 +46,11 @@ use video_rpc::{
 use video_sim::trace;
 use video_storage::{ChunkStore, DataDir, Deletion};
 use video_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Epoch, InstanceId, JobReport, Jobs,
-    LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS, Metadata,
-    News, NodeChunks, NodeId, Object, Outcome, OwnerHash, Processing, Reply, ReportAnswer,
-    RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId, Video, VideoId, WorkerId,
-    api::ClusterStatus,
+    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Epoch, FileKind, InstanceId, JobReport,
+    Jobs, LeaseToken, LeasedJob, LiveList, LiveLists, LogPosition, MAX_CHUNK_SIZE, MAX_CHUNKS,
+    Metadata, News, NodeChunks, NodeId, Object, Outcome, OwnerHash, Processing, Reply,
+    ReportAnswer, RequestId, StoreError, Timestamp, ToolVersion, Upload, UploadId, Video,
+    VideoFormat, VideoId, WorkerId, api::ClusterStatus,
 };
 
 use cluster_chunks::assert_unavailable;
@@ -314,7 +314,9 @@ fn commit(upload: &Upload, title: &str, chunks: usize) -> Change {
     Change::CommitVideo {
         upload_id: upload.id,
         title: title.into(),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: FileKind::Video(VideoFormat::Mp4),
         object: Object::new(chunks.len() as u64 * 10, 10, chunks).unwrap(),
         owner: Some(OWNER),
     }

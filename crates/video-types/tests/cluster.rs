@@ -13,7 +13,7 @@ fn a_cluster_map_survives_json() {
         capacity: u64::MAX,
         failure_domain: FailureDomain::new("rack-1"),
         state: NodeState::Down,
-        commands: CommandSet::JOBS,
+        commands: CommandSet::FILES,
     };
     let map = ClusterMap {
         epoch: Epoch::new(7),
@@ -28,7 +28,7 @@ fn a_cluster_map_survives_json() {
                 "capacity": u64::MAX,
                 "failure_domain": "rack-1",
                 "state": "down",
-                "commands": 1,
+                "commands": 6,
             },
         },
     });

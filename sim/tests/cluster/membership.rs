@@ -12,8 +12,8 @@ use video_rpc::{CheckIns, KnownMap, RemoteChunks};
 use video_sim::CrashKind;
 use video_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, CommandSet, Counters, Epoch,
-    FailureDomain, InstanceId, News, Node as MapNode, NodeChunks, NodeId, NodeState, Outcome,
-    RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoId,
+    FailureDomain, FileKind, InstanceId, News, Node as MapNode, NodeChunks, NodeId, NodeState,
+    Outcome, RequestId, StoreError, Timestamp, Upload, UploadId, Video, VideoFormat, VideoId,
     api::{ClusterStatus, Health},
 };
 
@@ -285,7 +285,9 @@ fn new_video(upload_id: UploadId) -> Change {
     Change::CommitVideo {
         upload_id,
         title: title(upload_id),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: FileKind::Video(VideoFormat::Mp4),
         object: object(upload_id),
         owner: Some(owner(upload_id)),
     }

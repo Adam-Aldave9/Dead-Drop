@@ -30,11 +30,11 @@ use video_rpc::{
 };
 use video_types::{
     Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet, Counters, Encoded,
-    Epoch, EventLog, FailureDomain, FrameRate, GarbageLimits, Heat, Homes, HotList, InstanceId,
-    Job, JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode, NodeChunks,
-    NodeId, Object, Offset, Outcome, OwnerHash, Partition, Plan, Progress, Quality, Record,
-    Rendition, Reply, RequestId, Segment, StoreError, Target, TimeWindow, Timestamp, Timing,
-    ToolVersion, Topic, Upload, UploadId, VideoId, WorkerId,
+    Epoch, EventLog, FailureDomain, FileKind, FrameRate, GarbageLimits, Heat, Homes, HotList,
+    InstanceId, Job, JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode,
+    NodeChunks, NodeId, Object, Offset, Outcome, OwnerHash, Partition, Plan, Progress, Quality,
+    Record, Rendition, Reply, RequestId, Segment, StoreError, Target, TimeWindow, Timestamp,
+    Timing, ToolVersion, Topic, Upload, UploadId, VideoFormat, VideoId, WorkerId,
 };
 
 use super::{
@@ -50,12 +50,16 @@ const NODES: [u64; 3] = [1, 2, 3];
 
 type Addresses = BTreeMap<NodeId, String>;
 
+const MP4: FileKind = FileKind::Video(VideoFormat::Mp4);
+
 fn commit(request: u8, upload: &Upload, chunks: usize, owner: Option<OwnerHash>) -> Change {
     let chunks = vec![ChunkId::of(b"chunk"); chunks];
     Change::CommitVideo {
         upload_id: upload.id,
         title: format!("Talk {request}"),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: MP4,
         object: Object::new(chunks.len() as u64, 1, chunks).unwrap(),
         owner,
     }
@@ -391,21 +395,21 @@ impl Cluster {
     }
 
     /// Waits until the leader may use every command that this version knows.
-    fn all_know_jobs(&self) {
+    fn all_know_files(&self) {
         self.wait("every node is on the map", |cluster| {
             let leader = &cluster.running[&cluster.leader()];
             leader.metadata.all_know(CommandSet::NEWEST).then_some(())
         });
     }
 
-    /// Kills a follower, as if a version had run there that knows only these commands.
-    fn kill_older_follower(&mut self, request: u8, commands: CommandSet) -> u64 {
+    /// Kills a follower, as if a version had run there that does not know the newest commands.
+    fn kill_older_follower(&mut self, request: u8) -> u64 {
         let old = self.follower();
         let node_id = NodeId::new(old);
         self.kill(old);
         let map = self.running[&self.leader()].map();
         let node = MapNode {
-            commands,
+            commands: CommandSet::new(CommandSet::NEWEST.get() - 1),
             ..map.nodes[&node_id].clone()
         };
         let set_node = Command::UpdateClusterMap {
@@ -415,6 +419,19 @@ impl Cluster {
         let updated = Outcome::ClusterMapUpdated(map.epoch.next());
         assert_eq!(self.write(request, &set_node), updated);
         old
+    }
+
+    #[track_caller]
+    fn assert_waits_for_old_node(&self, request: u8, change: &Change) {
+        let refused = self.running[&self.leader()].propose(request, change.clone());
+        // On a busy machine, another node may lead by now.
+        assert!(
+            matches!(
+                refused,
+                Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
+            ),
+            "{refused:?}"
+        );
     }
 
     /// Has the leader write an entry that no client can ask for.
@@ -662,6 +679,7 @@ fn no_group_is_created_with_an_address_that_leads_elsewhere() {
 #[test]
 fn a_node_that_was_away_gets_the_entries_in_messages_of_any_size() {
     let mut cluster = Cluster::started(RARELY);
+    cluster.all_know_files();
     let away = cluster.follower();
     cluster.kill(away);
     for request in 0..10 {
@@ -675,6 +693,7 @@ fn a_node_that_was_away_gets_the_entries_in_messages_of_any_size() {
 #[test]
 fn a_node_that_was_away_for_long_gets_a_snapshot() {
     let mut cluster = Cluster::started(20);
+    cluster.all_know_files();
     let away = cluster.follower();
     let last_log = cluster.running[&away].last_log();
     cluster.kill(away);
@@ -841,7 +860,9 @@ fn a_client_can_use_any_node() {
                 let change = Change::CommitVideo {
                     upload_id: upload.id,
                     title: "Talk".into(),
+                    name: "talk.mp4".into(),
                     media_type: "video/mp4".into(),
+                    kind: MP4,
                     object: Object::new(1, 1, vec![ChunkId::of(b"chunk")]).unwrap(),
                     owner: None,
                 };
@@ -968,72 +989,61 @@ fn an_upload_ends_12_hours_after_it_was_opened() {
 /// During an update, a node that cannot read a new entry would stop. The first job is part of the
 /// entry that saves the video, so nobody has to start it later.
 #[test]
-fn processing_is_repeated_once_every_metadata_node_knows_jobs() {
+fn processing_is_repeated_once_every_metadata_node_knows_the_command() {
     let mut cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
-    let old = cluster.kill_older_follower(1, CommandSet::default());
-
+    cluster.all_know_files();
     let upload = cluster.open_upload(2);
     let video_id = cluster.commit_video(3, &upload, 1);
     let state = cluster.settle();
     assert!(state.processing(video_id).is_some());
     assert_eq!(state.jobs().count(), 1);
-    let start = Change::StartProcessing { video_id };
-    let refused = cluster.running[&cluster.leader()].propose(4, start.clone());
-    // On a busy machine, another node may lead by now.
-    assert!(
-        matches!(
-            refused,
-            Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
-        ),
-        "{refused:?}"
-    );
 
+    let old = cluster.kill_older_follower(1);
+    let start = Change::StartProcessing { video_id };
+    cluster.assert_waits_for_old_node(4, &start);
     cluster.start([old]);
     assert_eq!(cluster.propose(5, &start), Outcome::ProcessingStarted);
     assert_eq!(cluster.settle().jobs().count(), 1);
 }
 
-/// An older node would skip the owner, so its state would differ from that of the others.
+/// An older node would skip the name and the kind, so its state would differ from that of the
+/// others.
 #[test]
-fn a_commit_with_an_owner_waits_until_every_metadata_node_knows_owners() {
+fn a_file_is_saved_once_every_metadata_node_knows_all_about_it() {
     let mut cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
-    let old = cluster.kill_older_follower(1, CommandSet::PUBLISHED_EVENTS);
-    let upload = cluster.open_upload(2);
+    cluster.all_know_files();
+    let old = cluster.kill_older_follower(1);
     let owner = OwnerHash::from_bytes([7; 32]);
-    let owned = commit(3, &upload, 1, Some(owner));
-    let refused = cluster.running[&cluster.leader()].propose(3, owned.clone());
-    // On a busy machine, another node may lead by now.
-    assert!(
-        matches!(
-            refused,
-            Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
-        ),
-        "{refused:?}"
-    );
-    let other = cluster.open_upload(4);
-    let without = cluster.commit_video(5, &other, 1);
-    let state = cluster.settle();
-    assert_eq!(state.videos().len(), 1);
-    assert_eq!(state.video(without).unwrap().owner, None);
+    let commits = [(2, Some(owner)), (4, None)].map(|(request, owner)| {
+        let upload = cluster.open_upload(request);
+        (request + 1, owner, commit(request, &upload, 1, owner))
+    });
+    for (request, _, commit) in &commits {
+        cluster.assert_waits_for_old_node(*request, commit);
+    }
+    assert_eq!(cluster.settle().videos().len(), 0);
 
     // Its client has repeated the same request all the time.
     cluster.start([old]);
-    let Outcome::VideoCommitted(id) = cluster.propose(3, &owned) else {
-        panic!("the video was not committed");
-    };
-    let state = cluster.settle();
-    assert_eq!(state.videos().len(), 2);
-    assert_eq!(state.video(id).unwrap().owner, Some(owner));
+    for (request, owner, commit) in &commits {
+        let Outcome::VideoCommitted(id) = cluster.propose(*request, commit) else {
+            panic!("the file was not saved");
+        };
+        let video = cluster.settle().video(id).unwrap();
+        assert_eq!(video.owner, *owner);
+        assert_eq!((&*video.name, video.kind), ("talk.mp4", MP4));
+    }
+    assert_eq!(cluster.settle().videos().len(), 2);
 }
 
 /// An older node applies the same entries without writing down any events.
 #[test]
 fn events_are_published_once_every_metadata_node_knows_the_command() {
     let mut cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
-    let old = cluster.kill_older_follower(1, CommandSet::HOT_VIDEOS);
+    cluster.all_know_files();
+    let first = cluster.open_upload(2);
+    let first = cluster.commit_video(3, &first, 1);
+    let old = cluster.kill_older_follower(1);
     let log = Arc::new(Topics::default());
     for node in cluster.running.values() {
         let (metadata, log) = (Arc::clone(&node.metadata), Arc::clone(&log));
@@ -1045,8 +1055,6 @@ fn events_are_published_once_every_metadata_node_knows_the_command() {
         status.outbox
     };
 
-    let first = cluster.open_upload(2);
-    let first = cluster.commit_video(3, &first, 1);
     cluster.pause(Duration::from_millis(2_500));
     assert_eq!(outbox(&cluster), None);
 
@@ -1071,11 +1079,11 @@ fn jobs_are_renewed_once_every_metadata_node_knows_the_command() {
     let lease_over = Duration::from_secs(1);
     cluster.silence = SilenceLimits::default().with_leases_over_after(lease_over);
     cluster.start(NODES);
-    cluster.all_know_jobs();
-    let old = cluster.kill_older_follower(1, CommandSet::JOBS);
-
+    cluster.all_know_files();
     let upload = cluster.open_upload(2);
     cluster.commit_video(3, &upload, 1);
+    let old = cluster.kill_older_follower(1);
+
     let first = |state: &State| state.jobs().next().unwrap().job.clone();
     let job = first(&cluster.settle());
     let older = Job::first(job.original, ToolVersion::new("older tools"));
@@ -1107,7 +1115,7 @@ fn jobs_are_renewed_once_every_metadata_node_knows_the_command() {
 #[test]
 fn any_node_starts_the_processing_of_a_video_and_shows_how_far_it_is() {
     let cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
+    cluster.all_know_files();
     let upload = cluster.open_upload(1);
     let video_id = cluster.commit_video(2, &upload, 1);
     let unknown = VideoId::from_bytes([9; 16]);
@@ -1129,7 +1137,7 @@ fn any_node_starts_the_processing_of_a_video_and_shows_how_far_it_is() {
 #[test]
 fn the_live_list_names_the_output_of_a_job_before_it_is_published() {
     let cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
+    cluster.all_know_files();
     let upload = cluster.open_upload(1);
     let video = cluster.commit_video(2, &upload, 1);
     let original = ChunkId::of(b"chunk");
@@ -1156,25 +1164,17 @@ fn the_live_list_names_the_output_of_a_job_before_it_is_published() {
 #[test]
 fn a_video_turns_hot_once_every_metadata_node_knows_the_command() {
     let mut cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
-    let old = cluster.kill_older_follower(1, CommandSet::RENEWED_JOBS);
+    cluster.all_know_files();
     let upload = cluster.open_upload(2);
     let video_id = cluster.commit_video(3, &upload, 1);
+    let old = cluster.kill_older_follower(1);
     let made = cluster.make_sound(10);
     let set = |heat, window| Change::SetHot {
         video_id,
         heat,
         window: TimeWindow::new(window),
     };
-    let refused = cluster.running[&cluster.leader()].propose(20, set(Heat::Hot, 1));
-    // On a busy machine, another node may lead by now.
-    assert!(
-        matches!(
-            refused,
-            Err(RaftMetadataError::OldNode | RaftMetadataError::NotLeader { .. })
-        ),
-        "{refused:?}"
-    );
+    cluster.assert_waits_for_old_node(20, &set(Heat::Hot, 1));
     let list =
         |cluster: &Cluster, known| cluster.ask(cluster.leader(), |node| node.live_list(known));
     let news = |cluster: &Cluster| {
@@ -1191,7 +1191,7 @@ fn a_video_turns_hot_once_every_metadata_node_knows_the_command() {
     assert_eq!(news(&cluster), (version, HotList::default()));
 
     cluster.start([old]);
-    cluster.all_know_jobs();
+    cluster.all_know_files();
     assert_eq!(list(&cluster, Some(version)), None);
     assert_eq!(cluster.propose(21, &set(Heat::Hot, 2)), Outcome::HeatSet);
     let hot = list(&cluster, Some(version)).unwrap();
@@ -1219,7 +1219,7 @@ fn a_video_turns_hot_once_every_metadata_node_knows_the_command() {
 #[test]
 fn a_decision_from_the_future_is_refused_without_an_entry() {
     let cluster = Cluster::started(RARELY);
-    cluster.all_know_jobs();
+    cluster.all_know_files();
     let upload = cluster.open_upload(1);
     let video_id = cluster.commit_video(2, &upload, 1);
     let now = Env::real().clock.now();

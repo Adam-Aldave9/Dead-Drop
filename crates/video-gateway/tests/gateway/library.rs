@@ -16,10 +16,11 @@ use video_events::{Faults, MemoryLog};
 use video_gateway::{Routers, Services, Sizes, WebPage};
 use video_rpc::KnownMap;
 use video_types::{
-    Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog as _, FrameRate, Homes,
-    Metadata, NodeId, Object, Offset, Outcome, OwnerHash, OwnerKey, Plan, Planned, PlaybackEvent,
-    Processing, Progress, Quality, Rendition, Reply, RequestId, Segment, StoreError, Timestamp,
-    Timing, Upload, UploadId, Version, VersionNumber, Video, VideoId, api::ClusterStatus,
+    Change, ChunkCopy, ChunkId, Chunks, Cluster, Encoded, Event, EventLog as _, FileKind,
+    FrameRate, Homes, Metadata, NodeId, Object, Offset, Outcome, OwnerHash, OwnerKey, Plan,
+    Planned, PlaybackEvent, Processing, Progress, Quality, Rendition, Reply, RequestId, Segment,
+    StoreError, Timestamp, Timing, Upload, UploadId, Version, VersionNumber, Video, VideoFormat,
+    VideoId, api::ClusterStatus,
 };
 
 pub const TALK: VideoId = VideoId::from_bytes([1; 16]);
@@ -112,7 +113,9 @@ impl Metadata for Library {
             let video = Video {
                 id,
                 title: "talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 created_at: Timestamp::from_millis(0),
                 original: original(),
                 owner: (id == TALK).then(|| OwnerHash::of(&KEY)),

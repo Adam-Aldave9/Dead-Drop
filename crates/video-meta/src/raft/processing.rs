@@ -26,7 +26,7 @@ impl RaftMetadata {
         let Ok(term) = self.leading_term() else {
             return Ok(());
         };
-        if !self.all_know(CommandSet::RENEWED_JOBS) {
+        if !self.all_know(CommandSet::FILES) {
             return Ok(());
         }
         let clock = &*self.env.clock;

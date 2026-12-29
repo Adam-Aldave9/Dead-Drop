@@ -9,9 +9,9 @@ use proptest::prelude::*;
 use video_meta::State;
 use video_types::{
     ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber, FailureDomain,
-    Heat, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node, NodeId,
-    NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment, Task,
-    TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    FileKind, Heat, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node,
+    NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment,
+    Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoFormat, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -66,7 +66,9 @@ fn commit(upload: u8, video: u8) -> Command {
         video_id: video_id(video),
         // Two uploads never make the same video.
         title: format!("Video {video} of upload {upload}"),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: FileKind::Video(VideoFormat::Mp4),
         object: original(video),
         first_job: Some(first_job(video)),
         owner: owner(video),
@@ -417,7 +419,9 @@ fn entries_are_still_written_and_read_as_before() {
                 upload_id: upload_id(0xa1),
                 video_id: video_id(0xb2),
                 title: "Größe \"1\"".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: Object::new(5, 4, vec![ChunkId::of(b"data"), ChunkId::of(b"s")]).unwrap(),
                 first_job: None,
                 owner: None,
@@ -490,7 +494,9 @@ fn entries_are_still_written_and_read_as_before() {
                 upload_id: upload_id(0xa2),
                 video_id: video_id(0xb3),
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: Object::new(4, 4, vec![ChunkId::of(b"data")]).unwrap(),
                 first_job: None,
                 owner: Some(OwnerHash::from_bytes([0x17; 32])),

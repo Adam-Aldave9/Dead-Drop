@@ -94,7 +94,7 @@ async fn an_upload_prints_its_link_and_tells_the_key_apart_from_it() {
     let id = "00112233445566778899aabbccddeeff";
     let opened = format!(r#"{{"id":"{id}","deadline":0,"part_size":4194304}}"#);
     let saved = format!(
-        r#"{{"id":"{id}","title":"Cargo","media_type":"video/mp4","size":4,"created_at":0}}"#
+        r#"{{"id":"{id}","title":"Cargo","name":"Cargo.toml","media_type":"video/mp4","kind":"other","size":4,"created_at":0}}"#
     );
     let answers = [("201 Created", &*opened), ("200 OK", &*saved)];
     let (gateway, answering) = node_with(&answers).await;

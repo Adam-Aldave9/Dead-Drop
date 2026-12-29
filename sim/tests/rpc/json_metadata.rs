@@ -55,14 +55,18 @@ impl Metadata for JsonMetadata {
             Change::CommitVideo {
                 upload_id,
                 title,
+                name,
                 media_type,
+                kind,
                 object,
                 owner,
             } => Command::CommitVideo {
                 upload_id,
                 video_id: VideoId::from_bytes(self.env.random_bytes()),
                 title,
+                name,
                 media_type,
+                kind,
                 first_job: Some(Job::first(object.id(), ToolVersion::current())),
                 object,
                 owner,

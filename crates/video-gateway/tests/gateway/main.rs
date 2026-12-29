@@ -7,6 +7,7 @@
 
 mod analytics;
 mod downloads;
+mod kinds;
 mod library;
 mod limits;
 mod ports;

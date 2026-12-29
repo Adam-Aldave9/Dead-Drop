@@ -200,7 +200,10 @@ fn a_file_becomes_a_video() {
     with_nodes(NO_LIMIT, async {
         let cli = Cli::with_file(&file(SIZE));
         let video = cli.put().await.unwrap();
-        assert_eq!((&*video.title, &*video.media_type), ("Talk", "video/mp4"));
+        assert_eq!(
+            (&*video.title, &*video.name, &*video.media_type),
+            ("Talk", "Talk.mp4", "video/mp4")
+        );
         assert_eq!(cli.sent(), Vec::from_iter(0..PARTS));
         let client = Client::new();
         assert_only_video(&client, &video, &file(SIZE)).await;

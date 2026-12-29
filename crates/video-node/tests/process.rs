@@ -405,6 +405,7 @@ async fn an_upload_and_its_video_survive_kills_of_all_nodes() {
     let nodes = cluster.start_all().await;
     let commit = serde_json::to_vec(&CommitUpload {
         title: "Video".into(),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
         parts: parts.clone(),
     });

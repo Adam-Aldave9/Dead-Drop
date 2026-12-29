@@ -29,10 +29,11 @@ use video_gateway::{Services, Sizes, WebPage};
 use video_meta::{State, apply};
 use video_rpc::KnownMap;
 use video_types::{
-    Change, ChunkCopy, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FrameRate, Homes,
-    HotList, Job, JobOutput, LeaseToken, LogPosition, Metadata, News, NodeId, Object, Outcome,
-    Plan, Processing, Quality, Rendition, Reply, RequestId, RequeueReason, Segment, StoreError,
-    Task, Timing, ToolVersion, Upload, UploadId, VersionNumber, Video, VideoId, WorkerId,
+    Change, ChunkCopy, ChunkId, Chunks, Cluster, Command, Encoded, Entry, FileKind, FrameRate,
+    Homes, HotList, Job, JobOutput, LeaseToken, LogPosition, Metadata, News, NodeId, Object,
+    Outcome, Plan, Processing, Quality, Rendition, Reply, RequestId, RequeueReason, Segment,
+    StoreError, Task, Timing, ToolVersion, Upload, UploadId, VersionNumber, Video, VideoFormat,
+    VideoId, WorkerId,
     api::{ClusterStatus, Failure, ProcessingState, PublishedVersion, VideoDetails},
 };
 
@@ -153,7 +154,9 @@ impl Library {
             upload_id,
             video_id,
             title: original.into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             first_job: has_first_job.then(|| Job::first(object.id(), ToolVersion::current())),
             object,
             owner: None,

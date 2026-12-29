@@ -6,7 +6,7 @@ use proptest::{collection::vec, prelude::*};
 use tokio::{sync::Notify, task::JoinSet};
 use turmoil::Sim;
 use video_types::{
-    ChunkId, MAX_CHUNKS, UploadId,
+    AudioFormat, ChunkId, FileKind, ImageFormat, MAX_CHUNKS, UploadId, VideoFormat,
     api::{CommitUpload, Health, MissingParts, OpenedUpload, VideoInfo},
 };
 
@@ -106,6 +106,7 @@ fn only_known_video_types_are_sent_as_such() {
             let parts = vec![client.store(upload.id, 0, b"data").await];
             let committing = CommitUpload {
                 title: "Video".into(),
+                name: "video.mp4".into(),
                 media_type: claimed.into(),
                 parts,
             };
@@ -113,6 +114,49 @@ fn only_known_video_types_are_sent_as_such() {
             let answer = client.get(&original(video.id)).await;
             assert_eq!(answer.header("content-type"), Some(sent));
             assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
+        }
+    });
+}
+
+#[test]
+fn any_gateway_tells_by_the_first_bytes_what_a_file_is() {
+    const FILM: &[u8] = b"\0\0\0\x10ftypisom\0\0\0\0";
+    with_nodes(NO_LIMIT, |_| async move {
+        let later = [&file(PART as usize), FILM].concat();
+        for (data, declared, kind) in [
+            (FILM, "text/html", FileKind::Video(VideoFormat::Mp4)),
+            (FILM, "audio/mp4", FileKind::Audio(AudioFormat::M4a)),
+            (
+                b"\x89PNG\r\n\x1a\n",
+                "video/mp4",
+                FileKind::Image(ImageFormat::Png),
+            ),
+            (b"<html>", "video/mp4", FileKind::Other),
+            (&later, "video/mp4", FileKind::Other),
+            (b"", "video/mp4", FileKind::Other),
+        ] {
+            for gateway in NODES {
+                let client = Client::of(gateway);
+                let upload = client.open().await;
+                let mut parts = Vec::new();
+                for (number, data) in data.chunks(PART as usize).enumerate() {
+                    parts.push(client.store(upload.id, number, data).await);
+                }
+                let committing = CommitUpload {
+                    title: "Holidays".into(),
+                    name: "IMG 1.tar.gz".into(),
+                    media_type: declared.into(),
+                    parts,
+                };
+                let saved: VideoInfo = client.send(commit(upload.id, &committing)).await.json();
+                assert_eq!(saved.kind, kind, "{declared} on {gateway}");
+                assert_eq!(
+                    (&*saved.title, &*saved.name, &*saved.media_type),
+                    ("Holidays", "IMG 1.tar.gz", declared)
+                );
+                let shown = client.get(&format!("/v1/videos/{}", saved.id)).await;
+                assert_eq!(shown.json::<VideoInfo>(), saved);
+            }
         }
     });
 }
@@ -300,6 +344,11 @@ fn each_mistake_has_its_own_status() {
         for title in [String::new(), "x".repeat(1_025)] {
             let untitled = mp4(&title, vec![full]);
             send(commit(upload, &untitled)).await.assert_refused(422);
+            let nameless = CommitUpload {
+                name: title,
+                ..mp4("Video", vec![full])
+            };
+            send(commit(upload, &nameless)).await.assert_refused(422);
         }
         let mut typeless = mp4("Video", vec![full]);
         typeless.media_type.clear();

@@ -120,6 +120,29 @@ message CommitVideo {
   Object object = 4;
   // The hash of the uploader's key. Not set if the client sent none.
   optional bytes owner = 5;
+  // The file's own name.
+  string name = 6;
+  FileKind kind = 7;
+}
+
+// What a file is, by its first bytes. Each format belongs to one group.
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_OTHER = 1;
+  FILE_KIND_VIDEO_MP4 = 2;
+  FILE_KIND_VIDEO_QUICK_TIME = 3;
+  FILE_KIND_VIDEO_MATROSKA = 4;
+  FILE_KIND_VIDEO_WEB_M = 5;
+  FILE_KIND_AUDIO_MP3 = 6;
+  FILE_KIND_AUDIO_M4A = 7;
+  FILE_KIND_AUDIO_FLAC = 8;
+  FILE_KIND_AUDIO_OGG = 9;
+  FILE_KIND_AUDIO_WAV = 10;
+  FILE_KIND_IMAGE_PNG = 11;
+  FILE_KIND_IMAGE_JPEG = 12;
+  FILE_KIND_IMAGE_GIF = 13;
+  FILE_KIND_IMAGE_WEB_P = 14;
+  FILE_KIND_IMAGE_AVIF = 15;
 }
 
 message DeleteVideo {
@@ -609,6 +632,8 @@ message Video {
   Object original = 5;
   // The hash of the uploader's key. Not set if the video has no owner.
   optional bytes owner = 6;
+  string name = 7;
+  FileKind kind = 8;
 }
 
 message Object {

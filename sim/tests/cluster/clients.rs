@@ -5,8 +5,8 @@ use video_env::{Env, sim::SimDisk};
 use video_meta::{Members, State};
 use video_sim::dice::Dice;
 use video_types::{
-    Change, ChunkId, ClusterMap, NodeState, Object, Outcome, OwnerHash, OwnerKey, RequestId,
-    StoreError, UploadId, VideoId,
+    Change, ChunkId, ClusterMap, FileKind, NodeState, Object, Outcome, OwnerHash, OwnerKey,
+    RequestId, StoreError, UploadId, VideoFormat, VideoId,
 };
 
 use crate::{
@@ -214,7 +214,9 @@ async fn ask(
         Question::Commit(upload_id) => Change::CommitVideo {
             upload_id,
             title: title(upload_id),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             object: object(upload_id),
             owner: Some(owner(upload_id)),
         },

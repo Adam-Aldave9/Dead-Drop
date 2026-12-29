@@ -28,22 +28,20 @@ impl RaftMetadata {
             Change::CommitVideo {
                 upload_id,
                 title,
+                name,
                 media_type,
+                kind,
                 object,
                 owner,
             } => {
-                if owner.is_some() {
-                    // Only the leader's map says for sure what the others know.
-                    self.leading_term()?;
-                    if !self.all_know(CommandSet::OWNERS) {
-                        return Err(RaftMetadataError::OldNode);
-                    }
-                }
+                self.check_all_know_files()?;
                 let commit = |_| Command::CommitVideo {
                     upload_id,
                     video_id: VideoId::from_bytes(self.env.random_bytes()),
                     title,
+                    name,
                     media_type,
+                    kind,
                     first_job: Some(Job::first(object.id(), self.tool.clone())),
                     object,
                     owner,
@@ -56,11 +54,7 @@ impl RaftMetadata {
             }
             Change::StartProcessing { video_id } => match self.video(video_id).await? {
                 Some(video) => {
-                    // Only the leader's map says for sure what the others know.
-                    self.leading_term()?;
-                    if !self.all_know(CommandSet::JOBS) {
-                        return Err(RaftMetadataError::OldNode);
-                    }
+                    self.check_all_know_files()?;
                     let original = video.original.id();
                     let start = |_| Command::StartProcessing {
                         original,
@@ -75,11 +69,7 @@ impl RaftMetadata {
                 heat,
                 window,
             } => {
-                // Only the leader's map says for sure what the others know.
-                self.leading_term()?;
-                if !self.all_know(CommandSet::HOT_VIDEOS) {
-                    return Err(RaftMetadataError::OldNode);
-                }
+                self.check_all_know_files()?;
                 if is_too_far_ahead(window, self.confirmed_time().await?) {
                     warn!(video = %video_id, %window, "refused a decision from the future");
                     return Ok(Outcome::WindowAhead);
@@ -91,6 +81,17 @@ impl RaftMetadata {
                 };
                 self.write(request_id, set).await
             }
+        }
+    }
+
+    /// An older node would skip a new field without an error, and end up with another state.
+    fn check_all_know_files(&self) -> Result<(), RaftMetadataError> {
+        // Only the leader's map says for sure what the others know.
+        self.leading_term()?;
+        if self.all_know(CommandSet::FILES) {
+            Ok(())
+        } else {
+            Err(RaftMetadataError::OldNode)
         }
     }
 }

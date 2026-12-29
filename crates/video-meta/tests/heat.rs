@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::{prelude::*, sample::subsequence};
 use video_meta::State;
 use video_types::{
-    ChunkId, Command, Entry, Heat, HotList, LogPosition, Object, Outcome, RequestId, TimeWindow,
-    Timestamp, UploadId, VideoId,
+    ChunkId, Command, Entry, FileKind, Heat, HotList, LogPosition, Object, Outcome, RequestId,
+    TimeWindow, Timestamp, UploadId, VideoFormat, VideoId,
 };
 
 const MOST: u8 = HotList::MOST_VIDEOS as u8;
@@ -57,7 +57,9 @@ impl Log {
             upload_id,
             video_id: video_id(video),
             title: format!("Video {video}"),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             object: Object::new(1, 1, vec![ChunkId::of(&[video])]).unwrap(),
             first_job: None,
             owner: None,

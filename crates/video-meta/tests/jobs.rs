@@ -16,10 +16,11 @@ use std::{
 use proptest::{prelude::*, sample::Index};
 use video_meta::{JobState, LogEvent, State, apply};
 use video_types::{
-    ChunkId, ClusterId, Command, Encoded, Entry, EventNumber, FrameRate, Job, JobId, JobOutput,
-    LONGEST_VIDEO, LeaseToken, LogPosition, MOST_JOBS, Object, ObjectId, Outcome, Plan, Planned,
-    Processing, Progress, Quality, Rendition, RequestId, RequeueReason, Segment, Task, Timestamp,
-    Timing, ToolVersion, UploadId, Version, VersionNumber, VideoEvent, VideoId, WorkerId,
+    ChunkId, ClusterId, Command, Encoded, Entry, EventNumber, FileKind, FrameRate, Job, JobId,
+    JobOutput, LONGEST_VIDEO, LeaseToken, LogPosition, MOST_JOBS, Object, ObjectId, Outcome, Plan,
+    Planned, Processing, Progress, Quality, Rendition, RequestId, RequeueReason, Segment, Task,
+    Timestamp, Timing, ToolVersion, UploadId, Version, VersionNumber, VideoEvent, VideoFormat,
+    VideoId, WorkerId,
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -157,7 +158,9 @@ impl Log {
             upload_id,
             video_id,
             title: "Talk".into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             object: file(original),
             first_job,
             owner: None,

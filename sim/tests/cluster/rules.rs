@@ -168,7 +168,7 @@ fn is_original(upload: UploadId, id: VideoId, video: &Video) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use video_types::{Timestamp, Upload};
+    use video_types::{FileKind, Timestamp, Upload, VideoFormat};
 
     use super::*;
 
@@ -211,7 +211,9 @@ mod tests {
         Video {
             id: VIDEO,
             title: title(UPLOAD),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             created_at: Timestamp::from_millis(0),
             original: object(UPLOAD),
             owner: Some(owner(UPLOAD)),

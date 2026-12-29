@@ -56,7 +56,7 @@ impl RaftMetadata {
         log: &dyn EventLog,
         last: &mut EventNumber,
     ) -> Result<(), PublishError> {
-        if self.leading_term().is_err() || !self.all_know(CommandSet::PUBLISHED_EVENTS) {
+        if self.leading_term().is_err() || !self.all_know(CommandSet::FILES) {
             return Ok(());
         }
         let Some(cluster) = self.state.read(|state| state.outbox().cluster()) else {

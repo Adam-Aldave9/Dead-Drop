@@ -11,7 +11,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, info};
 use video_env::Env;
 use video_types::{
-    Change, ChunkId, MAX_CHUNKS, Object, Outcome, OwnerHash, RequestId, UploadId,
+    Change, ChunkId, FileKind, Homes, MAX_CHUNKS, Object, Outcome, OwnerHash, RequestId, UploadId,
     api::{CommitUpload, Limits, OpenedUpload, StoredPart, VideoInfo},
 };
 
@@ -100,13 +100,17 @@ pub(crate) async fn commit(
     let body = Json::<CommitUpload>::from_request(request, &());
     let Json(commit) = gateway.env.timeout(BODY_TIME, body).await??;
     check_text("title", &commit.title)?;
+    check_text("name", &commit.name)?;
     check_text("media type", &commit.media_type)?;
 
     let object = gateway.object(upload_id, commit.parts).await?;
+    let kind = gateway.kind(&object, &commit.media_type).await?;
     let change = Change::CommitVideo {
         upload_id,
         title: commit.title,
+        name: commit.name,
         media_type: commit.media_type,
+        kind,
         object,
         owner,
     };
@@ -205,6 +209,17 @@ impl Gateway {
         let size = sizes.into_iter().map(u64::from).sum();
         self.check_size(size)?;
         Ok(Object::new(size, self.sizes.part, parts)?)
+    }
+
+    /// Call this once the chunks are confirmed, so that at least two nodes can answer. Every
+    /// gateway decides the same, because it depends only on the bytes and on what was declared.
+    async fn kind(&self, object: &Object, declared: &str) -> Result<FileKind, ApiError> {
+        let Some(first) = object.chunks().first() else {
+            return Ok(FileKind::recognize(&[], declared));
+        };
+        let _slot = self.part_slots.acquire().await?;
+        let copy = self.chunks.get(*first, Homes::Three).await?;
+        Ok(FileKind::recognize(&copy.data, declared))
     }
 }
 

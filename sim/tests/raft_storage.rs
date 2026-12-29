@@ -30,8 +30,8 @@ use video_env::{
 };
 use video_meta::{Member, RaftStorage, State, TypeConfig, apply};
 use video_types::{
-    ChunkId, Command, Entry, InstanceId, LogPosition, NodeId, Object, RequestId, Timestamp,
-    UploadId, VideoId,
+    ChunkId, Command, Entry, FileKind, InstanceId, LogPosition, NodeId, Object, RequestId,
+    Timestamp, UploadId, VideoFormat, VideoId,
 };
 
 type LogEntry = EntryOf<TypeConfig>;
@@ -135,7 +135,9 @@ fn commit_video(index: u64) -> Entry {
         upload_id: UploadId::from_bytes([index as u8 - 1; 16]),
         video_id: VideoId::from_bytes([index as u8; 16]),
         title: format!("Talk {index}"),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: FileKind::Video(VideoFormat::Mp4),
         object: Object::new(CHUNKS as u64, 1, vec![ChunkId::of(b"chunk"); CHUNKS]).unwrap(),
         first_job: None,
         owner: None,

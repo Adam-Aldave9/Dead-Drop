@@ -1,4 +1,5 @@
 mod jobs;
+mod kind;
 mod processing;
 mod workers;
 
@@ -417,7 +418,9 @@ impl From<&Video> for proto::Video {
         Self {
             id: bytes(video.id.as_bytes()),
             title: video.title.clone(),
+            name: video.name.clone(),
             media_type: video.media_type.clone(),
+            kind: proto::FileKind::from(video.kind).into(),
             created_at: video.created_at.as_millis(),
             original: Some((&video.original).into()),
             owner: video.owner.map(|owner| bytes(owner.as_bytes())),
@@ -429,11 +432,14 @@ impl TryFrom<proto::Video> for Video {
     type Error = Malformed;
 
     fn try_from(video: proto::Video) -> Result<Self, Malformed> {
+        let kind = video.kind().try_into()?;
         let original = video.original.ok_or(Malformed::Missing("original"))?;
         Ok(Self {
             id: video_id(&video.id)?,
             title: video.title,
+            name: video.name,
             media_type: video.media_type,
+            kind,
             created_at: Timestamp::from_millis(video.created_at),
             original: original.try_into()?,
             owner: video.owner.as_ref().map(owner_hash).transpose()?,
@@ -468,13 +474,17 @@ impl From<Change> for propose_request::Change {
             Change::CommitVideo {
                 upload_id,
                 title,
+                name,
                 media_type,
+                kind,
                 object,
                 owner,
             } => Self::CommitVideo(proto::CommitVideo {
                 upload_id: bytes(upload_id.as_bytes()),
                 title,
+                name,
                 media_type,
+                kind: proto::FileKind::from(kind).into(),
                 object: Some((&object).into()),
                 owner: owner.map(|owner| bytes(owner.as_bytes())),
             }),
@@ -511,7 +521,9 @@ impl TryFrom<propose_request::Change> for Change {
             propose_request::Change::OpenUpload(proto::OpenUpload {}) => Self::OpenUpload,
             propose_request::Change::CommitVideo(commit) => Self::CommitVideo {
                 upload_id: upload_id(&commit.upload_id)?,
+                kind: commit.kind().try_into()?,
                 title: commit.title,
+                name: commit.name,
                 media_type: commit.media_type,
                 object: commit
                     .object
@@ -607,6 +619,7 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use video_types::{FileKind, VideoFormat};
 
     #[test]
     fn every_outcome_survives_the_trip() {
@@ -650,7 +663,9 @@ mod tests {
             let video = Video {
                 id: VideoId::from_bytes([1; 16]),
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 created_at: Timestamp::from_millis(5),
                 original: object.clone(),
                 owner,
@@ -661,7 +676,9 @@ mod tests {
             let change = Change::CommitVideo {
                 upload_id: UploadId::from_bytes([2; 16]),
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: object.clone(),
                 owner,
             };

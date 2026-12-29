@@ -90,7 +90,9 @@ mod tests {
 
     use futures_util::{FutureExt, StreamExt};
     use tokio::sync::Semaphore;
-    use video_types::{ChunkCopy, ChunkId, NodeId, Reply, Timestamp, Video, VideoId};
+    use video_types::{
+        ChunkCopy, ChunkId, FileKind, NodeId, Reply, Timestamp, Video, VideoFormat, VideoId,
+    };
 
     use super::*;
 
@@ -162,7 +164,9 @@ mod tests {
         let video = Video {
             id: VideoId::from_bytes([1; 16]),
             title: "Video".into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             created_at: Timestamp::from_millis(0),
             original: object(),
             owner: None,

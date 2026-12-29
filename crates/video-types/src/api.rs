@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, ClusterEvent, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality,
-    Timestamp, ToolVersion, Totals, UploadId, VersionNumber, Video, VideoId, WorkerId,
+    ChunkId, ClusterEvent, Epoch, FileKind, Missing, NodeId, Planned, Processing, Progress,
+    Quality, Timestamp, ToolVersion, Totals, UploadId, VersionNumber, Video, VideoId, WorkerId,
 };
 
 /// Names the [`SessionId`](crate::SessionId) of a viewer. Without it, a request is not counted.
@@ -45,6 +45,9 @@ pub struct StoredPart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitUpload {
     pub title: String,
+    /// The file's own name.
+    pub name: String,
+    /// Only a hint. The first bytes decide what the file is.
     pub media_type: String,
     pub parts: Vec<ChunkId>,
 }
@@ -60,7 +63,10 @@ pub struct MissingParts {
 pub struct VideoInfo {
     pub id: VideoId,
     pub title: String,
+    pub name: String,
+    /// What the client declared.
     pub media_type: String,
+    pub kind: FileKind,
     pub size: u64,
     pub created_at: Timestamp,
 }
@@ -306,7 +312,9 @@ impl From<&Video> for VideoInfo {
         Self {
             id: video.id,
             title: video.title.clone(),
+            name: video.name.clone(),
             media_type: video.media_type.clone(),
+            kind: video.kind,
             size: video.original.size(),
             created_at: video.created_at,
         }
@@ -388,6 +396,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::VideoFormat;
 
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.
     #[test]
@@ -397,7 +406,9 @@ mod tests {
             video: VideoInfo {
                 id,
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 size: 2,
                 created_at: Timestamp::from_millis(3),
             },
@@ -418,7 +429,9 @@ mod tests {
         let expected = json!({
             "id": id,
             "title": "Talk",
+            "name": "talk.mp4",
             "media_type": "video/mp4",
+            "kind": {"video": "mp4"},
             "size": 2,
             "created_at": 3,
             "processing": {

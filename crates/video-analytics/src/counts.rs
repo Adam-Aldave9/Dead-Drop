@@ -158,6 +158,10 @@ impl Counts {
                 stalled_millis: millis.into(),
                 ..Totals::default()
             }),
+            Ok(PlaybackEvent::Downloaded { video }) => self.total(video).add(Totals {
+                downloads: 1,
+                ..Totals::default()
+            }),
             Ok(PlaybackEvent::Seek { .. } | PlaybackEvent::Tick { .. }) => {}
             Err(_) => self.unreadable = self.unreadable.saturating_add(1),
         }

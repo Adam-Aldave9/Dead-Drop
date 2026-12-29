@@ -58,6 +58,8 @@ export type VideoAnalytics = {
   views: number;
   stalls: number;
   stalled_millis: number;
+  /** How often somebody began to save the file. */
+  downloads: number;
   watched_seconds: number;
   /** How often each segment was played, from the first one to the last. */
   plays: number[];

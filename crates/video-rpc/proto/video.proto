@@ -734,6 +734,7 @@ message Stats {
   uint64 stalled_millis = 4;
   // By segment. Those that nobody has played are missing.
   map<uint32, uint64> plays = 5;
+  uint64 downloads = 6;
 }
 
 message GetTimelineRequest {}

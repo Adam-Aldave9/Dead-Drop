@@ -13,9 +13,10 @@ use std::{
     time::Duration,
 };
 
+use redb::TableDefinition;
 use video_analytics::{Counts, Decision, FileError, Store, Thresholds, Timeline, WINDOW};
 use video_env::{
-    Disk, File,
+    Disk, File, database,
     sim::{Fault, SimDisk},
 };
 use video_types::{
@@ -74,6 +75,10 @@ fn stalled(session: u8, of: u8, millis: u32) -> PlaybackEvent {
         segment: 0,
         millis,
     }
+}
+
+fn downloaded(of: u8) -> PlaybackEvent {
+    PlaybackEvent::Downloaded { video: video(of) }
 }
 
 fn tick(partition: Partition, by: u8) -> PlaybackEvent {
@@ -146,6 +151,7 @@ impl Log {
                         self.append(partition, played(0, of, window));
                         if window == 0 {
                             self.append(partition, started(0, of));
+                            self.append(partition, downloaded(of));
                         }
                         self.append(partition, stalled(0, of, 100 + window));
                     }
@@ -316,6 +322,14 @@ impl Node {
         Ok(())
     }
 
+    /// Opens the file, and counts all that the log still has.
+    fn start_again(&self) -> Known {
+        let (store, mut counts, mut timeline) = self.open().unwrap();
+        self.stage.set(Some(0));
+        self.read(&store, &mut counts, &mut timeline).unwrap();
+        self.known.take().remove(0)
+    }
+
     fn ask(&self, store: &Store, now: Timestamp) -> Result<Known, FileError> {
         let mut saved = store.read()?;
         let (counts, timeline) = (saved.counts(DEMO, PARTITIONS), saved.timeline);
@@ -414,6 +428,7 @@ fn the_stages_have_what_the_crashes_should_meet() {
         views: watched.len() as u64,
         stalls: watched.iter().sum(),
         stalled_millis: watched.iter().flat_map(|&windows| 100..100 + windows).sum(),
+        downloads: watched.len() as u64,
     };
     let last = known.last().unwrap();
     assert_eq!(last.stats, [(totals, plays.clone()), (totals, plays)]);
@@ -478,13 +493,7 @@ fn starts_again_after(damages: impl Fn(&dyn File, u64) + 'static) {
         let node = Node::new();
         node.create_root();
         node.log.borrow_mut().enter(Stage::Watch(8, [6, 1]));
-        let read = || {
-            let (store, mut counts, mut timeline) = node.open().unwrap();
-            node.stage.set(Some(0));
-            node.read(&store, &mut counts, &mut timeline).unwrap();
-            node.known.take().remove(0)
-        };
-        let expected = read();
+        let expected = node.start_again();
         let mut set_aside = 0;
         for offset in (0..).step_by(BLOCK as usize) {
             let file = node.disk.open_or_create(Path::new(FILE)).unwrap();
@@ -494,7 +503,7 @@ fn starts_again_after(damages: impl Fn(&dyn File, u64) + 'static) {
             damages(&*file, offset);
             file.sync().unwrap();
             drop(file);
-            assert_eq!(read(), expected, "damage at {offset}");
+            assert_eq!(node.start_again(), expected, "damage at {offset}");
             let damaged = Path::new(DAMAGED);
             if node.disk.open(damaged).is_ok() {
                 node.disk.remove_file(damaged).unwrap();
@@ -520,6 +529,32 @@ fn a_damaged_byte_costs_no_counts() {
 #[test]
 fn a_file_without_its_end_costs_no_counts() {
     starts_again_after(|file, offset| file.set_len(offset).unwrap());
+}
+
+/// Such a row can still be read by redb, but not by us.
+#[test]
+fn a_file_from_before_downloads_were_counted_costs_no_counts() {
+    let mut sim = video_sim::builder(1).build();
+    sim.client("node", async {
+        let node = Node::new();
+        node.create_root();
+        node.log.borrow_mut().enter(Stage::Watch(8, [6, 1]));
+        let expected = node.start_again();
+
+        let database = database::open(&node.disk, Path::new(ROOT), "analytics.redb", |_| Ok(()))?;
+        let transaction = database.begin_write()?;
+        let old = br#"{"views":1,"stalls":8,"stalled_millis":828}"#;
+        transaction
+            .open_table(TableDefinition::<&[u8; 16], &[u8]>::new("totals"))?
+            .insert(video(1).as_bytes(), old.as_slice())?;
+        transaction.commit()?;
+        drop(database);
+
+        assert_eq!(node.start_again(), expected);
+        assert!(node.disk.open(Path::new(DAMAGED)).is_ok());
+        Ok(())
+    });
+    sim.run().unwrap();
 }
 
 #[test]

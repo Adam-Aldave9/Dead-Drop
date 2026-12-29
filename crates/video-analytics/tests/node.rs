@@ -303,7 +303,7 @@ impl World {
     }
 }
 
-/// Every viewer stalls in every segment.
+/// Every viewer stalls in every segment, and the first one saves the file at the start.
 fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent> {
     (0..VIEWERS).flat_map(move |viewer| {
         let session = SessionId::from_bytes([viewer; 16]);
@@ -327,7 +327,10 @@ fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent
         };
         let started = PlaybackEvent::Started { video, session };
         let started = (segment == 0).then_some(started);
-        started.into_iter().chain([sent, played, stalled])
+        let downloaded = PlaybackEvent::Downloaded { video };
+        let downloaded = (segment == 0 && viewer == 0).then_some(downloaded);
+        let first = started.into_iter().chain(downloaded);
+        first.chain([sent, played, stalled])
     })
 }
 
@@ -340,6 +343,7 @@ fn complete(plays: BTreeMap<u32, u64>, viewers: Option<u64>) -> VideoStats {
             views: VIEWERS.into(),
             stalls,
             stalled_millis: stalls * u64::from(STALL),
+            downloads: 1,
         },
         plays,
     }

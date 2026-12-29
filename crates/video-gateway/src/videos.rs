@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, error::Error, sync::Arc};
+use std::{cmp::Reverse, error::Error, ops::Range, sync::Arc};
 
 use axum::{
     Json,
@@ -15,7 +15,7 @@ use axum::{
 };
 use tracing::{info, warn};
 use video_types::{
-    Change, Outcome, Video, VideoId,
+    Change, Outcome, PlaybackEvent, Video, VideoId,
     api::{ProcessingStatus, VideoDetails, VideoInfo, VideoList},
 };
 
@@ -81,7 +81,8 @@ pub(crate) async fn original(
 ) -> Result<Response, ApiError> {
     let Path(id) = path?;
     let video = gateway.video(id).await?;
-    file(gateway, video, &method, &headers, None)
+    let requested = range::requested(&method, &headers, video.original.size(), None)?;
+    Ok(file(gateway, video, requested))
 }
 
 /// The original as a file with a name. It has a version, because a browser starts over after a
@@ -96,7 +97,14 @@ pub(crate) async fn download(
     let video = gateway.video(id).await?;
     let name = attachment(&video.title, &video.media_type);
     let version = format!("\"{}\"", video.original.id());
-    let answer = file(gateway, video, &method, &headers, Some(&version))?;
+    let size = video.original.size();
+    let requested = range::requested(&method, &headers, size, Some(&version))?;
+    // The rest of a file that broke off belongs to a download that has been counted.
+    let is_new = requested.as_ref().is_none_or(|bytes| bytes.start == 0);
+    if method == Method::GET && is_new {
+        gateway.offer(&PlaybackEvent::Downloaded { video: id });
+    }
+    let answer = file(gateway, video, requested);
     let more = [
         (CONTENT_DISPOSITION, name),
         (ETAG, version),
@@ -106,15 +114,8 @@ pub(crate) async fn download(
     Ok((more, answer).into_response())
 }
 
-fn file(
-    gateway: Gateway,
-    video: Arc<Video>,
-    method: &Method,
-    headers: &HeaderMap,
-    version: Option<&str>,
-) -> Result<Response, ApiError> {
+fn file(gateway: Gateway, video: Arc<Video>, requested: Option<Range<u64>>) -> Response {
     let size = video.original.size();
-    let requested = range::requested(method, headers, size, version)?;
     let (status, bytes, content_range) = match requested {
         None => (StatusCode::OK, 0..size, None),
         Some(bytes) => {
@@ -132,7 +133,7 @@ fn file(
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
     let body = Body::new(Playback::new(gateway.chunks, video, bytes));
-    Ok((status, headers, content_range, body).into_response())
+    (status, headers, content_range, body).into_response()
 }
 
 /// Removes only the manifest. The chunks stay on the disks.

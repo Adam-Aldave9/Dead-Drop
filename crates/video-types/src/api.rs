@@ -592,13 +592,14 @@ mod tests {
                 views: 2,
                 stalls: 1,
                 stalled_millis: 400,
+                downloads: 5,
             },
             watched_seconds: 18,
             plays: vec![3, 0],
         };
         let expected = json!({
-            "viewers": null, "views": 2, "stalls": 1, "stalled_millis": 400, "watched_seconds": 18,
-            "plays": [3, 0],
+            "viewers": null, "views": 2, "stalls": 1, "stalled_millis": 400, "downloads": 5,
+            "watched_seconds": 18, "plays": [3, 0],
         });
         assert_eq!(serde_json::to_value(&analytics).unwrap(), expected);
         let report = PlaybackReport {

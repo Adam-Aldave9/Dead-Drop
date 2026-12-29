@@ -1,6 +1,10 @@
 //! What a browser gets when it saves the file of a video.
 
-use video_types::{OwnerKey, VideoId};
+use std::{sync::Arc, time::Duration};
+
+use video_env::Env;
+use video_events::{Faults, MemoryLog};
+use video_types::{OwnerKey, PlaybackEvent, VideoId};
 
 use crate::library::{
     Answer, KEY, NEW, SESSION, TALK, UNKNOWN, new_log, original, send, send_with, stored,
@@ -82,14 +86,57 @@ async fn a_key_makes_no_difference_to_a_download() {
 }
 
 #[tokio::test]
-async fn a_download_is_no_view() {
-    let log = new_log();
-    let session = format!("video-session: {SESSION}\r\n");
-    for more in [session.clone(), format!("{session}range: bytes=1-\r\n")] {
+async fn a_download_from_the_first_byte_counts_once_and_as_no_view() {
+    for more in [
+        "",
+        "range: bytes=0-\r\n",
+        "range: bytes=0-1\r\n",
+        "range: bytes=-9\r\n",
+        "range: bytes=1-\r\nif-range: \"other\"\r\n",
+    ] {
+        let log = new_log();
+        let more = format!("video-session: {SESSION}\r\n{more}");
         let answer = send_with(&log, request("GET", TALK, "download", &more)).await;
-        assert!([200, 206].contains(&answer.status), "{}", answer.body);
+        assert!(answer.body.starts_with("da"), "{more}: {}", answer.body);
+        let expected = [PlaybackEvent::Downloaded { video: TALK }];
+        assert_eq!(stored(&log).await, expected, "{more}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_else_counts_as_a_download() {
+    let log = new_log();
+    for (method, video, path, more, status) in [
+        ("HEAD", TALK, "download", "", 200),
+        ("HEAD", TALK, "download", "range: bytes=0-\r\n", 200),
+        ("GET", TALK, "download", "range: bytes=1-\r\n", 206),
+        ("GET", TALK, "download", "range: bytes=4-\r\n", 416),
+        ("GET", UNKNOWN, "download", "", 404),
+        ("GET", TALK, "original", "", 200),
+    ] {
+        let answer = send_with(&log, request(method, video, path, more)).await;
+        assert_eq!(answer.status, status, "{method} {path} {more}");
     }
     assert_eq!(stored(&log).await, []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_does_not_notice_an_event_log_that_takes_nothing() {
+    let stopped = new_log();
+    stopped.stop();
+    let losing = Faults {
+        lost: 100,
+        ..Faults::default()
+    };
+    let losing = Arc::new(MemoryLog::new(Env::real(), losing));
+    let clock = Env::real().clock;
+    for log in [stopped, losing] {
+        let start = clock.instant();
+        let answer = send_with(&log, request("GET", TALK, "download", "")).await;
+        assert_eq!((answer.status, &*answer.body), (200, "data"));
+        assert_is_download(&answer);
+        assert_eq!(clock.instant() - start, Duration::ZERO);
+    }
 }
 
 #[tokio::test]

@@ -48,6 +48,7 @@ impl Analytics for Counted {
                 views: 6,
                 stalls: 2,
                 stalled_millis: 900,
+                downloads: 8,
             },
             plays: BTreeMap::from([(0, 5), (2, 7), (9, 1)]),
         })
@@ -105,7 +106,7 @@ async fn only_hot_videos_show_their_viewers() {
 #[tokio::test]
 async fn a_video_has_its_views_and_the_plays_of_every_segment() {
     let answer = ask(Counted::Everything, &[], &analytics(TALK)).await;
-    let expected = r#"{"viewers":4,"views":6,"stalls":2,"stalled_millis":900,"watched_seconds":72,"plays":[5,0,7]}"#;
+    let expected = r#"{"viewers":4,"views":6,"stalls":2,"stalled_millis":900,"downloads":8,"watched_seconds":72,"plays":[5,0,7]}"#;
     assert_eq!((answer.status, &*answer.body), (200, expected));
 }
 
@@ -113,7 +114,7 @@ async fn a_video_has_its_views_and_the_plays_of_every_segment() {
 #[tokio::test]
 async fn what_cannot_be_streamed_yet_has_no_segments() {
     let answer = ask(Counted::Everything, &[], &analytics(NEW)).await;
-    let expected = r#"{"viewers":null,"views":6,"stalls":2,"stalled_millis":900,"watched_seconds":0,"plays":[]}"#;
+    let expected = r#"{"viewers":null,"views":6,"stalls":2,"stalled_millis":900,"downloads":8,"watched_seconds":0,"plays":[]}"#;
     assert_eq!((answer.status, &*answer.body), (200, expected));
     let answer = ask(Counted::Everything, &[], &analytics(UNKNOWN)).await;
     answer.assert_refused(404, "no such video");

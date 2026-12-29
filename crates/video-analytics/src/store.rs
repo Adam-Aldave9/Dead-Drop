@@ -129,8 +129,12 @@ impl Store {
     pub fn read(&self) -> Result<Saved, FileError> {
         let transaction = self.database.begin_read()?;
         let places = transaction.open_table(PLACES)?;
-        // Only shows that it is there. Its rows are read when somebody asks for them.
-        transaction.open_table(TOTALS)?;
+        // They are read when somebody asks for them. One from another version counts as damage, and
+        // only an open can set the file aside.
+        for row in transaction.open_table(TOTALS)?.iter()? {
+            let (_, totals) = row?;
+            decode::<Totals>(totals.value())?;
+        }
 
         let mut videos: BTreeMap<_, BTreeMap<_, Viewers>> = BTreeMap::new();
         for row in transaction.open_table(VIEWERS)?.iter()? {

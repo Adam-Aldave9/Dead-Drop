@@ -12,6 +12,7 @@ use video_types::{
 use crate::{
     history::{Answer, History, Question},
     nodes::{NODES, Node, Running},
+    rules,
 };
 
 const CLIENTS: u64 = 4;
@@ -151,6 +152,7 @@ impl Clients {
     pub async fn settle(&self) -> State {
         loop {
             if let Some(state) = self.agreed_state().await {
+                rules::only_videos_are_processed(&state);
                 return state;
             }
             self.env.clock.sleep(Duration::from_millis(50)).await;

@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use tracing::warn;
 use video_types::{
-    Change, Command, CommandSet, Job, Outcome, RequestId, TimeWindow, Timestamp, UploadId, VideoId,
+    Change, Command, CommandSet, FileKind, Job, ObjectId, Outcome, RequestId, TimeWindow,
+    Timestamp, UploadId, VideoId,
 };
 
 use super::{RaftMetadata, RaftMetadataError};
@@ -42,7 +43,7 @@ impl RaftMetadata {
                     name,
                     media_type,
                     kind,
-                    first_job: Some(Job::first(object.id(), self.tool.clone())),
+                    first_job: self.first_job(kind, object.id()),
                     object,
                     owner,
                 };
@@ -52,18 +53,21 @@ impl RaftMetadata {
                 let delete = |_| Command::DeleteVideo { video_id };
                 self.write(request_id, delete).await
             }
-            Change::StartProcessing { video_id } => match self.video(video_id).await? {
-                Some(video) => {
-                    self.check_all_know_files()?;
-                    let original = video.original.id();
-                    let start = |_| Command::StartProcessing {
-                        original,
-                        first_job: Job::first(original, self.tool.clone()),
-                    };
-                    self.write(request_id, start).await
-                }
-                None => Ok(Outcome::NoSuchVideo),
-            },
+            Change::StartProcessing { video_id } => {
+                let Some(file) = self.video(video_id).await? else {
+                    return Ok(Outcome::NoSuchVideo);
+                };
+                let original = file.original.id();
+                let Some(first_job) = self.first_job(file.kind, original) else {
+                    return Ok(Outcome::NoSuchVideo);
+                };
+                self.check_all_know_files()?;
+                let start = |_| Command::StartProcessing {
+                    original,
+                    first_job,
+                };
+                self.write(request_id, start).await
+            }
             Change::SetHot {
                 video_id,
                 heat,
@@ -82,6 +86,18 @@ impl RaftMetadata {
                 self.write(request_id, set).await
             }
         }
+    }
+
+    fn first_job(&self, kind: FileKind, original: ObjectId) -> Option<Job> {
+        #[cfg(feature = "sim")]
+        if self.state.disk.mistake == Some(super::Mistake::JobForEveryFile) {
+            return Some(Job::new(
+                original,
+                self.tool.clone(),
+                video_types::Task::Probe,
+            ));
+        }
+        Job::first(kind, original, self.tool.clone())
     }
 
     /// An older node would skip a new field without an error, and end up with another state.

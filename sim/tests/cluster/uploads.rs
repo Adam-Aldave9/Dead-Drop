@@ -134,8 +134,19 @@ pub fn request(method: Method, path: &str, body: Bytes) -> Request<Full<Bytes>> 
     request.body(Full::new(body)).unwrap()
 }
 
-/// Different for every number, and in every part.
+const MP4: &[u8] = b"\0\0\0\x18ftypisom";
+
+/// A video, as far as a gateway can see. Different for every number, and in every part.
 pub fn file(number: u64, size: usize) -> Vec<u8> {
+    let start = MP4.iter().copied();
+    start
+        .chain(other_file(number, size).into_iter().skip(MP4.len()))
+        .take(size)
+        .collect()
+}
+
+/// The same without the start of a video.
+pub fn other_file(number: u64, size: usize) -> Vec<u8> {
     let parts = (0..).flat_map(|part: u64| {
         let part = [number.to_le_bytes(), part.to_le_bytes()].concat();
         part.into_iter().cycle().take(PART as usize)

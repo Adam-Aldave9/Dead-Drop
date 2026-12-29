@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChunkId, JobId, ObjectId, VersionNumber};
+use crate::{ChunkId, FileKind, JobId, ObjectId, VersionNumber};
 
 /// The FFmpeg that the worker was tested with.
 pub const FFMPEG_VERSION: &str = "7.1.6";
@@ -247,9 +247,10 @@ pub enum Task {
 }
 
 impl Job {
-    /// The one that plans the others.
-    pub fn first(original: ObjectId, tool: ToolVersion) -> Self {
-        Self::new(original, tool, Task::Probe)
+    /// The one that plans the others. `None` if the file is no video.
+    pub fn first(kind: FileKind, original: ObjectId, tool: ToolVersion) -> Option<Self> {
+        kind.is_video()
+            .then(|| Self::new(original, tool, Task::Probe))
     }
 
     pub fn new(original: ObjectId, tool: ToolVersion, task: Task) -> Self {

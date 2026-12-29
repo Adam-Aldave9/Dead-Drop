@@ -1,93 +1,551 @@
 {
-  "seed": 46,
+  "seed": 134,
   "faults": [
     {
-      "at": 1181,
-      "worker": 2,
-      "trouble": {
-        "kill": 542
-      }
-    },
-    {
-      "at": 1837,
-      "update": {
-        "worker": 0
-      },
-      "down": 525
-    },
-    {
-      "at": 2037,
-      "event": {
-        "wrong_clock": {
-          "node": 3,
-          "hours": 13,
-          "lasts": 1854
-        }
-      }
-    },
-    {
-      "at": 2131,
+      "at": 2493,
       "event": {
         "split": {
           "links": [
             [
               5,
-              4
+              1
             ]
           ],
-          "lasts": 5979
+          "lasts": 1466
         }
       }
     },
     {
-      "at": 2928,
-      "update": {
-        "node": 2
-      },
-      "down": 69
-    },
-    {
-      "at": 3055,
-      "event": {
-        "pass_time": 89280000
+      "at": 2714,
+      "heat": {
+        "many": 25
       }
     },
     {
-      "at": 4121,
-      "update": {
-        "worker": 2
-      },
-      "down": 601
-    },
-    {
-      "at": 4422,
+      "at": 2772,
       "event": {
         "crash_in_disk_job": {
-          "node": 1,
-          "calls": 238,
+          "node": 3,
+          "calls": 1,
           "crash": {
             "kind": "power_cut",
-            "down": 3610
+            "down": 506
           }
         }
       }
     },
     {
-      "at": 4985,
+      "at": 2906,
       "worker": 1,
       "trouble": {
-        "kill": 1606
+        "stop": 1593
       }
     },
     {
-      "at": 5160,
-      "update": {
-        "node": 3
-      },
-      "down": 648
+      "at": 3754,
+      "heat": {
+        "one": {
+          "video": {
+            "any": 108821782471
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
     },
     {
-      "at": 6877,
+      "at": 4099,
+      "event": {
+        "split": {
+          "links": [
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              3
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              4,
+              2
+            ],
+            [
+              2,
+              5
+            ],
+            [
+              5,
+              2
+            ],
+            [
+              2,
+              6
+            ],
+            [
+              6,
+              2
+            ]
+          ],
+          "lasts": 2900
+        }
+      }
+    },
+    {
+      "at": 4111,
+      "event": {
+        "crash": {
+          "node": 5,
+          "crash": {
+            "kind": "power_cut",
+            "down": 2888
+          }
+        }
+      }
+    },
+    {
+      "at": 4469,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 587894581626
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 4519,
+      "update": {
+        "worker": 2
+      },
+      "down": 271
+    },
+    {
+      "at": 4865,
+      "worker": 1,
+      "trouble": {
+        "kill": 3149
+      }
+    },
+    {
+      "at": 4910,
+      "event": {
+        "crash": {
+          "node": 5,
+          "crash": {
+            "kind": "power_cut",
+            "down": 6097
+          }
+        }
+      }
+    },
+    {
+      "at": 4922,
+      "last_part": {
+        "stop": 1625
+      }
+    },
+    {
+      "at": 5023,
+      "last_part": {
+        "freeze": 5532
+      }
+    },
+    {
+      "at": 5036,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 697768600198
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 5200,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "kill",
+            "down": 6443
+          }
+        }
+      }
+    },
+    {
+      "at": 5658,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 908800211121
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6268,
+      "event": {
+        "pass_time": 86400000
+      }
+    },
+    {
+      "at": 6328,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 1051841914197
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6338,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 284908522402
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6348,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 458084909818
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6358,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 59632656102
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6368,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 918205208495
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6378,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 890511135973
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6388,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 176716804590
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6398,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 625624128898
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6701,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 662797362673
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6711,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 325692060128
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6721,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 410634414307
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6731,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 340328348021
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6741,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 461010978327
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6751,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 692847134335
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6761,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 234146699242
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 6771,
+      "heat": {
+        "one": {
+          "video": {
+            "hot": 989701439637
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7149,
+      "heat": {
+        "one": {
+          "video": {
+            "any": 544088932290
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 7542,
+      "worker": 0,
+      "trouble": {
+        "stop": 3022
+      }
+    },
+    {
+      "at": 8244,
+      "worker": 1,
+      "trouble": {
+        "kill": 3156
+      }
+    },
+    {
+      "at": 8313,
+      "heat": {
+        "one": {
+          "video": "unknown",
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8685,
+      "event": {
+        "crash": {
+          "node": 5,
+          "crash": {
+            "kind": "kill",
+            "down": 6439
+          }
+        }
+      }
+    },
+    {
+      "at": 8795,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 641611979449
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 8923,
+      "worker": 0,
+      "trouble": {
+        "stop": 2835
+      }
+    },
+    {
+      "at": 9106,
+      "update": {
+        "worker": 1
+      },
+      "down": 1076
+    },
+    {
+      "at": 9699,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 917862084238
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 9868,
+      "update": {
+        "node": 2
+      },
+      "down": 1762
+    },
+    {
+      "at": 10170,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 1017898298985
+          },
+          "to": "hot",
+          "window": {
+            "earlier": 2
+          }
+        }
+      }
+    },
+    {
+      "at": 10800,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 300583861649
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 10876,
+      "update": {
+        "worker": 0
+      },
+      "down": 637
+    },
+    {
+      "at": 10913,
+      "worker": 0,
+      "trouble": {
+        "kill": 1106
+      }
+    },
+    {
+      "at": 11031,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 870087644693
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 11478,
       "event": {
         "split": {
           "links": [
@@ -124,262 +582,596 @@
               4
             ]
           ],
-          "lasts": 718
+          "lasts": 5248
         }
       }
     },
     {
-      "at": 6948,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 4,
-          "calls": 135,
-          "crash": {
-            "kind": "kill",
-            "down": 8998
-          }
+      "at": 12153,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 958159166443
+          },
+          "to": "hot",
+          "window": "far_ahead"
         }
       }
     },
     {
-      "at": 7155,
-      "event": {
-        "wrong_clock": {
-          "node": 3,
-          "hours": -13,
-          "lasts": 920
+      "at": 13097,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 480240799496
+          },
+          "to": "cool",
+          "window": "next"
         }
       }
     },
     {
-      "at": 8032,
-      "worker": 1,
-      "trouble": {
-        "freeze": 8788
-      }
-    },
-    {
-      "at": 9328,
-      "last_part": {
-        "freeze": 6653
-      }
-    },
-    {
-      "at": 9627,
-      "event": {
-        "split": {
-          "links": [
-            [
-              2,
-              5
-            ]
-          ],
-          "lasts": 5168
-        }
-      }
-    },
-    {
-      "at": 9920,
-      "event": {
-        "crash": {
-          "node": 5,
-          "crash": {
-            "kind": "power_cut",
-            "down": 5680
-          }
-        }
-      }
-    },
-    {
-      "at": 9961,
-      "worker": 2,
-      "trouble": {
-        "hide_from_leader": 5772
-      }
-    },
-    {
-      "at": 10271,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 4,
-          "calls": 144,
-          "crash": {
-            "kind": "power_cut",
-            "down": 3131
-          }
-        }
-      }
-    },
-    {
-      "at": 11140,
-      "worker": 2,
-      "trouble": {
-        "cut_off": 6167
-      }
-    },
-    {
-      "at": 12602,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 1,
-          "calls": 288,
-          "crash": {
-            "kind": "power_cut",
-            "down": 6745
-          }
-        }
-      }
-    },
-    {
-      "at": 12650,
-      "worker": 1,
-      "trouble": {
-        "hide_from_leader": 3990
-      }
-    },
-    {
-      "at": 13030,
-      "last_part": {
-        "stop": 198
-      }
-    },
-    {
-      "at": 13155,
-      "update": {
-        "worker": 1
-      },
-      "down": 962
-    },
-    {
-      "at": 14061,
-      "event": {
-        "pass_time": 88440000
-      }
-    },
-    {
-      "at": 14240,
+      "at": 13099,
       "worker": 0,
       "trouble": {
-        "hide_from_leader": 5438
+        "freeze": 11504
       }
     },
     {
-      "at": 14450,
-      "event": {
-        "delay": {
-          "nodes": [
-            5,
-            3
-          ],
-          "up_to": 1643,
-          "lasts": 3555
-        }
-      }
-    },
-    {
-      "at": 14460,
-      "event": {
-        "split": {
-          "links": [
-            [
-              1,
-              4
-            ]
-          ],
-          "lasts": 1417
-        }
-      }
-    },
-    {
-      "at": 14933,
+      "at": 13182,
       "last_part": {
-        "freeze": 9444
+        "freeze": 4824
       }
     },
     {
-      "at": 15979,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 2,
-          "calls": 155,
-          "crash": {
-            "kind": "kill",
-            "down": 5107
-          }
+      "at": 13601,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 1018286000168
+          },
+          "to": "cool",
+          "window": "next"
         }
       }
     },
     {
-      "at": 16068,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 5,
-          "calls": 92,
-          "crash": {
-            "kind": "power_cut",
-            "down": 3015
-          }
-        }
-      }
-    },
-    {
-      "at": 18748,
-      "worker": 0,
-      "trouble": {
-        "kill": 1184
-      }
-    },
-    {
-      "at": 19153,
-      "event": {
-        "split": {
-          "links": [
-            [
-              2,
-              5
-            ]
-          ],
-          "lasts": 3524
-        }
-      }
-    },
-    {
-      "at": 19330,
+      "at": 13704,
       "update": {
         "node": 1
       },
-      "down": 1838
+      "down": 851
     },
     {
-      "at": 19539,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 2,
-          "calls": 46,
-          "crash": {
-            "kind": "power_cut",
-            "down": 8745
+      "at": 14644,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 250022556206
+          },
+          "to": "hot",
+          "window": {
+            "earlier": 0
           }
         }
       }
     },
     {
-      "at": 20284,
-      "worker": 0,
-      "trouble": {
-        "freeze": 8141
-      }
-    },
-    {
-      "at": 28629,
+      "at": 15133,
       "event": {
         "crash": {
           "node": 3,
           "crash": {
             "kind": "kill",
-            "down": 690
+            "down": 3101
           }
         }
+      }
+    },
+    {
+      "at": 15775,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 898428528345
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 15930,
+      "event": {
+        "split": {
+          "links": [
+            [
+              3,
+              2
+            ]
+          ],
+          "lasts": 273
+        }
+      }
+    },
+    {
+      "at": 16549,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 41209730401
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 16630,
+      "worker": 2,
+      "trouble": {
+        "freeze": 4221
+      }
+    },
+    {
+      "at": 17475,
+      "event": {
+        "join": {
+          "node": 6
+        }
+      }
+    },
+    {
+      "at": 17535,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 461449688068
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 17820,
+      "update": {
+        "node": 3
+      },
+      "down": 1434
+    },
+    {
+      "at": 17875,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 292355533058
+          },
+          "to": "cool",
+          "window": {
+            "earlier": 2
+          }
+        }
+      }
+    },
+    {
+      "at": 18509,
+      "heat": {
+        "one": {
+          "video": {
+            "any": 217392896568
+          },
+          "to": "cool",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 19203,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "power_cut",
+            "down": 152
+          }
+        }
+      }
+    },
+    {
+      "at": 19203,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 623
+          }
+        }
+      }
+    },
+    {
+      "at": 19203,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 914
+          }
+        }
+      }
+    },
+    {
+      "at": 19203,
+      "event": {
+        "crash": {
+          "node": 4,
+          "crash": {
+            "kind": "power_cut",
+            "down": 150
+          }
+        }
+      }
+    },
+    {
+      "at": 19203,
+      "event": {
+        "crash": {
+          "node": 5,
+          "crash": {
+            "kind": "power_cut",
+            "down": 987
+          }
+        }
+      }
+    },
+    {
+      "at": 19398,
+      "event": {
+        "crash": {
+          "node": 4,
+          "crash": {
+            "kind": "power_cut",
+            "down": 5042
+          }
+        }
+      }
+    },
+    {
+      "at": 19595,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 805590183220
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 19659,
+      "event": {
+        "crash": {
+          "node": 3,
+          "crash": {
+            "kind": "power_cut",
+            "down": 983
+          }
+        }
+      }
+    },
+    {
+      "at": 19734,
+      "event": {
+        "wrong_clock": {
+          "node": 3,
+          "hours": 13,
+          "lasts": 3612
+        }
+      }
+    },
+    {
+      "at": 21523,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 314185186946
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 21562,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 998999852571
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 21704,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 26050786698
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 21785,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 192210922089
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 24132,
+      "event": {
+        "pass_time": 86400000
+      }
+    },
+    {
+      "at": 24559,
+      "heat": {
+        "cool_file": 185814903739
+      }
+    },
+    {
+      "at": 24559,
+      "heat": "again_halfway"
+    },
+    {
+      "at": 24675,
+      "heat": {
+        "cool_file": 929979051535
+      }
+    },
+    {
+      "at": 24867,
+      "heat": {
+        "cool_file": 343885284442
+      }
+    },
+    {
+      "at": 24867,
+      "heat": "again_halfway"
+    },
+    {
+      "at": 25606,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 822813837411
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 25717,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 46402854240
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 25773,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 557708966484
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 25841,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 548144434584
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 28334,
+      "event": {
+        "pass_time": 86400000
+      }
+    },
+    {
+      "at": 28965,
+      "event": {
+        "crash": {
+          "node": 4,
+          "crash": {
+            "kind": "kill",
+            "down": 4257
+          }
+        }
+      }
+    },
+    {
+      "at": 29271,
+      "heat": {
+        "cool_file": 470736643557
+      }
+    },
+    {
+      "at": 29271,
+      "heat": "again_halfway"
+    },
+    {
+      "at": 29354,
+      "heat": {
+        "cool_file": 282221514446
+      }
+    },
+    {
+      "at": 29446,
+      "heat": {
+        "cool_file": 257805568044
+      }
+    },
+    {
+      "at": 29446,
+      "heat": "again_halfway"
+    },
+    {
+      "at": 29980,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 854546119825
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 30037,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 15260188490
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 30061,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 233725632796
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 30146,
+      "heat": {
+        "one": {
+          "video": {
+            "present": 70294682741
+          },
+          "to": "hot",
+          "window": "next"
+        }
+      }
+    },
+    {
+      "at": 32474,
+      "event": {
+        "pass_time": 86400000
+      }
+    },
+    {
+      "at": 33362,
+      "event": {
+        "split": {
+          "links": [
+            [
+              4,
+              1
+            ],
+            [
+              1,
+              4
+            ],
+            [
+              4,
+              2
+            ],
+            [
+              2,
+              4
+            ],
+            [
+              4,
+              3
+            ],
+            [
+              3,
+              4
+            ],
+            [
+              4,
+              5
+            ],
+            [
+              5,
+              4
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              6,
+              4
+            ]
+          ],
+          "lasts": 3531
+        }
+      }
+    },
+    {
+      "at": 33766,
+      "heat": {
+        "cool_file": 1010625802401
+      }
+    },
+    {
+      "at": 33766,
+      "heat": "again_halfway"
+    },
+    {
+      "at": 33938,
+      "heat": {
+        "cool_file": 1074668944747
+      }
+    },
+    {
+      "at": 33938,
+      "heat": "again_halfway"
+    },
+    {
+      "at": 34078,
+      "heat": {
+        "cool_file": 878580809925
       }
     }
   ]

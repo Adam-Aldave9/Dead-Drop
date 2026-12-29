@@ -37,6 +37,30 @@ fn no_video_disappeared(calls: &[Call], state: &State) {
     }
 }
 
+/// Rule 9. The nodes agree on the whole state, and so on the kind of every file.
+pub fn only_videos_are_processed(state: &State) {
+    let files = state.videos();
+    let videos = files.iter().filter(|file| file.kind.is_video());
+    let originals: BTreeSet<_> = videos.map(|video| video.original.id()).collect();
+    for queued in state.jobs() {
+        let is_of_a_video = originals.contains(&queued.job.original);
+        assert!(
+            is_of_a_video,
+            "rule 9: a file that is no video has {queued:?}"
+        );
+    }
+    let processed = files
+        .iter()
+        .filter(|file| state.processing(file.id).is_some());
+    let processed: BTreeSet<_> = processed.map(|video| video.original.id()).collect();
+    let records = state.all_processing().len();
+    assert_eq!(
+        records,
+        processed.len(),
+        "rule 9: a file that is no video has a record"
+    );
+}
+
 fn committed(call: &Call) -> Option<VideoId> {
     match call.end {
         Some((_, Answer::Changed(Outcome::VideoCommitted(video)))) => Some(video),

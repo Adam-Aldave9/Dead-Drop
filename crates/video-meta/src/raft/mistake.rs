@@ -45,13 +45,15 @@ pub enum Mistake {
     RenewLeased,
     /// Marks events as published before the log has them.
     MarkTooEarly,
+    /// Gives a file its first job, whatever its kind is.
+    JobForEveryFile,
 }
 
 /// Every command that a node has applied, with its outcome. Whoever reads it may empty it.
 pub type Applied = Arc<Mutex<Vec<(LogPosition, Entry, Outcome)>>>;
 
 impl Mistake {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ForgetVote,
         Self::AcknowledgeUnsynced,
         Self::TrustOwnAbsence,
@@ -65,6 +67,7 @@ impl Mistake {
         Self::RenewWithOwnTool,
         Self::RenewLeased,
         Self::MarkTooEarly,
+        Self::JobForEveryFile,
     ];
 
     /// Every node does this in the same way, so their states stay the same. Only with
@@ -121,7 +124,8 @@ impl Mistake {
             | Self::TrustOwnClock
             | Self::ListTooEarly
             | Self::ListOnlyPublished
-            | Self::MarkTooEarly => {}
+            | Self::MarkTooEarly
+            | Self::JobForEveryFile => {}
         }
     }
 }

@@ -167,10 +167,11 @@ impl State {
         &self.cluster_map
     }
 
-    /// `None` if there is no such video, or if its processing has not started.
+    /// `None` if there is no such video, or if its processing has not started. Another file with the
+    /// same bytes can be a video.
     pub fn processing(&self, id: VideoId) -> Option<Arc<Processing>> {
-        let original = self.videos.get(&id)?.original.id();
-        self.work.record(original).cloned()
+        let file = self.videos.get(&id).filter(|file| file.kind.is_video())?;
+        self.work.record(file.original.id()).cloned()
     }
 
     /// One for each original, however many videos share it.
@@ -209,8 +210,7 @@ impl State {
 
     /// Of all the videos that share it.
     pub fn oldest_video_of(&self, original: ObjectId) -> Option<&Arc<Video>> {
-        let videos = self.videos.values();
-        let sharing = videos.filter(|video| video.original.id() == original);
+        let sharing = self.videos_of(original);
         sharing.min_by_key(|video| (video.created_at, video.id))
     }
 
@@ -299,7 +299,7 @@ impl State {
         let Some(video) = self.videos.remove(&id) else {
             return Outcome::NoSuchVideo;
         };
-        if !self.is_used(video.original.id()) {
+        if self.videos_of(video.original.id()).next().is_none() {
             self.work.forget(video.original.id());
         }
         let at = (position, self.now);
@@ -317,7 +317,7 @@ impl State {
         original: ObjectId,
         first_job: Job,
     ) -> Outcome {
-        if !self.is_used(original) {
+        if self.videos_of(original).next().is_none() {
             return Outcome::NoSuchVideo;
         }
         if self.work.start(position, original, first_job) {
@@ -335,7 +335,8 @@ impl State {
         heat: Heat,
         window: TimeWindow,
     ) -> Outcome {
-        if !self.videos.contains_key(&video) {
+        let file = self.videos.get(&video);
+        if !file.is_some_and(|file| file.kind.is_video()) {
             return Outcome::NoSuchVideo;
         }
         let before = self.heat.version();
@@ -351,9 +352,10 @@ impl State {
         outcome
     }
 
-    fn is_used(&self, original: ObjectId) -> bool {
-        let mut videos = self.videos.values();
-        videos.any(|video| video.original.id() == original)
+    /// Without other files that have the same bytes.
+    fn videos_of(&self, original: ObjectId) -> impl Iterator<Item = &Arc<Video>> {
+        let videos = self.videos.values().filter(|file| file.kind.is_video());
+        videos.filter(move |video| video.original.id() == original)
     }
 
     fn update_cluster_map(

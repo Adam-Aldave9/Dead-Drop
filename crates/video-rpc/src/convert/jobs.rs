@@ -105,7 +105,7 @@ impl TryFrom<proto::ReportReply> for ReportAnswer {
 
 #[cfg(test)]
 mod tests {
-    use video_types::{ChunkId, Encoded, Job, Object, Segment, ToolVersion};
+    use video_types::{ChunkId, Encoded, Job, Object, Segment, Task, ToolVersion};
 
     use super::*;
 
@@ -113,7 +113,7 @@ mod tests {
     fn a_leased_job_survives_the_trip() {
         let original = Object::new(5, 3, vec![ChunkId::of(b"one"), ChunkId::of(b"two")]).unwrap();
         let leased = LeasedJob {
-            job: Job::first(original.id(), ToolVersion::current()),
+            job: Job::new(original.id(), ToolVersion::current(), Task::Probe),
             token: LeaseToken::new(1),
             original,
             lasts: Duration::from_millis(2),

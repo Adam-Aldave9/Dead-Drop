@@ -34,7 +34,7 @@ async fn process(file: &[u8]) -> (Plan, Vec<Encoded>) {
     let ffmpeg = Ffmpeg::open(Env::real(), Arc::new(stored)).await.unwrap();
     let ToolOutput::Planned(plan) = run(
         &ffmpeg,
-        &Job::first(original.id(), ToolVersion::current()),
+        &Job::new(original.id(), ToolVersion::current(), Task::Probe),
         &original,
     )
     .await
@@ -265,7 +265,7 @@ async fn a_file_that_ends_too_early_fails() {
     let ffmpeg = Ffmpeg::open(Env::real(), Arc::new(stored)).await.unwrap();
     let (output, _) = run(
         &ffmpeg,
-        &Job::first(original.id(), ToolVersion::current()),
+        &Job::new(original.id(), ToolVersion::current(), Task::Probe),
         &original,
     )
     .await;

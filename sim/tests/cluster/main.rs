@@ -172,6 +172,7 @@ fn symptom(mistake: Mistake) -> &'static str {
         Mistake::RenewWithOwnTool => "two nodes disagree",
         Mistake::RenewLeased => "is live: true",
         Mistake::MarkTooEarly => "the reader missed",
+        Mistake::JobForEveryFile => "rule 9",
     }
 }
 
@@ -188,7 +189,8 @@ fn test_that_notices(mistake: Mistake) -> &'static str {
         | Mistake::CountTokensPerJob
         | Mistake::LeaseForever
         | Mistake::RenewWithOwnTool
-        | Mistake::RenewLeased => leases::MAIN_TEST,
+        | Mistake::RenewLeased
+        | Mistake::JobForEveryFile => leases::MAIN_TEST,
         Mistake::MarkTooEarly => outbox::MAIN_TEST,
     }
 }

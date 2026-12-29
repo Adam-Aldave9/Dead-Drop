@@ -27,7 +27,7 @@ use crate::{
     nodes::{Cluster, FIVE, Running, Sweeping},
     repair::{EVERY, SOON, all_homes_have_while_hot, chunks_of, homes_of, is_one_of_the_homes},
     run_log::{RunLog, Sent},
-    uploads::{FOREVER, Putter, file},
+    uploads::{FOREVER, Putter, file, other_file},
 };
 
 pub const FILES: u64 = 8;
@@ -62,8 +62,12 @@ fn draw(seed: u64) -> Vec<Fault> {
     faults::with_log(seed, faults)
 }
 
+/// The only file that is no video.
+pub const NO_VIDEO: u64 = 3;
+
 pub fn data_of(number: u64) -> Vec<u8> {
-    file(number, PART as usize * (number as usize % 3 + 1) - 300)
+    let make = if number == NO_VIDEO { other_file } else { file };
+    make(number, PART as usize * (number as usize % 3 + 1) - 300)
 }
 
 /// Of all files.
@@ -257,8 +261,11 @@ pub async fn check_the_end(
     uploaded: Vec<(VideoInfo, u64)>,
 ) {
     let state = Clients::new(nodes.clone()).settle().await;
-    for (video, _) in &uploaded {
-        assert!(state.video(video.id).is_some(), "{video:?} is gone");
+    for (video, file) in &uploaded {
+        let saved = state.video(video.id);
+        let is_video = saved.map(|saved| saved.kind.is_video());
+        assert!(is_video.is_some(), "{video:?} is gone");
+        assert_eq!(is_video, Some(*file != NO_VIDEO), "rule 9: {video:?}");
     }
     // Some have two videos: if the answer to a commit was lost and 12 hours went by, the client
     // needed a new upload.

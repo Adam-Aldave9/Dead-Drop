@@ -3,15 +3,16 @@
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use proptest::prelude::*;
 use video_meta::State;
 use video_types::{
-    ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber, FailureDomain,
-    FileKind, Heat, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node,
-    NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment,
-    Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoFormat, VideoId, WorkerId,
+    AudioFormat, ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber,
+    FailureDomain, FileKind, Heat, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition,
+    MapChange, Node, NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId,
+    RequeueReason, Segment, Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId,
+    VideoFormat, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -52,7 +53,18 @@ fn original(video: u8) -> Object {
 }
 
 fn first_job(video: u8) -> Job {
-    Job::first(original(video).id(), ToolVersion::current())
+    Job::new(original(video).id(), ToolVersion::current(), Task::Probe)
+}
+
+/// Some originals belong to a video and to another file, some only to videos and one to no video.
+fn kind(video: u8) -> FileKind {
+    if video % 10 == 9 {
+        FileKind::Other
+    } else if video % 4 == 3 {
+        FileKind::Audio(AudioFormat::M4a)
+    } else {
+        FileKind::Video(VideoFormat::Mp4)
+    }
 }
 
 /// Every third video has none.
@@ -68,9 +80,9 @@ fn commit(upload: u8, video: u8) -> Command {
         title: format!("Video {video} of upload {upload}"),
         name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
-        kind: FileKind::Video(VideoFormat::Mp4),
+        kind: kind(video),
         object: original(video),
-        first_job: Some(first_job(video)),
+        first_job: Job::first(kind(video), original(video).id(), ToolVersion::current()),
         owner: owner(video),
     }
 }
@@ -248,6 +260,37 @@ proptest! {
             let version = if is_same { hot_before.version } else { position };
             prop_assert_eq!(hot.version, version);
             prop_assert!(hot.videos.iter().all(|id| state.video(*id).is_some()));
+        }
+    }
+
+    #[test]
+    fn only_videos_have_records_and_jobs(log in logs()) {
+        let mut state = State::default();
+        for (position, entry) in positions(&log) {
+            video_meta::apply(&mut state, position, entry);
+            let mut originals = BTreeSet::new();
+            for file in state.videos() {
+                prop_assert_eq!(state.processing(file.id).is_some(), file.kind.is_video());
+                if file.kind.is_video() {
+                    originals.insert(file.original.id());
+                }
+            }
+            prop_assert_eq!(state.all_processing().len(), originals.len());
+            for queued in state.jobs() {
+                let video = state.oldest_video_of(queued.job.original);
+                prop_assert!(video.is_some_and(|video| video.kind.is_video()));
+            }
+        }
+    }
+
+    #[test]
+    fn only_videos_turn_hot(log in logs()) {
+        let mut state = State::default();
+        for (position, entry) in positions(&log) {
+            video_meta::apply(&mut state, position, entry);
+            for id in state.hot_list().videos {
+                prop_assert!(state.video(id).is_some_and(|video| video.kind.is_video()));
+            }
         }
     }
 

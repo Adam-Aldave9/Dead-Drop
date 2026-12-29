@@ -157,7 +157,8 @@ impl Library {
             name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
             kind: FileKind::Video(VideoFormat::Mp4),
-            first_job: has_first_job.then(|| Job::first(object.id(), ToolVersion::current())),
+            first_job: has_first_job
+                .then(|| Job::new(object.id(), ToolVersion::current(), Task::Probe)),
             object,
             owner: None,
         });
@@ -267,7 +268,7 @@ impl Metadata for Library {
                 let original = video.map(|video| video.original.id());
                 let start = |original| Command::StartProcessing {
                     original,
-                    first_job: Job::first(original, ToolVersion::current()),
+                    first_job: Job::new(original, ToolVersion::current(), Task::Probe),
                 };
                 (original.map(start), Outcome::NoSuchVideo)
             }

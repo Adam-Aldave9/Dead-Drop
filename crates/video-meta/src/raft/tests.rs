@@ -29,12 +29,13 @@ use video_rpc::{
     CheckIns, Json, KnownMap, MetadataServices, RemoteMetadata, RemoteRaft, RpcError, Services,
 };
 use video_types::{
-    Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet, Counters, Encoded,
-    Epoch, EventLog, FailureDomain, FileKind, FrameRate, GarbageLimits, Heat, Homes, HotList,
-    InstanceId, Job, JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata, Node as MapNode,
-    NodeChunks, NodeId, Object, Offset, Outcome, OwnerHash, Partition, Plan, Progress, Quality,
-    Record, Rendition, Reply, RequestId, Segment, StoreError, Target, TimeWindow, Timestamp,
-    Timing, ToolVersion, Topic, Upload, UploadId, VideoFormat, VideoId, WorkerId,
+    AudioFormat, Change, CheckIn, CheckInAnswer, ChunkId, ClusterMap, Command, CommandSet,
+    Counters, Encoded, Epoch, EventLog, FailureDomain, FileKind, FrameRate, GarbageLimits, Heat,
+    Homes, HotList, InstanceId, Job, JobOutput, Jobs, LiveLists, MAX_CHUNKS, MapChange, Metadata,
+    Node as MapNode, NodeChunks, NodeId, Object, Offset, Outcome, OwnerHash, Partition, Plan,
+    Progress, Quality, Record, Rendition, Reply, RequestId, Segment, StoreError, Target, Task,
+    TimeWindow, Timestamp, Timing, ToolVersion, Topic, Upload, UploadId, VideoFormat, VideoId,
+    WorkerId,
 };
 
 use super::{
@@ -1086,7 +1087,7 @@ fn jobs_are_renewed_once_every_metadata_node_knows_the_command() {
 
     let first = |state: &State| state.jobs().next().unwrap().job.clone();
     let job = first(&cluster.settle());
-    let older = Job::first(job.original, ToolVersion::new("older tools"));
+    let older = Job::new(job.original, ToolVersion::new("older tools"), Task::Probe);
     let make_older = Command::RenewJobs {
         tool: older.tool.clone(),
         jobs: [(job.id, older.id)].into(),
@@ -1131,6 +1132,40 @@ fn any_node_starts_the_processing_of_a_video_and_shows_how_far_it_is() {
         assert_eq!(start(video_id, request), Outcome::ProcessingStarted);
         assert_eq!(start(unknown, request + 1), Outcome::NoSuchVideo);
     }
+}
+
+#[test]
+fn a_file_that_is_no_video_is_neither_processed_nor_hot() {
+    let cluster = Cluster::started(RARELY);
+    cluster.all_know_files();
+    let upload = cluster.open_upload(1);
+    let mut song = commit(2, &upload, 1, None);
+    if let Change::CommitVideo { kind, .. } = &mut song {
+        *kind = FileKind::Audio(AudioFormat::M4a);
+    }
+    let Outcome::VideoCommitted(video_id) = cluster.propose(2, &song) else {
+        panic!("the song was not saved");
+    };
+    let start = Change::StartProcessing { video_id };
+    assert_eq!(cluster.propose(3, &start), Outcome::NoSuchVideo);
+    let heat = Change::SetHot {
+        video_id,
+        heat: Heat::Hot,
+        window: TimeWindow::new(1),
+    };
+    assert_eq!(cluster.propose(4, &heat), Outcome::NoSuchVideo);
+    let state = cluster.settle();
+    assert_eq!(state.all_processing(), []);
+    assert_eq!(state.jobs().count(), 0);
+    assert!(state.hot_list().videos.is_empty());
+
+    // The same bytes, but this time they are a video.
+    let upload = cluster.open_upload(5);
+    let video = cluster.commit_video(6, &upload, 1);
+    let state = cluster.settle();
+    assert!(state.processing(video).is_some());
+    assert_eq!(state.processing(video_id), None);
+    assert_eq!(state.jobs().count(), 1);
 }
 
 /// Otherwise repair would not keep three copies of it, and the sweep would delete it a day later.

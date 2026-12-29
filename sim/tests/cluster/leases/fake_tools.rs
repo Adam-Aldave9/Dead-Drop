@@ -81,7 +81,7 @@ impl Fates {
 
     /// Whether the tools can make everything that this file needs.
     pub fn expected(self, original: ObjectId) -> Expected {
-        let probe = Job::first(original, ToolVersion::current());
+        let probe = Job::new(original, ToolVersion::current(), Task::Probe);
         match self.of(&probe) {
             Fate::AlwaysFails => return Expected::NoPlan,
             Fate::IsRefused => return Expected::Refused,

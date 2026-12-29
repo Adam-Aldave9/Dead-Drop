@@ -1019,14 +1019,16 @@ async fn nodes_whose_kafka_is_away_start_work_and_stop_as_usual() {
         assert_eq!(created, StatusCode::CREATED);
     }
     let folder = tempfile::tempdir().unwrap();
-    let (path, _) = create_file(folder.path(), 5);
+    let (path, file) = create_file(folder.path(), 5);
+    let mut expected = vec![0; 5 * MIB];
+    file.read_at(0, &mut expected).unwrap();
     let gateway = format!("http://127.0.0.1:{}", nodes[0].port);
     let uploaded = video_cli::put(env.clone(), gateway.parse().unwrap(), &path, |_| {}).await;
     let download = format!("/v1/videos/{}/download", uploaded.unwrap().video.id);
     for node in &nodes {
         let (status, body) = node.send(Method::GET, &download, "").await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body == [0, 1, 2, 3, 4].map(block).concat());
+        assert!(body == expected);
     }
     for node in nodes {
         let start = env.clock.instant();
@@ -1613,6 +1615,8 @@ fn create_file(folder: &Path, mebibytes: usize) -> (PathBuf, Box<dyn File>) {
         let offset = (number * MIB) as u64;
         file.write_at(offset, &block(number)).unwrap();
     }
+    // Only a video gets a job.
+    file.write_at(0, b"\0\0\0\x18ftypisom").unwrap();
     (path, file)
 }
 

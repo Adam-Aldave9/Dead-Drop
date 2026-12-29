@@ -47,6 +47,13 @@ pub enum ImageFormat {
 }
 
 impl FileKind {
+    pub fn is_video(self) -> bool {
+        match self {
+            Self::Video(_) => true,
+            Self::Audio(_) | Self::Image(_) | Self::Other => false,
+        }
+    }
+
     /// `declared` is the media type that the client claims. It counts only where the bytes allow two
     /// answers, and alone it never makes media out of anything.
     pub fn recognize(start: &[u8], declared: &str) -> Self {

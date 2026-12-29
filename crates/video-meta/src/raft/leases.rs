@@ -482,7 +482,7 @@ mod tests {
                 name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
                 kind: FileKind::Video(VideoFormat::Mp4),
-                first_job: Some(Job::first(original, ToolVersion::current())),
+                first_job: Some(Job::new(original, ToolVersion::current(), Task::Probe)),
                 object,
                 owner: None,
             });

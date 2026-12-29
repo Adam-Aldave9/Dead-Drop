@@ -1,0 +1,39 @@
+{
+  "seed": 89,
+  "faults": [
+    {
+      "node": 0,
+      "after": 752,
+      "moment": {
+        "in_disk_job": 11
+      },
+      "kind": "power_cut",
+      "down": 3895
+    },
+    {
+      "node": 2,
+      "after": 1884,
+      "moment": "after_upload",
+      "kind": "kill",
+      "down": 3301
+    },
+    {
+      "node": 1,
+      "after": 1139,
+      "moment": {
+        "in_disk_job": 53
+      },
+      "kind": "power_cut",
+      "down": 1785
+    },
+    {
+      "node": 0,
+      "after": 2967,
+      "moment": {
+        "in_disk_job": 21
+      },
+      "kind": "kill",
+      "down": 4412
+    }
+  ]
+}

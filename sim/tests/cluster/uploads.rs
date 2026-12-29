@@ -17,6 +17,7 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
     client::conn::http1,
+    header::HOST,
 };
 use hyper_util::rt::TokioIo;
 use turmoil::Sim;
@@ -98,7 +99,7 @@ impl Putter {
     }
 
     pub async fn send_to_admin(&self, method: Method, path: &str) -> Response<Incoming> {
-        let answer = self.try_send_to(ADMIN_PORT, method, path, Bytes::new());
+        let answer = self.exchange(ADMIN_PORT, request(method, path, Bytes::new()));
         answer.await.unwrap()
     }
 
@@ -109,25 +110,28 @@ impl Putter {
         path: &str,
         body: Bytes,
     ) -> Option<Response<Incoming>> {
-        self.try_send_to(HTTP_PORT, method, path, body).await
+        self.exchange(HTTP_PORT, request(method, path, body)).await
     }
 
-    async fn try_send_to(
+    /// `None` if the node does not answer.
+    pub async fn exchange(
         &self,
         port: u16,
-        method: Method,
-        path: &str,
-        body: Bytes,
+        mut request: Request<Full<Bytes>>,
     ) -> Option<Response<Incoming>> {
         let host = host(self.gateway);
         let connected = self.env.network.connect(&host, port).await;
         let stream = TokioIo::new(connected.ok()?);
         let (mut sender, connection) = http1::handshake(stream).await.ok()?;
         tokio::spawn(connection);
-        let request = Request::builder().method(method).uri(path);
-        let request = request.header("host", host).body(Full::new(body));
-        sender.send_request(request.unwrap()).await.ok()
+        request.headers_mut().insert(HOST, host.parse().unwrap());
+        sender.send_request(request).await.ok()
     }
+}
+
+pub fn request(method: Method, path: &str, body: Bytes) -> Request<Full<Bytes>> {
+    let request = Request::builder().method(method).uri(path);
+    request.body(Full::new(body)).unwrap()
 }
 
 /// Different for every number, and in every part.

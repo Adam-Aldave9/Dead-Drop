@@ -9,13 +9,18 @@ use crate::error::ApiError;
 
 /// The bytes that a request asks for, or `None` for the whole file. HTTP lets a server
 /// ignore a range, which this does with several at once and with any it cannot read.
+///
+/// `version` is the ETag that the file is sent with, if any. A range that is meant for another
+/// version does not count.
 pub(crate) fn requested(
     method: &Method,
     headers: &HeaderMap,
     size: u64,
+    version: Option<&str>,
 ) -> Result<Option<Range<u64>>, ApiError> {
-    // If-Range names a version of the file. This server never sends one, so none can match.
-    if method != Method::GET || headers.contains_key(IF_RANGE) {
+    let wanted = headers.get(IF_RANGE);
+    let is_same = wanted.is_none_or(|wanted| version.is_some_and(|version| wanted == version));
+    if method != Method::GET || !is_same {
         return Ok(None);
     }
     let header = headers.get(RANGE).and_then(|range| range.to_str().ok());
@@ -56,7 +61,7 @@ mod tests {
 
     fn ask(range: &str) -> Result<Option<Range<u64>>, u64> {
         let headers = HeaderMap::from_iter([(RANGE, range.parse().unwrap())]);
-        requested(&Method::GET, &headers, 100).map_err(|error| match error {
+        requested(&Method::GET, &headers, 100, None).map_err(|error| match error {
             ApiError::OutsideVideo { size } => size,
             other => panic!("{other}"),
         })
@@ -101,11 +106,31 @@ mod tests {
 
     #[test]
     fn a_range_counts_only_for_a_plain_get() {
-        let mut headers = HeaderMap::from_iter([(RANGE, "bytes=0-1".parse().unwrap())]);
-        let ask = |method, headers: &_| requested(&method, headers, 100).unwrap();
-        assert_eq!(ask(Method::GET, &headers), Some(0..2));
-        assert_eq!(ask(Method::HEAD, &headers), None);
-        headers.insert(IF_RANGE, "\"version\"".parse().unwrap());
-        assert_eq!(ask(Method::GET, &headers), None);
+        let headers = HeaderMap::from_iter([(RANGE, "bytes=0-1".parse().unwrap())]);
+        let ask = |method| requested(&method, &headers, 100, None).unwrap();
+        assert_eq!(ask(Method::GET), Some(0..2));
+        assert_eq!(ask(Method::HEAD), None);
+    }
+
+    #[test]
+    fn a_range_counts_only_for_the_version_that_it_names() {
+        let ask = |wanted: &str, version| {
+            let headers = [(RANGE, "bytes=10-"), (IF_RANGE, wanted)];
+            let headers = headers.map(|(name, value)| (name, value.parse().unwrap()));
+            requested(&Method::GET, &HeaderMap::from_iter(headers), 100, version).unwrap()
+        };
+        assert_eq!(ask("\"a\"", Some("\"a\"")), Some(10..100));
+        for other in [
+            "\"b\"",
+            "\"A\"",
+            "a",
+            "W/\"a\"",
+            "\"a\", \"b\"",
+            "",
+            "Tue, 29 Dec 2026 12:00:00 GMT",
+        ] {
+            assert_eq!(ask(other, Some("\"a\"")), None, "{other}");
+        }
+        assert_eq!(ask("\"a\"", None), None);
     }
 }

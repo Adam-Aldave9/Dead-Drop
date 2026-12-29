@@ -143,6 +143,11 @@ export function originalUrl(id: string) {
   return `/v1/videos/${id}/original`;
 }
 
+/** The same bytes, but as a file with a name. */
+export function downloadUrl(id: string) {
+  return `/v1/videos/${id}/download`;
+}
+
 export function get<T>(path: string, limit = TIME_LIMIT) {
   return ask<T>(path, {}, (response) => response.json(), limit);
 }

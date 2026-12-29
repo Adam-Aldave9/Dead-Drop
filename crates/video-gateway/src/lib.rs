@@ -2,6 +2,7 @@
 //! traits, so they never need to know how many nodes are behind them.
 
 mod analytics;
+mod attachment;
 mod cluster;
 mod error;
 mod events;
@@ -172,6 +173,7 @@ fn shared_routes() -> Router<Gateway> {
         .route("/v1/uploads/{id}/commit", post(uploads::commit))
         .route("/v1/videos/{id}", get(videos::show).delete(videos::delete))
         .route("/v1/videos/{id}/original", get(videos::original))
+        .route("/v1/videos/{id}/download", get(videos::download))
         .route("/v1/videos/{id}/process", post(videos::process))
         .route("/v1/videos/{id}/master.m3u8", get(hls::master))
         .route("/v1/videos/{id}/hls/{version}/{track}", get(hls::track))

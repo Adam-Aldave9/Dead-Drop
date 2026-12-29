@@ -12,7 +12,7 @@ use video_types::{
 
 use crate::{
     ADMIN_PORT, LARGE_PART, LARGE_VIDEO, Machine, NO_LIMIT, NODES, PART, builder, chunk_path,
-    client::{Client, commit, mp4, original, part, request, with},
+    client::{Client, commit, download, mp4, original, part, request, with},
     config, create_data_dir, file, machines, start_nodes,
 };
 
@@ -60,7 +60,7 @@ fn an_uploaded_video_can_be_listed_and_played() {
         assert_eq!((&*second.title, second.size), ("Größe \"2\"", 1_000));
         assert!(first.created_at >= before && second.created_at > first.created_at);
 
-        assert_eq!(client.videos().await, [second, first.clone()]);
+        assert_eq!(client.videos().await, [second.clone(), first.clone()]);
         let shown = client.get(&format!("/v1/videos/{}", first.id)).await;
         assert_eq!(shown.json::<VideoInfo>(), first);
 
@@ -78,6 +78,17 @@ fn an_uploaded_video_can_be_listed_and_played() {
         assert_eq!(head.status, StatusCode::OK);
         assert_eq!(head.header("content-length"), Some("2500"));
         assert!(head.body.is_empty());
+
+        let saved = client.get(&download(second.id)).await;
+        assert_eq!(saved.status, StatusCode::OK);
+        assert!(saved.body == data[..PART as usize]);
+        assert_eq!(
+            saved.header("content-disposition"),
+            Some(
+                "attachment; filename=\"Gr__e _2_.mp4\"; \
+                 filename*=UTF-8''Gr%C3%B6%C3%9Fe%20_2_.mp4"
+            )
+        );
     });
 }
 
@@ -155,6 +166,7 @@ fn a_deleted_video_is_gone_and_stays_gone() {
         assert_eq!(client.videos().await, std::slice::from_ref(&kept));
         client.get(&path).await.assert_refused(404);
         client.get(&original(video.id)).await.assert_refused(404);
+        client.get(&download(video.id)).await.assert_refused(404);
         admin.send(delete()).await.assert_refused(404);
         assert_eq!(client.get(&original(kept.id)).await.body, "data");
 

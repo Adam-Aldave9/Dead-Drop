@@ -29,6 +29,7 @@ use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
     client::conn::http1,
+    header::{ETAG, HeaderValue, IF_RANGE},
 };
 use hyper_util::rt::TokioIo;
 use tempfile::TempDir;
@@ -1016,6 +1017,16 @@ async fn nodes_whose_kafka_is_away_start_work_and_stop_as_usual() {
         let (created, _) = node.send(Method::POST, "/v1/uploads", "").await;
         assert_eq!(created, StatusCode::CREATED);
     }
+    let folder = tempfile::tempdir().unwrap();
+    let (path, _) = create_file(folder.path(), 5);
+    let gateway = format!("http://127.0.0.1:{}", nodes[0].port);
+    let uploaded = video_cli::put(env.clone(), gateway.parse().unwrap(), &path, |_| {}).await;
+    let download = format!("/v1/videos/{}/download", uploaded.unwrap().video.id);
+    for node in &nodes {
+        let (status, body) = node.send(Method::GET, &download, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body == [0, 1, 2, 3, 4].map(block).concat());
+    }
     for node in nodes {
         let start = env.clock.instant();
         let (status, log) = node.stop();
@@ -1677,13 +1688,15 @@ async fn one_put_of_a_gibibyte_survives_several_kills() {
     put_through_kills(1024).await;
 }
 
-/// Plays a video again and again at video speed. If it breaks off, the next node has to send the
-/// rest.
+/// Plays or saves a video again and again at video speed. If it breaks off, the next node has to
+/// send the rest.
 struct Viewer {
     /// Each time the video begins, the viewer asks this node first.
     node: usize,
     network: ToNodes,
     path: String,
+    /// The version that every node has to send, if the video is saved and not played.
+    version: Option<HeaderValue>,
     file: Box<dyn File>,
     is_over: Arc<AtomicBool>,
 }
@@ -1728,11 +1741,15 @@ impl Viewer {
         let stream = env.timeout(LONGEST_SILENCE, connecting).await.ok()?.ok()?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.ok()?;
         tokio::spawn(connection);
-        let request = Request::get(&self.path)
+        let mut request = Request::get(&self.path)
             .header("host", "node")
             .header("range", format!("bytes={from}-"))
             .body(Full::<Bytes>::default())
             .unwrap();
+        let version = self.version.clone();
+        request
+            .headers_mut()
+            .extend(version.map(|version| (IF_RANGE, version)));
         let answering = sender.send_request(request);
         let answer = env.timeout(LONGEST_SILENCE, answering).await.ok()?.ok()?;
         match answer.status() {
@@ -1756,17 +1773,31 @@ async fn a_video_plays_on_while_each_node_is_killed_in_turn() {
     let video = video_cli::put(env.clone(), gateways, &path, |_| {}).await;
     let video = video.unwrap().video;
 
+    let original = format!("/v1/videos/{}/original", video.id);
+    let download = format!("/v1/videos/{}/download", video.id);
+    let (answer, _) = nodes[0].exchange(Method::HEAD, &download, "").await;
+    let version = Some(answer.headers()[ETAG].clone());
+
     let is_over = Arc::new(AtomicBool::new(false));
-    let viewers = [0, 1, 2].map(|node| {
+    let start = |node, path_of_video: &str, version| {
         let viewer = Viewer {
             node,
             network: network.clone(),
-            path: format!("/v1/videos/{}/original", video.id),
+            path: path_of_video.to_owned(),
+            version,
             file: env.disk.open(&path).unwrap(),
             is_over: Arc::clone(&is_over),
         };
         tokio::spawn(viewer.watch())
-    });
+    };
+    let viewers: Vec<_> = (0..NODES)
+        .flat_map(|node| {
+            [
+                start(node, &original, None),
+                start(node, &download, version.clone()),
+            ]
+        })
+        .collect();
 
     let mut elections = Vec::new();
     // It starts with the leader, so that at least one of the kills causes an election.

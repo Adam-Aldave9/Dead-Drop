@@ -800,4 +800,24 @@ mod tests {
             Err(Malformed::Missing("health"))
         );
     }
+
+    #[test]
+    fn a_file_of_any_size_survives_the_trip() {
+        let full = video_types::MAX_CHUNKS as u64 * 1_000;
+        for size in [0, 1, 999, 1_000, 1_001, full - 1, full] {
+            let count = size.div_ceil(1_000) as usize;
+            let chunks = vec![ChunkId::of(b"data"); count];
+            let object = Object::new(size, 1_000, chunks).unwrap();
+            let sent = proto::Object::from(&object);
+            assert_eq!(Object::try_from(sent).unwrap(), object);
+        }
+        for (size, chunks) in [(0, 1), (1, 0)] {
+            let sent = proto::Object {
+                size,
+                chunk_size: 1_000,
+                chunks: vec![bytes(&[1; 32]); chunks],
+            };
+            assert!(Object::try_from(sent).is_err());
+        }
+    }
 }

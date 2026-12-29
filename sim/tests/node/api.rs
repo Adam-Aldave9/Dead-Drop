@@ -228,6 +228,39 @@ fn a_commit_names_each_missing_part_once() {
 }
 
 #[test]
+fn an_empty_file_is_saved_sent_and_deleted_like_any_other() {
+    with_nodes(NO_LIMIT, |client| async move {
+        let first = client.upload("First", b"").await;
+        client.wait(1).await;
+        let second = client.upload("Second", b"").await;
+        assert_ne!(first.id, second.id);
+        assert_eq!((first.size, second.size), (0, 0));
+        assert_eq!(client.videos().await, [second.clone(), first.clone()]);
+
+        for path in [original(first.id), download(first.id)] {
+            let answer = client.get(&path).await;
+            assert_eq!((answer.status, &*answer.body), (StatusCode::OK, &b""[..]));
+            assert_eq!(answer.header("content-length"), Some("0"));
+            for range in ["bytes=0-", "bytes=0-0", "bytes=-1", "bytes=5-9"] {
+                let asked = with(request(Method::GET, &path, ""), "range", range);
+                let answer = client.send(asked).await;
+                answer.assert_refused(416);
+                assert_eq!(answer.header("content-range"), Some("bytes */0"));
+            }
+        }
+
+        let path = format!("/v1/videos/{}", first.id);
+        let delete = request(Method::DELETE, &path, "");
+        let deleted = client.admin().send(delete).await;
+        assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+        assert_eq!(client.videos().await, std::slice::from_ref(&second));
+        client.get(&original(first.id)).await.assert_refused(404);
+        let other = client.get(&original(second.id)).await;
+        assert_eq!((other.status, &*other.body), (StatusCode::OK, &b""[..]));
+    });
+}
+
+#[test]
 fn each_mistake_has_its_own_status() {
     with_nodes(NO_LIMIT, |client| async move {
         let upload = client.open().await.id;
@@ -256,10 +289,10 @@ fn each_mistake_has_its_own_status() {
         client.store(upload, MAX_CHUNKS - 1, b"data").await;
 
         let commit_parts = |upload, parts| client.send(commit(upload, &mp4("Video", parts)));
-        for parts in [vec![full], vec![missing]] {
+        for parts in [vec![full], vec![missing], vec![]] {
             commit_parts(unknown, parts).await.assert_refused(404);
         }
-        for parts in [vec![], vec![short, full], vec![short, short]] {
+        for parts in [vec![short, full], vec![short, short]] {
             commit_parts(upload, parts).await.assert_refused(422);
         }
         let too_many = vec![full; MAX_CHUNKS + 1];

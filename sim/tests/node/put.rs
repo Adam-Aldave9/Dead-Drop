@@ -260,14 +260,22 @@ fn an_edit_during_the_upload_never_ends_up_in_the_video() {
 }
 
 #[test]
-fn a_file_that_cannot_be_a_video_is_never_sent() {
+fn an_empty_file_is_saved_without_sending_a_part() {
+    with_nodes(NO_LIMIT, async {
+        let cli = Cli::with_file(b"");
+        let video = cli.put().await.unwrap();
+        assert_eq!((&*video.title, video.size), ("Talk", 0));
+        assert!(cli.sent().is_empty());
+        assert_only_video(&Client::new(), &video, b"").await;
+    });
+}
+
+#[test]
+fn a_file_that_cannot_be_read_or_is_too_large_is_never_sent() {
     with_nodes(NO_LIMIT, async {
         let cli = Cli::new();
         let result = cli.put().await;
         assert!(matches!(result, Err(PutError::Unreadable(_))), "{result:?}");
-        cli.edit(0, b"");
-        let result = cli.put().await;
-        assert!(matches!(result, Err(PutError::Empty)), "{result:?}");
         assert!(cli.exchanges.lock().unwrap().is_empty());
 
         let file = cli.env.disk.open_or_create(Path::new(VIDEO)).unwrap();

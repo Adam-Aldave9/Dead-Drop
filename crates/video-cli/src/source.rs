@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{io::ErrorKind, path::PathBuf, sync::Arc};
 
 use bytes::Bytes;
 use video_env::{Env, File};
@@ -17,14 +17,14 @@ impl Source {
     pub(crate) async fn open(env: Env, path: PathBuf) -> Result<Self, PutError> {
         let disk = Arc::clone(&env.disk);
         let opening = env.blocking(move || {
-            let file = disk.open(&path)?;
-            let size = file.size()?;
-            Ok((file, size))
+            let file = disk.open(&path).map_err(PutError::Unreadable)?;
+            let size = file.size().map_err(PutError::Unreadable)?;
+            if size == 0 {
+                check_empty(&*file)?;
+            }
+            Ok::<_, PutError>((file, size))
         });
-        let (file, size) = opening.await?.map_err(PutError::Unreadable)?;
-        if size == 0 {
-            return Err(PutError::Empty);
-        }
+        let (file, size) = opening.await??;
         Ok(Self {
             env,
             file: file.into(),
@@ -61,5 +61,31 @@ impl Source {
     pub(crate) async fn hash(&self, part: usize, part_size: u32) -> Result<ChunkId, PutError> {
         let data = self.read(part, part_size).await?;
         Ok(self.env.blocking(move || ChunkId::of(&data)).await?)
+    }
+}
+
+/// Pipes and devices also have a size of 0. Their bytes would be lost without an error.
+fn check_empty(file: &dyn File) -> Result<(), PutError> {
+    match file.read_at(0, &mut [0]) {
+        Ok(()) => Err(PutError::NoSize),
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(()),
+        Err(error) => Err(PutError::Unreadable(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn open(path: &str) -> Result<Source, PutError> {
+        Source::open(Env::real(), path.into()).await
+    }
+
+    #[tokio::test]
+    async fn only_a_file_without_bytes_is_empty() {
+        let empty = open("/dev/null").await.unwrap();
+        assert_eq!(empty.count_parts(MAX_CHUNK_SIZE).unwrap(), 0);
+        let endless = open("/dev/zero").await;
+        assert!(matches!(endless, Err(PutError::NoSize)));
     }
 }

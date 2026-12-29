@@ -46,6 +46,19 @@ export function formatNumber(number: number) {
   return numbers.format(number);
 }
 
+/** Enough of an ID to tell videos or workers apart. */
+export function formatId(id: string) {
+  return id.slice(0, 8);
+}
+
+export function formatViews(views: number) {
+  return views === 1 ? "1 view" : `${formatNumber(views)} views`;
+}
+
+export function formatVideos(videos: number) {
+  return videos === 1 ? "1 video" : `${formatNumber(videos)} videos`;
+}
+
 export function formatTime(millis: number, signDisplay: "auto" | "exceptZero" = "auto") {
   const size = Math.abs(millis);
   const { unit, millis: length } = TIME_UNITS.find(({ millis }) => size >= millis) ?? {

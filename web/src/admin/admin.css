@@ -1,0 +1,444 @@
+.admin {
+  --good: light-dark(#008a17, #0aac23);
+  --warning: light-dark(#9a6700, #d9a21b);
+}
+
+.admin h2 {
+  margin-bottom: 0.25rem;
+  font-size: 1rem;
+}
+
+.admin p {
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+
+.severe {
+  --tone: var(--critical);
+}
+
+.mild {
+  --tone: var(--warning);
+}
+
+.good {
+  --tone: var(--good);
+}
+
+.unsure,
+.outdated {
+  --tone: var(--quiet);
+}
+
+.summary {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line);
+  border-inline-start: 0.25rem solid var(--tone);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--tone) 7%, Canvas);
+}
+
+.summary p {
+  display: grid;
+  grid-template-columns: 1.25rem 1fr;
+  gap: 0.25rem;
+  margin-bottom: 0.375rem;
+  color: inherit;
+}
+
+.summary p > :first-child {
+  color: var(--tone);
+  font-weight: bold;
+  text-align: center;
+}
+
+.summary strong {
+  font-weight: 600;
+}
+
+.summary .facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, max-content));
+  gap: 0.5rem 2rem;
+  margin: 0.875rem 0 0 1.5rem;
+}
+
+.summary dd {
+  font-weight: 600;
+}
+
+/* Gray, and not faint, so that it can still be read. */
+.admin .outdated,
+.outdated a {
+  color: var(--quiet);
+}
+
+/* Keeps the tabs in sight when a link leads here. */
+.admin [role="tabpanel"] {
+  scroll-margin-top: 4rem;
+}
+
+.admin [role="tabpanel"] > * + :is(section, .pair) {
+  margin-top: 2rem;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2rem;
+}
+
+.pair section {
+  min-width: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  align-items: end;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.toolbar p {
+  margin-bottom: 0.5rem;
+}
+
+.search {
+  display: grid;
+  flex: 1 1 18rem;
+  gap: 0.25rem;
+  max-width: 30rem;
+  color: var(--quiet);
+  font-size: 0.8125rem;
+}
+
+.search input {
+  box-sizing: border-box;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 1rem;
+}
+
+.button[aria-disabled="true"] {
+  color: var(--quiet);
+  cursor: default;
+}
+
+.table {
+  overflow-x: auto;
+}
+
+.table + p,
+.table + button {
+  margin-top: 0.75rem;
+}
+
+.admin table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.admin :is(th, td) {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+}
+
+.admin thead th {
+  color: var(--quiet);
+  font-size: 0.8125rem;
+  font-weight: normal;
+}
+
+.admin .number {
+  font-variant-numeric: tabular-nums;
+}
+
+.admin :is(th, td).number {
+  text-align: end;
+}
+
+/* Gets the room that the other columns leave. */
+.admin .title {
+  width: 100%;
+  min-width: 12ch;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.event {
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.work {
+  min-width: 24ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.jobs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.not_responding,
+.down {
+  font-weight: bold;
+}
+
+.health > span,
+.state > span {
+  color: var(--critical);
+}
+
+.responding > span {
+  color: var(--good);
+}
+
+.unknown > span,
+.outdated :is(.health, .state) > span {
+  color: inherit;
+}
+
+.reads {
+  display: grid;
+  grid-template-columns: 5ch minmax(6rem, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  text-align: end;
+}
+
+.track {
+  height: 0.5rem;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bar) 20%, Canvas);
+  --bar: var(--reads);
+}
+
+.track div {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--bar);
+  transition: width 0.3s;
+}
+
+.outdated .track {
+  --bar: var(--quiet);
+}
+
+.videos tbody :is(th, td) {
+  padding-block: 0.8125rem;
+  vertical-align: top;
+}
+
+.videos th a {
+  color: inherit;
+  text-decoration-color: var(--quiet);
+  text-underline-offset: 0.2em;
+}
+
+.videos .state {
+  min-width: 25ch;
+  max-width: 38ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.state .button {
+  display: block;
+  margin-top: 0.375rem;
+}
+
+.state p {
+  margin: 0.375rem 0 0;
+  color: inherit;
+}
+
+.videos tbody .delete {
+  padding-block: 0.25rem;
+}
+
+.dialog {
+  box-sizing: border-box;
+  max-width: min(28rem, 100% - 2rem);
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.dialog strong {
+  overflow-wrap: anywhere;
+}
+
+.dialog .answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: end;
+  margin: 1.25rem 0 0;
+}
+
+.dialog .danger {
+  border-color: transparent;
+  background: #b3261e;
+  color: white;
+  font-weight: 600;
+}
+
+.dialog .danger:hover {
+  background: #8c1d18;
+}
+
+/* The tables do not fit any more, so each row becomes a block of its own. */
+@media (width < 72rem) {
+  .admin :is(table, tbody) {
+    display: block;
+    white-space: normal;
+  }
+
+  /* Only out of sight, because a screen reader counts the cells to name their columns. */
+  .admin thead,
+  .videos :is(.views, .stalls):not([data-unit]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .admin tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: dense;
+    gap: 0.25rem 1rem;
+    align-items: baseline;
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .admin tbody tr[hidden] {
+    display: none;
+  }
+
+  .admin tbody :is(th, td, .title, .state, .number) {
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  .admin tbody :is(.title, .work, .share) {
+    grid-column: 1 / -1;
+  }
+
+  .admin [data-label]::before {
+    content: attr(data-label) " ";
+  }
+
+  .admin td[data-label]::before {
+    color: var(--quiet);
+    font-size: 0.8125rem;
+  }
+
+  .reads {
+    grid-template-columns: auto 1fr;
+  }
+
+  .admin .events tbody tr {
+    grid-template-columns: 9.25rem 1fr;
+    padding-block: 0.5rem;
+  }
+
+  .events .number {
+    color: var(--quiet);
+    font-size: 0.875rem;
+  }
+
+  .videos tbody tr {
+    grid-template:
+      "title title title title"
+      "state state state state"
+      "views stalls size size"
+      "date date date delete" / auto auto 1fr auto;
+    column-gap: 0;
+  }
+
+  .videos tbody .title {
+    grid-area: title;
+  }
+
+  .videos .state {
+    grid-area: state;
+  }
+
+  .videos .views {
+    grid-area: views;
+  }
+
+  .videos .stalls {
+    grid-area: stalls;
+  }
+
+  .videos .size {
+    grid-area: size;
+  }
+
+  .videos .date {
+    grid-area: date;
+  }
+
+  .videos .delete {
+    grid-area: delete;
+  }
+
+  .videos :is(.views, .stalls, .size, .date) {
+    margin-inline-end: 1rem;
+    color: var(--quiet);
+    font-size: 0.875rem;
+  }
+
+  .videos [data-unit]::after {
+    content: " " attr(data-unit);
+  }
+
+  .pair {
+    grid-template-columns: 1fr;
+  }
+
+  .summary .facts {
+    margin-inline-start: 0;
+  }
+}
+
+@media (40rem <= width < 72rem) {
+  .admin tbody tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .videos tbody tr {
+    grid-template:
+      "title title title title delete"
+      "state state state state delete"
+      "views stalls size date delete" / auto auto auto 1fr auto;
+  }
+
+  .videos .delete {
+    align-self: center;
+  }
+}

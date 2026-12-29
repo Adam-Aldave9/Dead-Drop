@@ -21,31 +21,40 @@ export function HotVideos(props: Props) {
 }
 
 function Table({ hotVideos, library, areOutdated }: Props) {
-  const { last, problem } = usePolling(showViewers, PERIOD);
-  const viewers = problem ? undefined : last?.viewers;
+  const { last, isFailing } = usePolling(showViewers, PERIOD);
+  const viewers = isFailing ? undefined : last?.viewers;
   return (
-    <div className={areOutdated ? "table outdated" : "table"}>
-      <table>
-        <thead>
-          <tr>
-            <th>Hot video</th>
-            {viewers && <th className="number">Viewers</th>}
-            <th className="number">Extra copies</th>
-          </tr>
-        </thead>
-        <tbody>
-          {Object.entries(hotVideos).map(([id, missing]) => (
-            <tr key={id}>
-              <th scope="row" title={id} className="title">
-                <VideoTitle id={id} library={library} />
-              </th>
-              {viewers && <td className="number">{describeViewers(viewers[id])}</td>}
-              <td className="number">{describeCopies(missing)}</td>
+    <>
+      <div className={areOutdated ? "table outdated" : "table"}>
+        <table>
+          <thead>
+            <tr>
+              <th>Title</th>
+              {viewers && <th className="number">Viewers</th>}
+              <th className="number">Extra copies</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {Object.entries(hotVideos).map(([id, missing]) => (
+              <tr key={id}>
+                <th scope="row" title={id} className="title">
+                  <VideoTitle id={id} library={library} />
+                </th>
+                {viewers && (
+                  <td className="number" data-label="Viewers">
+                    {describeViewers(viewers[id])}
+                  </td>
+                )}
+                <td className="number" data-label="Extra copies">
+                  {describeCopies(missing)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {isFailing && <p>Nobody can say right now how many are watching.</p>}
+    </>
   );
 }
 

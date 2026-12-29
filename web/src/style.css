@@ -3,7 +3,6 @@
   font-family: system-ui, sans-serif;
   --line: color-mix(in srgb, CanvasText 15%, Canvas);
   --quiet: color-mix(in srgb, CanvasText 65%, Canvas);
-  --good: light-dark(#008a17, #0aac23);
   --critical: #dc3c3d;
   --reads: light-dark(#257de0, #338ced);
 }
@@ -391,6 +390,10 @@ progress {
   cursor: pointer;
 }
 
+.tabs [role="tabpanel"] {
+  outline-offset: 0.5rem;
+}
+
 .tabs [aria-selected="true"] {
   border-bottom-color: var(--reads);
   color: inherit;
@@ -483,7 +486,8 @@ progress {
 
 .heading button,
 .manage button,
-.notice button {
+.notice button,
+.button {
   min-height: 2.25rem;
   padding: 0.25rem 0.875rem;
   border: 1px solid var(--line);
@@ -499,13 +503,15 @@ progress {
 @media (pointer: coarse) {
   .heading button,
   .manage button,
-  .notice button {
+  .notice button,
+  .button {
     min-height: 2.75rem;
   }
 }
 
 .manage button:hover,
-.notice button:hover {
+.notice button:hover,
+.button:hover {
   background: color-mix(in srgb, CanvasText 12%, Canvas);
 }
 
@@ -549,62 +555,6 @@ progress {
   padding: 2rem 1rem;
   border: 1px solid var(--line);
   text-align: center;
-}
-
-.admin section {
-  margin-top: 1.5rem;
-}
-
-.admin h2 {
-  margin-bottom: 0.25rem;
-}
-
-.admin p {
-  color: var(--quiet);
-}
-
-.admin .alert {
-  color: inherit;
-  font-weight: bold;
-}
-
-.alert span {
-  color: var(--critical);
-}
-
-.table {
-  overflow-x: auto;
-}
-
-.table + .table,
-.table + p,
-.note + .table {
-  margin-top: 1rem;
-}
-
-.jobs {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.jobs li {
-  max-width: 50ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.table + button {
-  margin-top: 0.75rem;
-}
-
-.search {
-  display: grid;
-  gap: 0.25rem;
-  max-width: 30rem;
-  margin-bottom: 0.75rem;
-  color: var(--quiet);
-  font-size: 0.8125rem;
 }
 
 .question {
@@ -679,94 +629,7 @@ progress {
 }
 
 .uploads .title {
-  width: auto;
-  max-width: none;
-}
-
-.state {
-  min-width: 18ch;
-  max-width: 40ch;
-  white-space: normal;
-}
-
-/* Gets the room that the other columns leave. */
-.title {
-  width: 100%;
   min-width: 12ch;
-  max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.event {
-  width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.outdated {
-  opacity: 0.5;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  white-space: nowrap;
-}
-
-th,
-td {
-  padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid var(--line);
-  text-align: start;
-}
-
-thead th {
-  color: var(--quiet);
-  font-size: 0.8125rem;
-  font-weight: normal;
-}
-
-th.number,
-td.number {
-  text-align: end;
-}
-
-.number {
-  font-variant-numeric: tabular-nums;
-}
-
-.responding span {
-  color: var(--good);
-}
-
-.not_responding,
-.down {
-  font-weight: bold;
-}
-
-.not_responding span,
-.down span {
-  color: var(--critical);
-}
-
-.reads {
-  display: grid;
-  grid-template-columns: 5ch minmax(6rem, 1fr);
-  gap: 0.75rem;
-  align-items: center;
-  text-align: end;
-}
-
-.track {
-  height: 0.5rem;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--reads) 20%, Canvas);
-}
-
-.track div {
-  height: 100%;
-  border-radius: 4px;
-  background: var(--reads);
-  transition: width 0.3s;
 }

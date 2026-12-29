@@ -7,7 +7,9 @@ type Props = {
 };
 
 export function Tabs({ label, tabs }: Props) {
-  const [open, setOpen] = useState(0);
+  const [chosen, setChosen] = useState(0);
+  // The chosen tab can be gone by now.
+  const open = chosen < tabs.length ? chosen : 0;
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const id = useId();
 
@@ -15,7 +17,7 @@ export function Tabs({ label, tabs }: Props) {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[key];
     if (step === undefined) return;
     const next = (open + step + tabs.length) % tabs.length;
-    setOpen(next);
+    setChosen(next);
     buttons.current[next]?.focus();
   }
 
@@ -34,7 +36,7 @@ export function Tabs({ label, tabs }: Props) {
             aria-controls={`${id}-panel`}
             aria-selected={number === open}
             tabIndex={number === open ? 0 : -1}
-            onClick={() => setOpen(number)}
+            onClick={() => setChosen(number)}
           >
             {name}
           </button>

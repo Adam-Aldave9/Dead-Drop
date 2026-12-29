@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type { ProcessingStatus } from "./api";
 import { formatNumber } from "./format";
 
@@ -6,10 +8,12 @@ type Props = {
   status: ProcessingStatus | null;
   /** Whether the page has a player, with the original or with a version. */
   isWatchable: boolean;
+  /** Shown after a failure. */
+  retry: ReactNode;
 };
 
 /** Says what is still to come, or why nothing more will. */
-export function Preparation({ status, isWatchable }: Props) {
+export function Preparation({ status, isWatchable, retry }: Props) {
   switch (status?.state) {
     case undefined:
       return !isWatchable && <p className="message">This video is being prepared.</p>;
@@ -26,7 +30,7 @@ export function Preparation({ status, isWatchable }: Props) {
         </label>
       );
     case "failed":
-      return <p className="notice">Not every version could be made.</p>;
+      return <p className="notice">Not every version could be made.{retry}</p>;
     case "refused":
       return isWatchable ? (
         <p className="notice">There will be no other version of this video: {status.problem}.</p>

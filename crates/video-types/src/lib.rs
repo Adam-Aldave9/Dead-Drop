@@ -6,6 +6,7 @@ mod cluster;
 mod events;
 mod id;
 mod jobs;
+mod kind;
 mod limits;
 mod live_list;
 mod log;
@@ -29,6 +30,7 @@ pub use id::{
     TimeWindow, UploadId, VersionNumber, VideoId, WorkerId,
 };
 pub use jobs::{JobReport, JobResult, Jobs, LeasedJob, ReportAnswer};
+pub use kind::{AudioFormat, FileKind, ImageFormat, VideoFormat};
 pub use limits::{GarbageLimits, InvalidGarbageLimits};
 pub use live_list::LiveList;
 pub use log::{Command, Entry, MapChange, RequeueReason};

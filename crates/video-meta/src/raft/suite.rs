@@ -12,9 +12,9 @@ use openraft::{
 use tempfile::TempDir;
 use video_env::Env;
 use video_types::{
-    ChunkId, ClusterMap, Command, CommandSet, Entry, Epoch, FailureDomain, InstanceId, MapChange,
-    Node, NodeId, NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId, Video,
-    VideoId,
+    ChunkId, ClusterMap, Command, CommandSet, Entry, Epoch, FailureDomain, FileKind, InstanceId,
+    MapChange, Node, NodeId, NodeState, Object, Outcome, RequestId, Timestamp, Upload, UploadId,
+    Video, VideoFormat, VideoId,
 };
 
 use super::{LogEntry, LogStore, Member, RaftStorage, StateMachine, TypeConfig};
@@ -82,7 +82,9 @@ fn commit(upload_id: UploadId, video_id: VideoId) -> Command {
         upload_id,
         video_id,
         title: "Talk".into(),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: FileKind::Video(VideoFormat::Mp4),
         object: object(),
         first_job: None,
         owner: None,
@@ -156,7 +158,9 @@ impl ApplicationStoreBuilder<TypeConfig, LogStore, StateMachine, TempDir> for Bu
         let video = Video {
             id: KEPT,
             title: "Talk".into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             created_at: NOW,
             original: object(),
             owner: None,

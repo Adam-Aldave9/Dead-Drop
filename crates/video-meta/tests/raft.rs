@@ -19,8 +19,8 @@ use openraft::{
 use video_env::Env;
 use video_meta::{Member, RaftStorage, State, StateMachine, TypeConfig};
 use video_types::{
-    ChunkId, ClusterId, Command, Entry, EventNumber, InstanceId, NodeId, Object, Outcome,
-    RequestId, Timestamp, UploadId, VideoId,
+    ChunkId, ClusterId, Command, Entry, EventNumber, FileKind, InstanceId, NodeId, Object, Outcome,
+    RequestId, Timestamp, UploadId, VideoFormat, VideoId,
 };
 
 const SNAPSHOT_EVERY: u64 = 20;
@@ -113,7 +113,9 @@ async fn a_restart_goes_on_from_the_last_snapshot_and_the_log_after_it() {
         upload_id: UploadId::from_bytes([0; 16]),
         video_id: VideoId::from_bytes([0; 16]),
         title: "Talk".into(),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: FileKind::Video(VideoFormat::Mp4),
         object: Object::new(1, 1, vec![ChunkId::of(b"talk")]).unwrap(),
         first_job: None,
         owner: None,

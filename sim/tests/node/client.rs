@@ -83,6 +83,7 @@ pub fn commit(upload: UploadId, commit: &CommitUpload) -> Request<Full<Bytes>> {
 pub fn mp4(title: &str, parts: Vec<ChunkId>) -> CommitUpload {
     CommitUpload {
         title: title.into(),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
         parts,
     }

@@ -1,194 +1,131 @@
 {
-  "seed": 7,
+  "seed": 54,
   "faults": [
     {
-      "at": 1232,
+      "at": 2476,
+      "event": {
+        "split": {
+          "links": [
+            [
+              5,
+              6
+            ]
+          ],
+          "lasts": 1695
+        }
+      }
+    },
+    {
+      "at": 2766,
+      "event": {
+        "damage": {
+          "node": 1,
+          "chosen": 632461341790
+        }
+      }
+    },
+    {
+      "at": 4770,
+      "event": {
+        "pass_time": 89340000
+      }
+    },
+    {
+      "at": 6250,
+      "event": {
+        "split": {
+          "links": [
+            [
+              6,
+              1
+            ],
+            [
+              1,
+              6
+            ],
+            [
+              6,
+              2
+            ],
+            [
+              2,
+              6
+            ],
+            [
+              6,
+              3
+            ],
+            [
+              3,
+              6
+            ],
+            [
+              6,
+              4
+            ],
+            [
+              4,
+              6
+            ],
+            [
+              6,
+              5
+            ],
+            [
+              5,
+              6
+            ]
+          ],
+          "lasts": 1548
+        }
+      }
+    },
+    {
+      "at": 6651,
+      "event": {
+        "damage": {
+          "node": 2,
+          "chosen": 582126480569
+        }
+      }
+    },
+    {
+      "at": 6692,
+      "event": {
+        "split": {
+          "links": [
+            [
+              2,
+              3
+            ]
+          ],
+          "lasts": 4959
+        }
+      }
+    },
+    {
+      "at": 7025,
       "event": {
         "fill_disk": {
-          "node": 2,
-          "lasts": 2914
-        }
-      }
-    },
-    {
-      "at": 2423,
-      "event": {
-        "pass_time": 88380000
-      }
-    },
-    {
-      "at": 3910,
-      "event": {
-        "damage": {
-          "node": 2,
-          "chosen": 964243806141
-        }
-      }
-    },
-    {
-      "at": 3932,
-      "event": {
-        "crash": {
           "node": 5,
-          "crash": {
-            "kind": "power_cut",
-            "down": 8407
-          }
+          "lasts": 5332
         }
       }
     },
     {
-      "at": 4103,
-      "event": {
-        "crash": {
-          "node": 1,
-          "crash": {
-            "kind": "kill",
-            "down": 864
-          }
-        }
-      }
-    },
-    {
-      "at": 4118,
-      "event": {
-        "delay": {
-          "nodes": [
-            2,
-            1
-          ],
-          "up_to": 2770,
-          "lasts": 2413
-        }
-      }
-    },
-    {
-      "at": 5029,
-      "event": {
-        "change_disk": {
-          "node": 5,
-          "disk": 1,
-          "crash": {
-            "kind": "power_cut",
-            "down": 3925
-          }
-        }
-      }
-    },
-    {
-      "at": 5536,
-      "event": {
-        "pass_time": 89880000
-      }
-    },
-    {
-      "at": 6531,
-      "event": {
-        "hide_from_leader": {
-          "node": 5,
-          "lasts": 6144
-        }
-      }
-    },
-    {
-      "at": 6985,
-      "event": {
-        "pass_time": 86760000
-      }
-    },
-    {
-      "at": 7663,
-      "event": {
-        "crash_in_disk_job": {
-          "node": 5,
-          "calls": 392,
-          "crash": {
-            "kind": "power_cut",
-            "down": 7740
-          }
-        }
-      }
-    },
-    {
-      "at": 7668,
-      "event": {
-        "crash": {
-          "node": 1,
-          "crash": {
-            "kind": "power_cut",
-            "down": 8631
-          }
-        }
-      }
-    },
-    {
-      "at": 8653,
-      "event": {
-        "remove": {
-          "node": 4
-        }
-      }
-    },
-    {
-      "at": 9692,
+      "at": 8154,
       "event": {
         "crash": {
           "node": 5,
           "crash": {
             "kind": "kill",
-            "down": 0
+            "down": 8317
           }
         }
       }
     },
     {
-      "at": 10906,
-      "event": {
-        "pass_time": 88980000
-      }
-    },
-    {
-      "at": 12247,
-      "event": {
-        "pass_time": 86400000
-      }
-    },
-    {
-      "at": 12270,
-      "event": {
-        "damage": {
-          "node": 5,
-          "chosen": 463951882947
-        }
-      }
-    },
-    {
-      "at": 13475,
-      "event": {
-        "crash": {
-          "node": 5,
-          "crash": {
-            "kind": "kill",
-            "down": 6705
-          }
-        }
-      }
-    },
-    {
-      "at": 13482,
-      "event": {
-        "change_disk": {
-          "node": 2,
-          "disk": 2,
-          "crash": {
-            "kind": "power_cut",
-            "down": 5609
-          }
-        }
-      }
-    },
-    {
-      "at": 13851,
+      "at": 8197,
       "event": {
         "join": {
           "node": 6
@@ -196,82 +133,141 @@
       }
     },
     {
-      "at": 15126,
+      "at": 8690,
       "event": {
-        "fill_disk": {
-          "node": 2,
-          "lasts": 2549
-        }
+        "pass_time": 88080000
       }
     },
     {
-      "at": 15185,
-      "event": {
-        "pass_time": 3420000
-      }
-    },
-    {
-      "at": 16975,
-      "event": {
-        "crash": {
-          "node": 1,
-          "crash": {
-            "kind": "power_cut",
-            "down": 8908
-          }
-        }
-      }
-    },
-    {
-      "at": 17256,
+      "at": 10164,
       "event": {
         "damage": {
-          "node": 6,
-          "chosen": 367444455497
-        }
-      }
-    },
-    {
-      "at": 18053,
-      "event": {
-        "change_disk": {
-          "node": 1,
-          "disk": 3,
-          "crash": {
-            "kind": "power_cut",
-            "down": 1339
-          }
-        }
-      }
-    },
-    {
-      "at": 18752,
-      "event": {
-        "crash": {
           "node": 4,
+          "chosen": 18773030664
+        }
+      }
+    },
+    {
+      "at": 10820,
+      "event": {
+        "pass_time": 86580000
+      }
+    },
+    {
+      "at": 11763,
+      "event": {
+        "wrong_clock": {
+          "node": 3,
+          "hours": 13,
+          "lasts": 3236
+        }
+      }
+    },
+    {
+      "at": 12351,
+      "event": {
+        "damage": {
+          "node": 1,
+          "chosen": 571059376213
+        }
+      }
+    },
+    {
+      "at": 12926,
+      "event": {
+        "pass_time": 88860000
+      }
+    },
+    {
+      "at": 14454,
+      "event": {
+        "pass_time": 89640000
+      }
+    },
+    {
+      "at": 14806,
+      "event": {
+        "damage": {
+          "node": 5,
+          "chosen": 762744244084
+        }
+      }
+    },
+    {
+      "at": 15695,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 1,
+          "calls": 317,
           "crash": {
             "kind": "power_cut",
-            "down": 3138
+            "down": 8571
           }
         }
       }
     },
     {
-      "at": 19058,
+      "at": 17928,
       "event": {
-        "pass_time": 87840000
+        "crash_in_disk_job": {
+          "node": 4,
+          "calls": 312,
+          "crash": {
+            "kind": "power_cut",
+            "down": 3459
+          }
+        }
       }
     },
     {
-      "at": 19300,
+      "at": 18026,
       "event": {
-        "crash": {
-          "node": 2,
+        "wrong_clock": {
+          "node": 3,
+          "hours": 6,
+          "lasts": 2411
+        }
+      }
+    },
+    {
+      "at": 18039,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 5,
+          "calls": 263,
           "crash": {
-            "kind": "power_cut",
-            "down": 8100
+            "kind": "kill",
+            "down": 8144
           }
         }
+      }
+    },
+    {
+      "at": 18181,
+      "event": {
+        "damage": {
+          "node": 3,
+          "chosen": 617268327583
+        }
+      }
+    },
+    {
+      "at": 18189,
+      "event": {
+        "delay": {
+          "nodes": [
+            6,
+            1
+          ],
+          "up_to": 1657,
+          "lasts": 4906
+        }
+      }
+    },
+    {
+      "at": 18367,
+      "event": {
+        "pass_time": 88440000
       }
     }
   ]

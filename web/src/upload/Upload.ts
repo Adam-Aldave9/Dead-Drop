@@ -266,6 +266,7 @@ export class Upload {
     saveRecord(record);
     const answer = await commitUpload(upload, record.commitRequest, record.key, {
       title: record.title,
+      name: record.file.name,
       media_type: record.mediaType,
       parts: record.hashes.filter((hash) => hash !== null),
     });

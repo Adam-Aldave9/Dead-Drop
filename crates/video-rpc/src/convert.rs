@@ -1,4 +1,5 @@
 mod jobs;
+mod kind;
 mod processing;
 mod workers;
 
@@ -417,7 +418,9 @@ impl From<&Video> for proto::Video {
         Self {
             id: bytes(video.id.as_bytes()),
             title: video.title.clone(),
+            name: video.name.clone(),
             media_type: video.media_type.clone(),
+            kind: proto::FileKind::from(video.kind).into(),
             created_at: video.created_at.as_millis(),
             original: Some((&video.original).into()),
             owner: video.owner.map(|owner| bytes(owner.as_bytes())),
@@ -429,11 +432,14 @@ impl TryFrom<proto::Video> for Video {
     type Error = Malformed;
 
     fn try_from(video: proto::Video) -> Result<Self, Malformed> {
+        let kind = video.kind().try_into()?;
         let original = video.original.ok_or(Malformed::Missing("original"))?;
         Ok(Self {
             id: video_id(&video.id)?,
             title: video.title,
+            name: video.name,
             media_type: video.media_type,
+            kind,
             created_at: Timestamp::from_millis(video.created_at),
             original: original.try_into()?,
             owner: video.owner.as_ref().map(owner_hash).transpose()?,
@@ -468,24 +474,20 @@ impl From<Change> for propose_request::Change {
             Change::CommitVideo {
                 upload_id,
                 title,
+                name,
                 media_type,
+                kind,
                 object,
                 owner,
-            } => {
-                let commit = proto::CommitVideo {
-                    upload_id: bytes(upload_id.as_bytes()),
-                    title,
-                    media_type,
-                    object: Some((&object).into()),
-                };
-                match owner {
-                    None => Self::CommitVideo(commit),
-                    Some(owner) => Self::CommitOwnedVideo(proto::CommitOwnedVideo {
-                        commit: Some(commit),
-                        owner: bytes(owner.as_bytes()),
-                    }),
-                }
-            }
+            } => Self::CommitVideo(proto::CommitVideo {
+                upload_id: bytes(upload_id.as_bytes()),
+                title,
+                name,
+                media_type,
+                kind: proto::FileKind::from(kind).into(),
+                object: Some((&object).into()),
+                owner: owner.map(|owner| bytes(owner.as_bytes())),
+            }),
             Change::DeleteVideo { video_id } => Self::DeleteVideo(proto::DeleteVideo {
                 id: bytes(video_id.as_bytes()),
             }),
@@ -517,11 +519,18 @@ impl TryFrom<propose_request::Change> for Change {
     fn try_from(change: propose_request::Change) -> Result<Self, Malformed> {
         Ok(match change {
             propose_request::Change::OpenUpload(proto::OpenUpload {}) => Self::OpenUpload,
-            propose_request::Change::CommitVideo(commit) => commit_video(commit, None)?,
-            propose_request::Change::CommitOwnedVideo(owned) => {
-                let commit = owned.commit.ok_or(Malformed::Missing("commit"))?;
-                commit_video(commit, Some(owner_hash(&owned.owner)?))?
-            }
+            propose_request::Change::CommitVideo(commit) => Self::CommitVideo {
+                upload_id: upload_id(&commit.upload_id)?,
+                kind: commit.kind().try_into()?,
+                title: commit.title,
+                name: commit.name,
+                media_type: commit.media_type,
+                object: commit
+                    .object
+                    .ok_or(Malformed::Missing("object"))?
+                    .try_into()?,
+                owner: commit.owner.as_ref().map(owner_hash).transpose()?,
+            },
             propose_request::Change::DeleteVideo(delete) => Self::DeleteVideo {
                 video_id: video_id(&delete.id)?,
             },
@@ -539,17 +548,6 @@ impl TryFrom<propose_request::Change> for Change {
             },
         })
     }
-}
-
-fn commit_video(commit: proto::CommitVideo, owner: Option<OwnerHash>) -> Result<Change, Malformed> {
-    let object = commit.object.ok_or(Malformed::Missing("object"))?;
-    Ok(Change::CommitVideo {
-        upload_id: upload_id(&commit.upload_id)?,
-        title: commit.title,
-        media_type: commit.media_type,
-        object: object.try_into()?,
-        owner,
-    })
 }
 
 impl From<Outcome> for propose_reply::Outcome {
@@ -621,6 +619,7 @@ impl TryFrom<propose_reply::Outcome> for Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use video_types::{FileKind, VideoFormat};
 
     #[test]
     fn every_outcome_survives_the_trip() {
@@ -664,7 +663,9 @@ mod tests {
             let video = Video {
                 id: VideoId::from_bytes([1; 16]),
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 created_at: Timestamp::from_millis(5),
                 original: object.clone(),
                 owner,
@@ -675,14 +676,13 @@ mod tests {
             let change = Change::CommitVideo {
                 upload_id: UploadId::from_bytes([2; 16]),
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: object.clone(),
                 owner,
             };
             let sent = propose_request::Change::from(change.clone());
-            let is_a_change_of_its_own =
-                matches!(sent, propose_request::Change::CommitOwnedVideo(_));
-            assert_eq!(is_a_change_of_its_own, owner.is_some());
             assert_eq!(Change::try_from(sent).unwrap(), change);
         }
     }
@@ -816,5 +816,25 @@ mod tests {
             NodeStatus::try_from(nothing),
             Err(Malformed::Missing("health"))
         );
+    }
+
+    #[test]
+    fn a_file_of_any_size_survives_the_trip() {
+        let full = video_types::MAX_CHUNKS as u64 * 1_000;
+        for size in [0, 1, 999, 1_000, 1_001, full - 1, full] {
+            let count = size.div_ceil(1_000) as usize;
+            let chunks = vec![ChunkId::of(b"data"); count];
+            let object = Object::new(size, 1_000, chunks).unwrap();
+            let sent = proto::Object::from(&object);
+            assert_eq!(Object::try_from(sent).unwrap(), object);
+        }
+        for (size, chunks) in [(0, 1), (1, 0)] {
+            let sent = proto::Object {
+                size,
+                chunk_size: 1_000,
+                chunks: vec![bytes(&[1; 32]); chunks],
+            };
+            assert!(Object::try_from(sent).is_err());
+        }
     }
 }

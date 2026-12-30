@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ClusterId, Epoch, EventNumber, Heat, Job, JobId, JobOutput, LeaseToken, Node, NodeId, Object,
-    ObjectId, OwnerHash, RequestId, TimeWindow, Timestamp, ToolVersion, UploadId, VideoId,
+    ClusterId, Epoch, EventNumber, FileKind, Heat, Job, JobId, JobOutput, LeaseToken, Node, NodeId,
+    Object, ObjectId, OwnerHash, RequestId, TimeWindow, Timestamp, ToolVersion, UploadId, VideoId,
     WorkerId,
 };
 
@@ -35,9 +35,12 @@ pub enum Command {
         upload_id: UploadId,
         video_id: VideoId,
         title: String,
+        name: String,
         media_type: String,
+        /// Decided by a gateway. Applying the entry only copies it.
+        kind: FileKind,
         object: Object,
-        /// Only used if the original is new. `None` while a metadata node does not know jobs yet.
+        /// Only used if the original is new.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         first_job: Option<Job>,
         /// `None` if the client sent no key.

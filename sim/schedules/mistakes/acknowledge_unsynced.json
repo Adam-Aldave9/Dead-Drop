@@ -1,42 +1,203 @@
 {
-  "seed": 1,
+  "seed": 10,
   "faults": [
     {
-      "at": 4388,
+      "at": 3456,
       "event": {
         "crash_in_disk_job": {
           "node": 3,
-          "calls": 112,
+          "calls": 128,
           "crash": {
-            "kind": "kill",
-            "down": 385
+            "kind": "power_cut",
+            "down": 326
           }
         }
       }
     },
     {
-      "at": 12131,
+      "at": 6603,
       "event": {
-        "crash_in_disk_job": {
-          "node": 2,
-          "calls": 127,
+        "wrong_clock": {
+          "node": 1,
+          "hours": -6,
+          "lasts": 3622
+        }
+      }
+    },
+    {
+      "at": 6886,
+      "event": {
+        "wrong_clock": {
+          "node": 1,
+          "hours": 13,
+          "lasts": 3124
+        }
+      }
+    },
+    {
+      "at": 10633,
+      "event": {
+        "crash": {
+          "node": 3,
           "crash": {
-            "kind": "kill",
-            "down": 579
+            "kind": "power_cut",
+            "down": 210
           }
         }
       }
     },
     {
-      "at": 19419,
+      "at": 14143,
+      "event": {
+        "split": {
+          "links": [
+            [
+              1,
+              3
+            ]
+          ],
+          "lasts": 5867
+        }
+      }
+    },
+    {
+      "at": 14258,
       "event": {
         "crash_in_disk_job": {
-          "node": 2,
-          "calls": 336,
+          "node": 3,
+          "calls": 111,
           "crash": {
             "kind": "kill",
-            "down": 1448
+            "down": 649
           }
+        }
+      }
+    },
+    {
+      "at": 14284,
+      "event": {
+        "delay": {
+          "nodes": [
+            2,
+            3
+          ],
+          "up_to": 2980,
+          "lasts": 885
+        }
+      }
+    },
+    {
+      "at": 16236,
+      "event": {
+        "split": {
+          "links": [
+            [
+              1,
+              2
+            ],
+            [
+              2,
+              1
+            ],
+            [
+              1,
+              3
+            ],
+            [
+              3,
+              1
+            ]
+          ],
+          "lasts": 862
+        }
+      }
+    },
+    {
+      "at": 16717,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 82,
+          "crash": {
+            "kind": "power_cut",
+            "down": 1565
+          }
+        }
+      }
+    },
+    {
+      "at": 16948,
+      "event": {
+        "crash_in_disk_job": {
+          "node": 3,
+          "calls": 143,
+          "crash": {
+            "kind": "kill",
+            "down": 813
+          }
+        }
+      }
+    },
+    {
+      "at": 17117,
+      "event": {
+        "crash": {
+          "node": 2,
+          "crash": {
+            "kind": "power_cut",
+            "down": 1747
+          }
+        }
+      }
+    },
+    {
+      "at": 17167,
+      "event": {
+        "split": {
+          "links": [
+            [
+              3,
+              1
+            ],
+            [
+              1,
+              3
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ],
+          "lasts": 2658
+        }
+      }
+    },
+    {
+      "at": 19917,
+      "event": {
+        "crash": {
+          "node": 1,
+          "crash": {
+            "kind": "kill",
+            "down": 606
+          }
+        }
+      }
+    },
+    {
+      "at": 19969,
+      "event": {
+        "delay": {
+          "nodes": [
+            3,
+            2
+          ],
+          "up_to": 1991,
+          "lasts": 4076
         }
       }
     }

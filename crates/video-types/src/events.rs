@@ -156,6 +156,9 @@ pub enum PlaybackEvent {
         from: u32,
         to: u32,
     },
+    /// A gateway began to send the file to somebody who saves it. Nobody knows who, because a plain
+    /// link cannot name a session.
+    Downloaded { video: VideoId },
     /// Shows that time passes, even if nobody watches anything.
     Tick {
         partition: Partition,
@@ -173,7 +176,8 @@ impl Event for PlaybackEvent {
             | Self::SegmentPlayed { video, .. }
             | Self::Started { video, .. }
             | Self::Stall { video, .. }
-            | Self::Seek { video, .. } => Target::Key(video.to_string()),
+            | Self::Seek { video, .. }
+            | Self::Downloaded { video } => Target::Key(video.to_string()),
             Self::Tick { partition, .. } => Target::Partition(*partition),
         }
     }

@@ -303,7 +303,7 @@ impl World {
     }
 }
 
-/// Every viewer stalls in every segment.
+/// Every viewer stalls in every segment, and the first one saves the file at the start.
 fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent> {
     (0..VIEWERS).flat_map(move |viewer| {
         let session = SessionId::from_bytes([viewer; 16]);
@@ -327,7 +327,10 @@ fn events_of(video: VideoId, segment: u32) -> impl Iterator<Item = PlaybackEvent
         };
         let started = PlaybackEvent::Started { video, session };
         let started = (segment == 0).then_some(started);
-        started.into_iter().chain([sent, played, stalled])
+        let downloaded = PlaybackEvent::Downloaded { video };
+        let downloaded = (segment == 0 && viewer == 0).then_some(downloaded);
+        let first = started.into_iter().chain(downloaded);
+        first.chain([sent, played, stalled])
     })
 }
 
@@ -340,6 +343,7 @@ fn complete(plays: BTreeMap<u32, u64>, viewers: Option<u64>) -> VideoStats {
             views: VIEWERS.into(),
             stalls,
             stalled_millis: stalls * u64::from(STALL),
+            downloads: 1,
         },
         plays,
     }
@@ -514,7 +518,8 @@ fn a_full_hot_list_costs_one_question_in_each_window_and_frees_its_places() {
 #[test]
 fn another_node_gets_the_same_answers_or_none() {
     let mut world = World::new(Thresholds::default());
-    world.run(150);
+    // Every 5 seconds there are new events. After 3 more they have arrived and are saved.
+    world.run(151);
     let videos = || vec![NOBODY_WATCHES, VIDEO];
     let viewers = world.ask(async move |node| node.viewers(videos()).await);
     assert_eq!(viewers.unwrap(), Some(vec![0, 3]));
@@ -537,6 +542,7 @@ fn another_node_gets_the_same_answers_or_none() {
     let positions = events.iter().map(|event| event.number.position.get());
     assert!(positions.eq(0..events.len() as u64));
 
+    world.run(1);
     world.log.stop();
     world.restart();
     let viewers = world.ask(async move |node| node.viewers(videos()).await);

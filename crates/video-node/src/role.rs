@@ -209,7 +209,7 @@ impl Role {
                     }
                     never = metadata.watch_nodes() => never,
                     never = metadata.replace_lost_disks() => never,
-                    never = metadata.process_older_videos() => never,
+                    never = metadata.keep_renewing_jobs() => never,
                     never = metadata.end_lost_leases() => never,
                     never = publish_events => never,
                     never = repair.keep_repairing() => never,

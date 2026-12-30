@@ -16,10 +16,11 @@ use std::{
 use proptest::{prelude::*, sample::Index};
 use video_meta::{JobState, LogEvent, State, apply};
 use video_types::{
-    ChunkId, ClusterId, Command, Encoded, Entry, EventNumber, FrameRate, Job, JobId, JobOutput,
-    LONGEST_VIDEO, LeaseToken, LogPosition, MOST_JOBS, Object, ObjectId, Outcome, Plan, Planned,
-    Processing, Progress, Quality, Rendition, RequestId, RequeueReason, Segment, Task, Timestamp,
-    Timing, ToolVersion, UploadId, Version, VersionNumber, VideoEvent, VideoId, WorkerId,
+    AudioFormat, ChunkId, ClusterId, Command, Encoded, Entry, EventNumber, FileKind, FrameRate,
+    Job, JobId, JobOutput, LONGEST_VIDEO, LeaseToken, LogPosition, MOST_JOBS, Object, ObjectId,
+    Outcome, Plan, Planned, Processing, Progress, Quality, Rendition, RequestId, RequeueReason,
+    Segment, Task, Timestamp, Timing, ToolVersion, UploadId, Version, VersionNumber, Video,
+    VideoEvent, VideoFormat, VideoId, WorkerId,
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -33,6 +34,14 @@ fn older() -> ToolVersion {
 
 fn renewed(job: &Job, tool: &ToolVersion) -> Job {
     Job::new(job.original, tool.clone(), job.task.clone())
+}
+
+const VIDEO: FileKind = FileKind::Video(VideoFormat::Mp4);
+/// The first bytes of an MP4 can also begin a song. Then the declared type decides.
+const SONG: FileKind = FileKind::Audio(AudioFormat::M4a);
+
+fn first_job(original: u8) -> Job {
+    Job::new(file(original).id(), ToolVersion::current(), Task::Probe)
 }
 
 fn file(number: u8) -> Object {
@@ -141,11 +150,10 @@ impl Log {
     }
 
     fn upload(&mut self, original: u8) -> VideoId {
-        let first_job = Some(Job::first(file(original).id(), ToolVersion::current()));
-        self.upload_with(original, first_job)
+        self.upload_with(original, VIDEO, Some(first_job(original)))
     }
 
-    fn upload_with(&mut self, original: u8, first_job: Option<Job>) -> VideoId {
+    fn upload_with(&mut self, original: u8, kind: FileKind, first_job: Option<Job>) -> VideoId {
         let number = self.entries.len() as u128;
         let upload_id = UploadId::from_bytes(number.to_be_bytes());
         let video_id = VideoId::from_bytes(number.to_be_bytes());
@@ -157,7 +165,9 @@ impl Log {
             upload_id,
             video_id,
             title: "Talk".into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind,
             object: file(original),
             first_job,
             owner: None,
@@ -172,10 +182,9 @@ impl Log {
     }
 
     fn start(&mut self, original: u8) -> Outcome {
-        let original = file(original).id();
         self.write(Command::StartProcessing {
-            original,
-            first_job: Job::first(original, ToolVersion::current()),
+            original: file(original).id(),
+            first_job: first_job(original),
         })
     }
 
@@ -368,6 +377,10 @@ enum Move {
         original: u8,
         has_first_job: bool,
     },
+    /// A song with the same bytes.
+    UploadSong {
+        original: u8,
+    },
     Delete(Index),
     Start {
         original: u8,
@@ -402,6 +415,7 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
     let one = prop_oneof![
         2 => (0..3_u8, prop::bool::weighted(0.8))
             .prop_map(|(original, has_first_job)| Move::Upload { original, has_first_job }),
+        1 => (0..4_u8).prop_map(|original| Move::UploadSong { original }),
         1 => index().prop_map(Move::Delete),
         1 => (0..4_u8).prop_map(|original| Move::Start { original }),
         12 => index().prop_map(Move::Grant),
@@ -474,6 +488,12 @@ impl Game {
         }
     }
 
+    /// Without the songs.
+    fn videos(&self) -> Vec<Arc<Video>> {
+        let files = self.log.state.videos().into_iter();
+        files.filter(|file| file.kind == VIDEO).collect()
+    }
+
     fn queue(&self) -> Vec<Job> {
         let jobs = self.log.state.jobs();
         jobs.map(|queued| queued.job.clone()).collect()
@@ -523,9 +543,11 @@ impl Game {
                 original,
                 has_first_job,
             } => {
-                let first_job =
-                    has_first_job.then(|| Job::first(file(original).id(), ToolVersion::current()));
-                self.log.upload_with(original, first_job);
+                let first_job = has_first_job.then(|| first_job(original));
+                self.log.upload_with(original, VIDEO, first_job);
+            }
+            Move::UploadSong { original } => {
+                self.log.upload_with(original, SONG, None);
             }
             Move::Delete(index) => {
                 let videos = self.log.state.videos();
@@ -537,8 +559,7 @@ impl Game {
             }
             Move::Start { original } => {
                 let id = file(original).id();
-                let videos = self.log.state.videos();
-                let expected = if videos.iter().any(|video| video.original.id() == id) {
+                let expected = if self.videos().iter().any(|video| video.original.id() == id) {
                     Outcome::ProcessingStarted
                 } else {
                     Outcome::NoSuchVideo
@@ -627,7 +648,9 @@ impl Game {
     /// `before` is the state before the last entries.
     fn check(&self, before: &State) {
         let state = &self.log.state;
-        let videos = state.videos();
+        let mut songs = state.videos().into_iter().filter(|file| file.kind == SONG);
+        assert!(songs.all(|song| state.processing(song.id).is_none()));
+        let videos = self.videos();
         let used: BTreeSet<_> = videos.iter().map(|video| video.original.id()).collect();
         for queued in state.jobs() {
             assert!(used.contains(&queued.job.original), "a job without a video");
@@ -667,7 +690,7 @@ impl Game {
                 .count();
             queued + failed + usize::from(is_done)
         };
-        let first = Job::first(original, ToolVersion::current());
+        let first = Job::new(original, ToolVersion::current(), Task::Probe);
         let is_planned = !matches!(record.progress, Progress::Unplanned);
         assert_eq!(count(&first, is_planned), 1);
         if !is_planned {
@@ -774,7 +797,7 @@ proptest! {
                 game.report(&job, token);
             }
         }
-        for video in game.log.state.videos() {
+        for video in game.videos() {
             let plan = &game.plans[&video.original.id()];
             let newest = versions(&game.log.record(video.id)).pop().unwrap();
             prop_assert!(newest.qualities.iter().eq(plan.renditions.keys()));
@@ -995,6 +1018,21 @@ fn videos_with_the_same_original_share_its_record() {
 }
 
 #[test]
+fn a_song_with_the_bytes_of_a_video_does_not_keep_its_record() {
+    let mut log = Log::default();
+    let song = log.upload_with(1, SONG, None);
+    let video = log.upload(1);
+    let first = first_job(1);
+    assert_eq!(log.state.processing(song), None);
+    assert_eq!(log.state.oldest_video_of(first.original).unwrap().id, video);
+    log.delete(video);
+    assert_eq!(log.state.all_processing(), []);
+    assert_eq!(log.state.jobs().count(), 0);
+    assert_eq!(log.try_grant(first.id), Outcome::LeaseRefused);
+    assert!(log.state.original(first.original).is_some());
+}
+
+#[test]
 fn an_output_that_does_not_fit_is_refused_and_the_lease_goes_on() {
     let mut log = Log::default();
     let small = plan(1, &[SMALL], true);
@@ -1072,11 +1110,11 @@ fn a_video_of_12_hours_is_planned_and_a_longer_one_is_refused() {
 fn processing_starts_only_for_an_original_that_a_video_uses() {
     let mut log = Log::default();
     assert_eq!(log.start(1), Outcome::NoSuchVideo);
-    let video = log.upload_with(1, None);
+    log.upload_with(1, SONG, None);
+    assert_eq!(log.start(1), Outcome::NoSuchVideo);
+    let video = log.upload_with(1, VIDEO, None);
     assert_eq!(log.state.processing(video), None);
-    assert_eq!(log.state.unprocessed(), Some(file(1).id()));
     assert_eq!(log.start(1), Outcome::ProcessingStarted);
-    assert_eq!(log.state.unprocessed(), None);
     assert_eq!(log.start(1), Outcome::ProcessingStarted);
     assert_eq!(log.state.jobs().count(), 1);
     log.delete(video);

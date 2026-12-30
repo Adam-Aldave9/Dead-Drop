@@ -30,9 +30,6 @@ const TOTALS: TableDefinition<&[u8; 16], &[u8]> = TableDefinition::new("totals")
 /// By the number of the event.
 const TIMELINE: TableDefinition<(u64, u32), &[u8]> = TableDefinition::new("timeline");
 
-/// A file from before views were counted has only the others.
-const TABLES_WITHOUT_TOTALS: usize = 4;
-
 const TIMELINE_PLACE: (&str, u64) = (Topic::ClusterEvents.name(), 0);
 
 #[derive(Debug, thiserror::Error)]
@@ -125,25 +122,19 @@ impl Store {
             Ok(())
         })?;
         let store = Self { database };
-        store.add_totals()?;
         let saved = store.read()?;
         Ok((store, saved))
-    }
-
-    fn add_totals(&self) -> Result<(), FileError> {
-        if self.database.begin_read()?.list_tables()?.count() == TABLES_WITHOUT_TOTALS {
-            let transaction = self.database.begin_write()?;
-            transaction.open_table(TOTALS)?;
-            transaction.commit()?;
-        }
-        Ok(())
     }
 
     pub fn read(&self) -> Result<Saved, FileError> {
         let transaction = self.database.begin_read()?;
         let places = transaction.open_table(PLACES)?;
-        // Only shows that it is there. Its rows are read when somebody asks for them.
-        transaction.open_table(TOTALS)?;
+        // They are read when somebody asks for them. One from another version counts as damage, and
+        // only an open can set the file aside.
+        for row in transaction.open_table(TOTALS)?.iter()? {
+            let (_, totals) = row?;
+            decode::<Totals>(totals.value())?;
+        }
 
         let mut videos: BTreeMap<_, BTreeMap<_, Viewers>> = BTreeMap::new();
         for row in transaction.open_table(VIEWERS)?.iter()? {

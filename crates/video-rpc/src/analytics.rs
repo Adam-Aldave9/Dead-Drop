@@ -63,6 +63,7 @@ impl RemoteAnalytics {
                 views: stats.views,
                 stalls: stats.stalls,
                 stalled_millis: stats.stalled_millis,
+                downloads: stats.downloads,
             },
             plays: stats.plays.into_iter().collect(),
         }))
@@ -135,6 +136,7 @@ impl analytics_server::Analytics for AnalyticsService {
                 views: totals.views,
                 stalls: totals.stalls,
                 stalled_millis: totals.stalled_millis,
+                downloads: totals.downloads,
                 plays: plays.into_iter().collect(),
             }
         });

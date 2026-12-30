@@ -7,8 +7,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use video_env::{Disk, Env, JobLost, Lock};
 
-/// Version 1 was a single node, which kept its metadata in `meta.redb`.
-const LAYOUT_VERSION: u32 = 2;
+/// It goes up whenever a node could not read what an older version has left in its folder.
+const LAYOUT_VERSION: u32 = 3;
 
 /// A node's folder. It stays locked until the last clone is dropped.
 #[derive(Clone)]

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::{prelude::*, sample::subsequence};
 use video_meta::State;
 use video_types::{
-    ChunkId, Command, Entry, Heat, HotList, LogPosition, Object, Outcome, RequestId, TimeWindow,
-    Timestamp, UploadId, VideoId,
+    ChunkId, Command, Entry, FileKind, Heat, HotList, LogPosition, Object, Outcome, RequestId,
+    TimeWindow, Timestamp, UploadId, VideoFormat, VideoId,
 };
 
 const MOST: u8 = HotList::MOST_VIDEOS as u8;
@@ -48,6 +48,10 @@ impl Log {
     }
 
     fn commit(&mut self, video: u8) {
+        self.commit_as(video, FileKind::Video(VideoFormat::Mp4));
+    }
+
+    fn commit_as(&mut self, video: u8, kind: FileKind) {
         let upload_id = UploadId::from_bytes([video; 16]);
         self.write(Command::OpenUpload {
             upload_id,
@@ -57,7 +61,9 @@ impl Log {
             upload_id,
             video_id: video_id(video),
             title: format!("Video {video}"),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind,
             object: Object::new(1, 1, vec![ChunkId::of(&[video])]).unwrap(),
             first_job: None,
             owner: None,
@@ -155,6 +161,19 @@ fn only_a_change_gives_the_lists_a_new_version() {
         };
         assert_eq!(after, expected, "{case}");
     }
+}
+
+#[test]
+fn a_file_that_is_no_video_never_turns_hot() {
+    let mut log = Log::with_videos(1);
+    log.commit_as(1, FileKind::Other);
+    let before = log.state.hot_list();
+    for heat in [Heat::Hot, Heat::Cool] {
+        assert_eq!(log.set(1, heat, 1), Outcome::NoSuchVideo);
+    }
+    assert_eq!(log.state.hot_list(), before);
+    let snapshot = serde_json::to_value(&log.state).unwrap();
+    assert_eq!(snapshot["heat"]["decisions"], serde_json::json!({}));
 }
 
 #[test]

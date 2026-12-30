@@ -77,6 +77,10 @@ fn stalled(session: u8, of: u8, millis: u32) -> PlaybackEvent {
     }
 }
 
+fn downloaded(of: u8) -> PlaybackEvent {
+    PlaybackEvent::Downloaded { video: video(of) }
+}
+
 fn tick(partition: Partition, by: u8) -> PlaybackEvent {
     PlaybackEvent::Tick {
         partition,
@@ -147,6 +151,7 @@ impl Log {
                         self.append(partition, played(0, of, window));
                         if window == 0 {
                             self.append(partition, started(0, of));
+                            self.append(partition, downloaded(of));
                         }
                         self.append(partition, stalled(0, of, 100 + window));
                     }
@@ -317,6 +322,14 @@ impl Node {
         Ok(())
     }
 
+    /// Opens the file, and counts all that the log still has.
+    fn start_again(&self) -> Known {
+        let (store, mut counts, mut timeline) = self.open().unwrap();
+        self.stage.set(Some(0));
+        self.read(&store, &mut counts, &mut timeline).unwrap();
+        self.known.take().remove(0)
+    }
+
     fn ask(&self, store: &Store, now: Timestamp) -> Result<Known, FileError> {
         let mut saved = store.read()?;
         let (counts, timeline) = (saved.counts(DEMO, PARTITIONS), saved.timeline);
@@ -415,6 +428,7 @@ fn the_stages_have_what_the_crashes_should_meet() {
         views: watched.len() as u64,
         stalls: watched.iter().sum(),
         stalled_millis: watched.iter().flat_map(|&windows| 100..100 + windows).sum(),
+        downloads: watched.len() as u64,
     };
     let last = known.last().unwrap();
     assert_eq!(last.stats, [(totals, plays.clone()), (totals, plays)]);
@@ -479,13 +493,7 @@ fn starts_again_after(damages: impl Fn(&dyn File, u64) + 'static) {
         let node = Node::new();
         node.create_root();
         node.log.borrow_mut().enter(Stage::Watch(8, [6, 1]));
-        let read = || {
-            let (store, mut counts, mut timeline) = node.open().unwrap();
-            node.stage.set(Some(0));
-            node.read(&store, &mut counts, &mut timeline).unwrap();
-            node.known.take().remove(0)
-        };
-        let expected = read();
+        let expected = node.start_again();
         let mut set_aside = 0;
         for offset in (0..).step_by(BLOCK as usize) {
             let file = node.disk.open_or_create(Path::new(FILE)).unwrap();
@@ -495,7 +503,7 @@ fn starts_again_after(damages: impl Fn(&dyn File, u64) + 'static) {
             damages(&*file, offset);
             file.sync().unwrap();
             drop(file);
-            assert_eq!(read(), expected, "damage at {offset}");
+            assert_eq!(node.start_again(), expected, "damage at {offset}");
             let damaged = Path::new(DAMAGED);
             if node.disk.open(damaged).is_ok() {
                 node.disk.remove_file(damaged).unwrap();
@@ -523,156 +531,27 @@ fn a_file_without_its_end_costs_no_counts() {
     starts_again_after(|file, offset| file.set_len(offset).unwrap());
 }
 
-/// Plays used to count nobody, and stalls still do.
-fn by_the_old_rule(record: &Record) -> Record {
-    let mut event = PlaybackEvent::from_bytes(&record.event).unwrap();
-    if let PlaybackEvent::SegmentPlayed {
-        video,
-        session,
-        segment,
-    } = event
-    {
-        event = PlaybackEvent::Stall {
-            video,
-            session,
-            segment,
-            millis: 5,
-        };
-    }
-    Record {
-        event: event.to_bytes().unwrap(),
-        ..record.clone()
-    }
-}
-
-/// Four viewers are one too few to make a video hot, and two are just enough to keep it hot.
+/// Such a row can still be read by redb, but not by us.
 #[test]
-fn counts_saved_by_the_old_rule_go_on_without_a_wrong_decision() {
-    let mut log = Log::default();
-    let ticks = |log: &mut Log| {
-        for (partition, of) in PARTITIONS.into_iter().enumerate() {
-            log.append(partition, tick(of, 1));
-        }
-    };
-    for window in 0..10 {
-        ticks(&mut log);
-        for (partition, viewers) in [4, 2].into_iter().enumerate() {
-            for session in 0..viewers {
-                log.append(partition, sent(session, partition as u8));
-                log.append(partition, played(session, partition as u8, window));
-            }
-        }
-        log.now += WINDOW;
-    }
-    ticks(&mut log);
-    let logs = PARTITIONS.into_iter().zip(log.playback);
-    let records =
-        logs.flat_map(|(partition, records)| records.into_iter().map(move |r| (partition, r)));
-    let mut records: Vec<_> = records.collect();
-    records.sort_by_key(|(_, record)| record.time);
-    let hot = BTreeSet::from([video(1)]);
-
-    let mut sim = video_sim::builder(1).build();
-    sim.client("node", async move {
-        let node = Node::new();
-        node.create_root();
-        for update in 0..records.len() - PARTITIONS.len() {
-            let (old, new) = records.split_at(update);
-            let (store, mut counts, _) = node.open()?;
-            for (partition, record) in old {
-                counts.apply(*partition, &by_the_old_rule(record));
-            }
-            store.save(&counts.take_changes(), None)?;
-            drop(store);
-
-            let (store, mut counts, _) = node.open()?;
-            counts.id(|| AnalyticsId::from_bytes([1; 16]));
-            for (partition, record) in new {
-                counts.apply(*partition, record);
-                let decisions = counts.decisions(&hot, record.time);
-                assert_eq!(decisions, [], "updated after {update} events");
-            }
-            let now = records.last().unwrap().1.time;
-            let shown = [0, 1].map(|of| counts.shown_viewers(video(of), now));
-            assert_eq!(shown, [Some(4), Some(2)], "updated after {update} events");
-            drop(store);
-            node.disk.remove_file(Path::new(FILE))?;
-        }
-        Ok(())
-    });
-    sim.run().unwrap();
-}
-
-/// Takes out what a file did not have before views were counted.
-fn forget_the_totals(disk: &SimDisk) {
-    let totals = TableDefinition::<&[u8; 16], &[u8]>::new("totals");
-    let database = database::open(disk, Path::new(ROOT), "analytics.redb", |_| Ok(())).unwrap();
-    let transaction = database.begin_write().unwrap();
-    assert!(transaction.delete_table(totals).unwrap());
-    transaction.commit().unwrap();
-}
-
-/// The update dies at every disk call in turn, and then starts again.
-#[test]
-fn a_file_from_before_views_were_counted_keeps_all_that_it_has() {
+fn a_file_from_before_downloads_were_counted_costs_no_counts() {
     let mut sim = video_sim::builder(1).build();
     sim.client("node", async {
-        let mut log = Log::default();
-        log.enter(Stage::Watch(3, [6, 1]));
-        let mut broken = 0;
-        Node::new().create_root();
-        for (fault, calls) in [Fault::Stop, Fault::FailOnce]
-            .into_iter()
-            .flat_map(|fault| (0..60).map(move |calls| (fault, calls)))
-        {
-            let node = Node::new();
-            let (store, mut counts, _) = node.open()?;
-            for (partition, records) in PARTITIONS.into_iter().zip(&log.playback) {
-                for record in records {
-                    counts.apply(partition, record);
-                }
-            }
-            store.save(&counts.take_changes(), None)?;
-            let before = [store.stats(video(0))?, store.stats(video(1))?];
-            assert!(
-                before
-                    .iter()
-                    .all(|(totals, plays)| totals.views == 1 && plays.len() == 3)
-            );
-            drop(store);
-            forget_the_totals(&node.disk);
+        let node = Node::new();
+        node.create_root();
+        node.log.borrow_mut().enter(Stage::Watch(8, [6, 1]));
+        let expected = node.start_again();
 
-            node.disk.break_after(calls, fault);
-            let update = node.open();
-            broken += u32::from(update.is_err());
-            drop(update);
-            node.disk.repair();
+        let database = database::open(&node.disk, Path::new(ROOT), "analytics.redb", |_| Ok(()))?;
+        let transaction = database.begin_write()?;
+        let old = br#"{"views":1,"stalls":8,"stalled_millis":828}"#;
+        transaction
+            .open_table(TableDefinition::<&[u8; 16], &[u8]>::new("totals"))?
+            .insert(video(1).as_bytes(), old.as_slice())?;
+        transaction.commit()?;
+        drop(database);
 
-            let (store, mut after, _) = node.open()?;
-            assert_eq!(after, counts);
-            let (partition, event) = (PARTITIONS[0], started(1, 0).to_bytes()?);
-            let record = Record {
-                offset: after.next(partition),
-                time: log.time(),
-                event,
-            };
-            after.apply(partition, &record);
-            store.save(&after.take_changes(), None)?;
-            let one = Totals {
-                views: 1,
-                ..Totals::default()
-            };
-            assert_eq!(store.stats(video(0))?, (one, before[0].1.clone()));
-            assert_eq!(
-                store.stats(video(1))?,
-                (Totals::default(), before[1].1.clone())
-            );
-            assert!(node.disk.open(Path::new(DAMAGED)).is_err());
-            drop(store);
-            node.disk.remove_file(Path::new(FILE))?;
-        }
-        println!("{broken} updates broke off");
-        assert!(broken > 20);
+        assert_eq!(node.start_again(), expected);
+        assert!(node.disk.open(Path::new(DAMAGED)).is_ok());
         Ok(())
     });
     sim.run().unwrap();

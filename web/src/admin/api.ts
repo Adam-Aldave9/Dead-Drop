@@ -11,16 +11,12 @@ export type ClusterStatus = {
   missing: Missing;
   /**
    * How many extra copies of each hot video are missing, by its ID. It is `null` while a node has
-   * not looked yet. A gateway that runs an older version leaves all of it out.
+   * not looked yet.
    */
-  hot_videos?: Record<string, number | null>;
-  /**
-   * It is `null` while nobody publishes events or no leader answers. A gateway that runs an older
-   * version leaves it out.
-   */
-  outbox?: Outbox | null;
-  /** A gateway that runs an older version leaves it out. */
-  workers?: WorkerStatus[];
+  hot_videos: Record<string, number | null>;
+  /** It is `null` while nobody publishes events or no leader answers. */
+  outbox: Outbox | null;
+  workers: WorkerStatus[];
 };
 
 /** How many events wait for Kafka, and how many were dropped because too many waited. */

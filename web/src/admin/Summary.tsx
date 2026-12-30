@@ -115,7 +115,7 @@ function count(status: ClusterStatus | undefined) {
   return {
     "Nodes responding": countResponding(nodes),
     "Missing copies": formatNumber(missing.copies),
-    "Workers responding": workers && countResponding(workers),
+    "Workers responding": countResponding(workers),
     Leader: `Node ${leader}`,
   };
 }

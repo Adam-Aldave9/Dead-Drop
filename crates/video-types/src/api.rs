@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, ClusterEvent, Epoch, Missing, NodeId, Planned, Processing, Progress, Quality,
-    Timestamp, ToolVersion, Totals, UploadId, VersionNumber, Video, VideoId, WorkerId,
+    ChunkId, ClusterEvent, Epoch, FileKind, Missing, NodeId, Planned, Processing, Progress,
+    Quality, Timestamp, ToolVersion, Totals, UploadId, VersionNumber, Video, VideoId, WorkerId,
 };
 
 /// Names the [`SessionId`](crate::SessionId) of a viewer. Without it, a request is not counted.
@@ -45,6 +45,9 @@ pub struct StoredPart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitUpload {
     pub title: String,
+    /// The file's own name.
+    pub name: String,
+    /// Only a hint. The first bytes decide what the file is.
     pub media_type: String,
     pub parts: Vec<ChunkId>,
 }
@@ -60,7 +63,10 @@ pub struct MissingParts {
 pub struct VideoInfo {
     pub id: VideoId,
     pub title: String,
+    pub name: String,
+    /// What the client declared.
     pub media_type: String,
+    pub kind: FileKind,
     pub size: u64,
     pub created_at: Timestamp,
 }
@@ -83,9 +89,7 @@ pub struct ProcessingStatus {
     pub state: ProcessingState,
     /// What the master playlist shows. Empty until there is something to stream.
     pub newest_version: Option<PublishedVersion>,
-    /// Every size that the video gets, ready or not. Empty until the first job is done. A gateway
-    /// that runs an older version leaves it out.
-    #[serde(default)]
+    /// Every size that the video gets, ready or not. Empty until the first job is done.
     pub planned_qualities: BTreeSet<Quality>,
     pub jobs_done: u64,
     /// Empty until the first job is done, which plans all of these.
@@ -97,7 +101,7 @@ pub struct ProcessingStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessingState {
-    /// It starts by itself once every metadata node knows how.
+    /// The node that was asked has not heard of the video's first job yet.
     NotStarted,
     Running,
     Done,
@@ -191,22 +195,15 @@ pub struct ClusterStatus {
     pub leader: Option<NodeId>,
     /// Every node on the map, in order of its number.
     pub nodes: Vec<NodeStatus>,
-    /// What all nodes together lack, as far as they have said so. A node that runs an older version
-    /// leaves it out.
-    #[serde(default)]
+    /// What all nodes together lack, as far as they have said so.
     pub missing: Missing,
     /// The hot videos, and how many of their fourth and fifth copies all nodes together lack. Empty
-    /// for a video while a node has not looked yet. A node that runs an older version leaves this
-    /// out.
-    #[serde(default)]
+    /// for a video while a node has not looked yet.
     pub hot_videos: BTreeMap<VideoId, Option<u64>>,
     /// The workers that the leader has heard from lately. A new leader takes a second or two to hear
-    /// from all of them. A node that runs an older version leaves this out.
-    #[serde(default)]
+    /// from all of them.
     pub workers: Vec<WorkerStatus>,
-    /// Empty if the cluster has no Kafka, or if no leader answered. A node that runs an older
-    /// version leaves this out.
-    #[serde(default)]
+    /// Empty if the cluster has no Kafka, or if no leader answered.
     pub outbox: Option<OutboxStatus>,
 }
 
@@ -315,7 +312,9 @@ impl From<&Video> for VideoInfo {
         Self {
             id: video.id,
             title: video.title.clone(),
+            name: video.name.clone(),
             media_type: video.media_type.clone(),
+            kind: video.kind,
             size: video.original.size(),
             created_at: video.created_at,
         }
@@ -397,6 +396,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::VideoFormat;
 
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.
     #[test]
@@ -406,7 +406,9 @@ mod tests {
             video: VideoInfo {
                 id,
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 size: 2,
                 created_at: Timestamp::from_millis(3),
             },
@@ -427,7 +429,9 @@ mod tests {
         let expected = json!({
             "id": id,
             "title": "Talk",
+            "name": "talk.mp4",
             "media_type": "video/mp4",
+            "kind": {"video": "mp4"},
             "size": 2,
             "created_at": 3,
             "processing": {
@@ -455,19 +459,6 @@ mod tests {
         for (state, name) in states {
             assert_eq!(serde_json::to_value(state).unwrap(), name);
         }
-    }
-
-    #[test]
-    fn a_status_from_an_older_gateway_can_be_read() {
-        let json = json!({
-            "state": "running",
-            "newest_version": null,
-            "jobs_done": 1,
-            "jobs": 5,
-            "problem": null,
-        });
-        let status: ProcessingStatus = serde_json::from_value(json).unwrap();
-        assert_eq!(status.planned_qualities, BTreeSet::new());
     }
 
     /// `web/src/api.ts` uses the same names, and no compiler compares the two.
@@ -614,13 +605,14 @@ mod tests {
                 views: 2,
                 stalls: 1,
                 stalled_millis: 400,
+                downloads: 5,
             },
             watched_seconds: 18,
             plays: vec![3, 0],
         };
         let expected = json!({
-            "viewers": null, "views": 2, "stalls": 1, "stalled_millis": 400, "watched_seconds": 18,
-            "plays": [3, 0],
+            "viewers": null, "views": 2, "stalls": 1, "stalled_millis": 400, "downloads": 5,
+            "watched_seconds": 18, "plays": [3, 0],
         });
         assert_eq!(serde_json::to_value(&analytics).unwrap(), expected);
         let report = PlaybackReport {
@@ -653,15 +645,6 @@ mod tests {
             let expected = json!({"events": [{"at": 7, "change": {name: about}}]});
             assert_eq!(serde_json::to_value(&timeline).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn an_older_node_says_nothing_about_workers_and_hot_videos() {
-        let answer = json!({"epoch": 3, "leader": 1, "nodes": []});
-        let status: ClusterStatus = serde_json::from_value(answer).unwrap();
-        assert_eq!(status.workers, []);
-        assert_eq!(status.hot_videos, BTreeMap::new());
-        assert_eq!(status.outbox, None);
     }
 
     #[test]

@@ -379,8 +379,8 @@ mod tests {
     use std::num::NonZeroU32;
 
     use video_types::{
-        ChunkId, Command, Encoded, Entry, FrameRate, JobOutput, Object, Outcome, Plan, Rendition,
-        RequestId, Segment, Timing, UploadId, VideoId, api::WorkerTask,
+        ChunkId, Command, Encoded, Entry, FileKind, FrameRate, JobOutput, Object, Outcome, Plan,
+        Rendition, RequestId, Segment, Timing, UploadId, VideoFormat, VideoId, api::WorkerTask,
     };
 
     use super::*;
@@ -479,8 +479,10 @@ mod tests {
                 upload_id,
                 video_id,
                 title: title.into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
-                first_job: Some(Job::first(original, ToolVersion::current())),
+                kind: FileKind::Video(VideoFormat::Mp4),
+                first_job: Some(Job::new(original, ToolVersion::current(), Task::Probe)),
                 object,
                 owner: None,
             });

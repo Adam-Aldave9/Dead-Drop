@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use tracing::warn;
 use video_types::{
-    Change, Command, CommandSet, Job, ObjectId, Outcome, RequestId, TimeWindow, Timestamp,
-    UploadId, VideoId,
+    Change, Command, CommandSet, FileKind, Job, ObjectId, Outcome, RequestId, TimeWindow,
+    Timestamp, UploadId, VideoId,
 };
 
 use super::{RaftMetadata, RaftMetadataError};
@@ -29,25 +29,21 @@ impl RaftMetadata {
             Change::CommitVideo {
                 upload_id,
                 title,
+                name,
                 media_type,
+                kind,
                 object,
                 owner,
             } => {
-                if owner.is_some() {
-                    // Only the leader's map says for sure what the others know.
-                    self.leading_term()?;
-                    if !self.all_know(CommandSet::OWNERS) {
-                        return Err(RaftMetadataError::OldNode);
-                    }
-                }
+                self.check_all_know_files()?;
                 let commit = |_| Command::CommitVideo {
                     upload_id,
                     video_id: VideoId::from_bytes(self.env.random_bytes()),
                     title,
+                    name,
                     media_type,
-                    first_job: self
-                        .all_know(CommandSet::JOBS)
-                        .then(|| Job::first(object.id(), self.tool.clone())),
+                    kind,
+                    first_job: self.first_job(kind, object.id()),
                     object,
                     owner,
                 };
@@ -57,20 +53,27 @@ impl RaftMetadata {
                 let delete = |_| Command::DeleteVideo { video_id };
                 self.write(request_id, delete).await
             }
-            Change::StartProcessing { video_id } => match self.video(video_id).await? {
-                Some(video) => self.start_processing(request_id, video.original.id()).await,
-                None => Ok(Outcome::NoSuchVideo),
-            },
+            Change::StartProcessing { video_id } => {
+                let Some(file) = self.video(video_id).await? else {
+                    return Ok(Outcome::NoSuchVideo);
+                };
+                let original = file.original.id();
+                let Some(first_job) = self.first_job(file.kind, original) else {
+                    return Ok(Outcome::NoSuchVideo);
+                };
+                self.check_all_know_files()?;
+                let start = |_| Command::StartProcessing {
+                    original,
+                    first_job,
+                };
+                self.write(request_id, start).await
+            }
             Change::SetHot {
                 video_id,
                 heat,
                 window,
             } => {
-                // Only the leader's map says for sure what the others know.
-                self.leading_term()?;
-                if !self.all_know(CommandSet::HOT_VIDEOS) {
-                    return Err(RaftMetadataError::OldNode);
-                }
+                self.check_all_know_files()?;
                 if is_too_far_ahead(window, self.confirmed_time().await?) {
                     warn!(video = %video_id, %window, "refused a decision from the future");
                     return Ok(Outcome::WindowAhead);
@@ -85,21 +88,27 @@ impl RaftMetadata {
         }
     }
 
-    pub(super) async fn start_processing(
-        &self,
-        request_id: RequestId,
-        original: ObjectId,
-    ) -> Result<Outcome, RaftMetadataError> {
+    fn first_job(&self, kind: FileKind, original: ObjectId) -> Option<Job> {
+        #[cfg(feature = "sim")]
+        if self.state.disk.mistake == Some(super::Mistake::JobForEveryFile) {
+            return Some(Job::new(
+                original,
+                self.tool.clone(),
+                video_types::Task::Probe,
+            ));
+        }
+        Job::first(kind, original, self.tool.clone())
+    }
+
+    /// An older node would skip a new field without an error, and end up with another state.
+    fn check_all_know_files(&self) -> Result<(), RaftMetadataError> {
         // Only the leader's map says for sure what the others know.
         self.leading_term()?;
-        if !self.all_know(CommandSet::JOBS) {
-            return Err(RaftMetadataError::OldNode);
+        if self.all_know(CommandSet::FILES) {
+            Ok(())
+        } else {
+            Err(RaftMetadataError::OldNode)
         }
-        let start = |_| Command::StartProcessing {
-            original,
-            first_job: Job::first(original, self.tool.clone()),
-        };
-        self.write(request_id, start).await
     }
 }
 

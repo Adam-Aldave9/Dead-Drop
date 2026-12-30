@@ -5,13 +5,14 @@ use video_env::{Env, sim::SimDisk};
 use video_meta::{Members, State};
 use video_sim::dice::Dice;
 use video_types::{
-    Change, ChunkId, ClusterMap, NodeState, Object, Outcome, OwnerHash, OwnerKey, RequestId,
-    StoreError, UploadId, VideoId,
+    Change, ChunkId, ClusterMap, FileKind, NodeState, Object, Outcome, OwnerHash, OwnerKey,
+    RequestId, StoreError, UploadId, VideoFormat, VideoId,
 };
 
 use crate::{
     history::{Answer, History, Question},
     nodes::{NODES, Node, Running},
+    rules,
 };
 
 const CLIENTS: u64 = 4;
@@ -151,6 +152,7 @@ impl Clients {
     pub async fn settle(&self) -> State {
         loop {
             if let Some(state) = self.agreed_state().await {
+                rules::only_videos_are_processed(&state);
                 return state;
             }
             self.env.clock.sleep(Duration::from_millis(50)).await;
@@ -214,7 +216,9 @@ async fn ask(
         Question::Commit(upload_id) => Change::CommitVideo {
             upload_id,
             title: title(upload_id),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             object: object(upload_id),
             owner: Some(owner(upload_id)),
         },

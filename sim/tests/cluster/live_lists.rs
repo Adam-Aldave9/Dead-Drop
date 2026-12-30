@@ -68,14 +68,9 @@ fn every_node_gets_the_same_list_and_it_changes_only_with_the_videos() {
     on_every_core(&[1, 2, 3, 4], |&seed| {
         play_five(seed, async |script| {
             let leader = script.leader().await;
-            // Without any video, nobody can tell whether the list is up to date.
-            script.all_list(&FIVE, &BTreeSet::new()).await;
-            for node in FIVE {
-                let list = script.live_list(node, Some(LogPosition::default())).await;
-                assert!(list.unwrap().is_some(), "{node}");
-            }
             let (mut chunks, mut videos) = (BTreeSet::new(), Vec::new());
-            let mut last = LogPosition::default();
+            let mut last = script.all_list(&FIVE, &chunks).await;
+            script.nothing_new_since(&FIVE, last).await;
             for node in FIVE {
                 let (video, chunk) = script.new_video_with_chunk(node).await;
                 chunks.insert(chunk);

@@ -55,15 +55,19 @@ impl Metadata for JsonMetadata {
             Change::CommitVideo {
                 upload_id,
                 title,
+                name,
                 media_type,
+                kind,
                 object,
                 owner,
             } => Command::CommitVideo {
                 upload_id,
                 video_id: VideoId::from_bytes(self.env.random_bytes()),
                 title,
+                name,
                 media_type,
-                first_job: Some(Job::first(object.id(), ToolVersion::current())),
+                kind,
+                first_job: Job::first(kind, object.id(), ToolVersion::current()),
                 object,
                 owner,
             },
@@ -78,14 +82,19 @@ impl Metadata for JsonMetadata {
                 window,
             },
             Change::StartProcessing { video_id } => {
-                let Some(video) = self.state.lock().unwrap().video(video_id) else {
+                let file = self.state.lock().unwrap().video(video_id);
+                let start = file.and_then(|file| {
+                    let original = file.original.id();
+                    let first_job = Job::first(file.kind, original, ToolVersion::current())?;
+                    Some(Command::StartProcessing {
+                        original,
+                        first_job,
+                    })
+                });
+                let Some(start) = start else {
                     return Box::pin(async { Ok(Outcome::NoSuchVideo) });
                 };
-                let original = video.original.id();
-                Command::StartProcessing {
-                    original,
-                    first_job: Job::first(original, ToolVersion::current()),
-                }
+                start
             }
         };
         let entry = Entry {

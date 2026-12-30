@@ -18,10 +18,21 @@ export const SESSION = randomHex();
 export type Video = {
   id: string;
   title: string;
+  /** The file's own name. */
+  name: string;
+  /** What the uploader's browser said. `kind` is what the file is. */
   media_type: string;
+  kind: FileKind;
   size: number;
   created_at: number;
 };
+
+/** By its first bytes, with the format. `FileKind` in `crates/video-types/src/kind.rs`. */
+export type FileKind =
+  | { video: "mp4" | "quicktime" | "matroska" | "webm" }
+  | { audio: "mp3" | "m4a" | "flac" | "ogg" | "wav" }
+  | { image: "png" | "jpeg" | "gif" | "webp" | "avif" }
+  | "other";
 
 /** `VideoDetails` in the same file. */
 export type VideoDetails = Video & {
@@ -34,8 +45,8 @@ export type VideoDetails = Video & {
 export type ProcessingStatus = {
   state: "not_started" | "running" | "done" | "failed" | "refused";
   newest_version: Version | null;
-  /** Every size that the video gets, ready or not. Missing from an older gateway. */
-  planned_qualities?: number[];
+  /** Every size that the video gets, ready or not. */
+  planned_qualities: number[];
   jobs_done: number;
   jobs: number | null;
   problem: string | null;
@@ -58,6 +69,8 @@ export type VideoAnalytics = {
   views: number;
   stalls: number;
   stalled_millis: number;
+  /** How often somebody began to save the file. */
+  downloads: number;
   watched_seconds: number;
   /** How often each segment was played, from the first one to the last. */
   plays: number[];
@@ -98,7 +111,7 @@ export function openUpload(requestId: string) {
   );
 }
 
-export type Commit = { title: string; media_type: string; parts: string[] };
+export type Commit = { title: string; name: string; media_type: string; parts: string[] };
 
 /** The same request ID always gets the same video. */
 export function commitUpload(id: string, requestId: string, key: string, commit: Commit) {

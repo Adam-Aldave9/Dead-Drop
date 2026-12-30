@@ -272,7 +272,7 @@ mod tests {
     use tokio::sync::Notify;
     use video_env::BoxFuture;
     use video_types::{
-        ChunkCopy, ChunkId, FrameRate, Homes, Job, Object, Plan, Timing, ToolVersion,
+        ChunkCopy, ChunkId, FrameRate, Homes, Job, Object, Plan, Task, Timing, ToolVersion,
     };
 
     use super::*;
@@ -358,7 +358,7 @@ mod tests {
     fn leased(token: u64) -> LeasedJob {
         let original = Object::new(1, 1, vec![ChunkId::of(b"1")]).unwrap();
         LeasedJob {
-            job: Job::first(original.id(), ToolVersion::current()),
+            job: Job::new(original.id(), ToolVersion::current(), Task::Probe),
             token: LeaseToken::new(token),
             original,
             lasts: Duration::from_secs(60),

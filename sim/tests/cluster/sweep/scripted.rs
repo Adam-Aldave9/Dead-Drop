@@ -9,7 +9,7 @@ use bytes::Bytes;
 use video_meta::SilenceLimits;
 use video_sim::{runs::on_every_core, trace};
 use video_storage::{Deletion, Mistake};
-use video_types::{Change, Chunks, GarbageLimits, Object, Outcome};
+use video_types::{Change, Chunks, FileKind, GarbageLimits, Object, Outcome, VideoFormat};
 
 use super::*;
 use crate::{
@@ -477,7 +477,9 @@ fn an_upload_that_wrong_clocks_keep_open_for_22_hours_keeps_its_chunks() {
             let commit = Change::CommitVideo {
                 upload_id: upload.id,
                 title: "Late".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: Object::new(u64::from(PART), PART, vec![id]).unwrap(),
                 owner: None,
             };

@@ -250,17 +250,9 @@ impl TimeWindow {
 }
 
 impl CommandSet {
-    /// The commands for jobs, and the first job of a new video.
-    pub const JOBS: Self = Self(1);
-    /// The command that gives waiting jobs to newer tools.
-    pub const RENEWED_JOBS: Self = Self(2);
-    /// The command that turns a video hot or cool.
-    pub const HOT_VIDEOS: Self = Self(3);
-    /// The command that says which events have been published.
-    pub const PUBLISHED_EVENTS: Self = Self(4);
-    /// The owner of a new video.
-    pub const OWNERS: Self = Self(5);
-    pub const NEWEST: Self = Self::OWNERS;
+    /// The name and the kind of a new file. Versions before it used 1 to 5.
+    pub const FILES: Self = Self(6);
+    pub const NEWEST: Self = Self::FILES;
 }
 
 impl ChunkId {

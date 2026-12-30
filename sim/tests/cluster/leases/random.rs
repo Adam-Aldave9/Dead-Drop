@@ -26,8 +26,8 @@ use video_sim::{
 };
 use video_storage::{Deletion, Mistake};
 use video_types::{
-    Change, ChunkId, NodeId, Object, ObjectId, Planned, Progress, Quality, RequestId, ToolVersion,
-    VideoId,
+    Change, ChunkId, FileKind, NodeId, Object, ObjectId, Planned, Progress, Quality, RequestId,
+    ToolVersion, VideoId,
     api::{VideoDetails, VideoInfo},
 };
 
@@ -48,17 +48,19 @@ use crate::{
     run_log::{RunLog, Sent},
     sweep::{
         Extra, HOUR,
-        random::{BLOCK, CLIENTS, Client, PATIENCE, Planted, Uploaded, check_the_end, data_of},
+        random::{
+            BLOCK, CLIENTS, Client, NO_VIDEO, PATIENCE, Planted, Uploaded, check_the_end, data_of,
+        },
     },
     uploads::{FOREVER, Putter},
 };
 
 pub const MAIN_TEST: &str = "leases::random::every_video_is_made_whoever_fails";
 
-/// Few, so that the same one often comes back after its video was deleted.
-const FILES: u64 = 5;
+/// Few, so that the same one often comes back after its video was deleted. One is no video.
+const FILES: u64 = 6;
 /// Fewer, because each tool makes chunks of its own from them.
-const FILES_WITH_UPDATES: u64 = 3;
+const FILES_WITH_UPDATES: u64 = NO_VIDEO + 1;
 const WORKERS: Number = 3;
 /// Short enough for a worker to be away for longer.
 pub const LEASE_OVER: Duration = Duration::from_secs(6);
@@ -300,15 +302,16 @@ pub fn object_of(data: &[u8]) -> Object {
     Object::new(data.len() as u64, PART, chunks_of(data).collect()).unwrap()
 }
 
-/// Of these files and of everything that these tools can make of them.
+/// Of these files and of everything that these tools can make of the videos among them.
 pub fn all_chunks(
     files: impl IntoIterator<Item = Vec<u8>>,
     tools: &[ToolVersion],
 ) -> BTreeSet<ChunkId> {
     let chunks = files.into_iter().flat_map(|data| {
         let object = object_of(&data);
-        let made = chunks_made_from(object.id(), tools);
-        made.into_iter().chain(object.chunks().to_vec())
+        let is_video = FileKind::recognize(&data, "").is_video();
+        let made = is_video.then(|| chunks_made_from(object.id(), tools));
+        made.into_iter().flatten().chain(object.chunks().to_vec())
     });
     chunks.collect()
 }
@@ -716,7 +719,7 @@ async fn check_the_videos(
                 let _ = env.timeout(SOON, nodes[0].ask(ask)).await;
                 continue;
             }
-            if state.jobs().next().is_none() && state.unprocessed().is_none() {
+            if state.jobs().next().is_none() {
                 break;
             }
             let waits = |queued: &QueuedJob| match queued.state {
@@ -740,6 +743,9 @@ async fn check_the_videos(
     let state = Clients::new(nodes.to_vec()).settle().await;
     let mut watchable = Vec::new();
     for video in state.videos() {
+        if !video.kind.is_video() {
+            continue;
+        }
         let original = video.original.id();
         let record = state.processing(video.id).unwrap();
         let made = match (fates.expected(original), &record.progress) {

@@ -4,8 +4,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChunkId, Epoch, LeaseToken, LiveList, LogPosition, NodeId, Object, OwnerHash, Processing,
-    RequestId, TimeWindow, Timestamp, UploadId, VideoId, api::ClusterStatus,
+    ChunkId, Epoch, FileKind, LeaseToken, LiveList, LogPosition, NodeId, Object, OwnerHash,
+    Processing, RequestId, TimeWindow, Timestamp, UploadId, VideoId, api::ClusterStatus,
 };
 
 /// Boxed, so the gateway can hold each trait as `Arc<dyn _>`.
@@ -102,7 +102,9 @@ pub enum Change {
     CommitVideo {
         upload_id: UploadId,
         title: String,
+        name: String,
         media_type: String,
+        kind: FileKind,
         object: Object,
         owner: Option<OwnerHash>,
     },
@@ -167,15 +169,19 @@ pub struct Upload {
     pub deadline: Timestamp,
 }
 
+/// Any file, not only a video. Its kind says which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Video {
     pub id: VideoId,
     pub title: String,
+    /// The file's own name, as the client sent it.
+    pub name: String,
+    /// What the client declared. The kind says what the file is.
     pub media_type: String,
+    pub kind: FileKind,
     pub created_at: Timestamp,
     pub original: Object,
-    /// Only whoever has its key may delete the video. Videos from before milestone 6 do not have
-    /// one.
+    /// Only whoever has its key may delete the video. `None` if the client sent no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<OwnerHash>,
 }

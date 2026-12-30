@@ -88,6 +88,10 @@ fn stalled(by: u32, of: u8, millis: u32) -> PlaybackEvent {
     }
 }
 
+fn downloaded(of: u8) -> PlaybackEvent {
+    PlaybackEvent::Downloaded { video: video(of) }
+}
+
 fn tick(by: u8) -> PlaybackEvent {
     PlaybackEvent::Tick {
         partition: FIRST,
@@ -442,7 +446,7 @@ fn a_viewer_who_loads_and_plays_counts_once() {
 }
 
 #[test]
-fn starts_stalls_and_seeks_alone_count_nobody() {
+fn starts_stalls_seeks_and_downloads_alone_count_nobody() {
     let mut node = Node::new(DEMO);
     let (video, session) = (video(0), session(1));
     let seek = PlaybackEvent::Seek {
@@ -451,13 +455,13 @@ fn starts_stalls_and_seeks_alone_count_nobody() {
         from: 1,
         to: 3,
     };
-    let events = [started(1, 0), stalled(1, 0, 5), seek];
+    let events = [started(1, 0), stalled(1, 0, 5), seek, downloaded(0)];
     node.read_in_each_window(&events, SECOND * 20);
     assert_eq!(node.counts.shown_viewers(video, node.now), Some(0));
 }
 
 #[test]
-fn views_and_stalls_add_up_for_each_video() {
+fn views_stalls_and_downloads_add_up_for_each_video() {
     let mut node = Node::new(DEMO);
     for event in [
         started(1, 0),
@@ -465,6 +469,9 @@ fn views_and_stalls_add_up_for_each_video() {
         started(1, 0),
         started(2, 1),
         stalled(2, 0, u32::MAX),
+        downloaded(1),
+        downloaded(0),
+        downloaded(1),
     ] {
         node.read(event);
     }
@@ -472,9 +479,11 @@ fn views_and_stalls_add_up_for_each_video() {
         views: 2,
         stalls: 2,
         stalled_millis: u64::from(u32::MAX) + 400,
+        downloads: 1,
     };
     let second = Totals {
         views: 1,
+        downloads: 2,
         ..Totals::default()
     };
     for (of, expected) in [(0, first), (1, second), (2, Totals::default())] {
@@ -574,6 +583,7 @@ impl Model {
                     totals.stalls += 1;
                     totals.stalled_millis += u64::from(*millis);
                 }
+                PlaybackEvent::Downloaded { video } if *video == of => totals.downloads += 1,
                 _ => {}
             }
         }
@@ -616,6 +626,7 @@ fn any_event() -> impl Strategy<Value = PlaybackEvent> {
         2 => Just(tick(1)),
         1 => (0..VIDEOS, 0..5_000_u32).prop_map(|(of, millis)| stalled(0, of, millis)),
         1 => (0..VIDEOS).prop_map(|of| started(0, of)),
+        1 => (0..VIDEOS).prop_map(downloaded),
     ]
 }
 

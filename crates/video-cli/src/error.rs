@@ -9,8 +9,8 @@ use video_types::MAX_CHUNKS;
 pub enum PutError {
     #[error("cannot read the file")]
     Unreadable(#[source] io::Error),
-    #[error("the file is empty")]
-    Empty,
+    #[error("the file says that it is empty, but it is not; upload a copy of it")]
+    NoSize,
     #[error("the file does not fit into {MAX_CHUNKS} parts of {part_size} bytes")]
     TooLarge { part_size: u32 },
     #[error("the file changed during the upload; run the command again once it no longer changes")]

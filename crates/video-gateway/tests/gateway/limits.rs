@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use video_types::{ChunkCopy, ChunkId, Chunks, Homes, Reply, StoreError};
 
-use crate::library::{Answer, LARGEST_FILE, send, send_to};
+use crate::library::{Answer, LARGEST_FILE, NODE, send, send_to};
 
 const UPLOAD: &str = "/v1/uploads/00112233445566778899aabbccddeeff";
 
@@ -17,8 +17,12 @@ impl Chunks for Parts {
         Box::pin(async { Err(StoreError::Full) })
     }
 
-    fn get(&self, id: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
-        Box::pin(async move { Err(StoreError::NotFound(id)) })
+    fn get(&self, _: ChunkId, _: Homes) -> Reply<'_, ChunkCopy> {
+        let copy = ChunkCopy {
+            node: NODE,
+            data: "data".into(),
+        };
+        Box::pin(async { Ok(copy) })
     }
 
     fn confirm(&self, _: Vec<ChunkId>) -> Reply<'_, Vec<Option<u32>>> {
@@ -34,12 +38,14 @@ fn with_body(method: &str, path: &str, body: &str) -> String {
     )
 }
 
-fn commit(parts: usize) -> String {
+pub fn commit(parts: usize) -> String {
     let parts: Vec<_> = (0..parts)
         .map(|part| format!(r#""{}""#, ChunkId::of(&part.to_le_bytes())))
         .collect();
     let parts = parts.join(",");
-    let body = format!(r#"{{"title":"talk","media_type":"video/mp4","parts":[{parts}]}}"#);
+    let body = format!(
+        r#"{{"title":"talk","name":"talk.mp4","media_type":"video/mp4","parts":[{parts}]}}"#
+    );
     with_body("POST", "commit", &body)
 }
 

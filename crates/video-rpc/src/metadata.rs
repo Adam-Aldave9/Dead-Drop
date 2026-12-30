@@ -190,7 +190,6 @@ impl RemoteMetadata {
     async fn live_list(&self, known: Option<LogPosition>) -> Result<Option<LiveList>, RpcError> {
         let request = LiveListRequest {
             known: known.map(LogPosition::get),
-            with_hot: true,
         };
         self.link
             .call(request, |channel, request| async move {
@@ -410,10 +409,10 @@ impl metadata_server::Metadata for MetadataService {
         &self,
         request: Request<LiveListRequest>,
     ) -> Result<Response<Self::GetLiveListStream>, Status> {
-        let LiveListRequest { known, with_hot } = request.into_inner();
+        let LiveListRequest { known } = request.into_inner();
         let list = self.live_lists.live_list(known.map(LogPosition::new)).await;
         let list = list.map_err(|error| failure(&error))?;
-        let parts = parts_of(list.as_ref(), with_hot)
+        let parts = parts_of(list.as_ref())
             .into_iter()
             .map(|part| Ok(LiveListPart { part: Some(part) }));
         Ok(Response::new(stream::iter(parts).boxed()))
@@ -427,12 +426,11 @@ fn requested(request: ProposeRequest) -> Result<(RequestId, Change), Malformed> 
     Ok((id, change.try_into()?))
 }
 
-/// An older node would refuse a list with more bytes than it expects, so it gets no hot chunks.
-fn parts_of(list: Option<&LiveList>, with_hot: bool) -> Vec<live_list_part::Part> {
+fn parts_of(list: Option<&LiveList>) -> Vec<live_list_part::Part> {
     let Some(list) = list else {
         return vec![live_list_part::Part::Unchanged(Unchanged {})];
     };
-    let hot = list.hot_as_bytes().iter().filter(|_| with_hot);
+    let hot = list.hot_as_bytes().iter();
     let header = LiveListHeader {
         version: list.version().get(),
         size: list.as_bytes().len() as u64,
@@ -454,7 +452,6 @@ fn parts_of(list: Option<&LiveList>, with_hot: bool) -> Vec<live_list_part::Part
 #[cfg(test)]
 mod tests {
     use prost::Message;
-    use video_types::ChunkId;
 
     use super::*;
 
@@ -476,17 +473,5 @@ mod tests {
         newer.extend([0xc2, 0x3e, 1, 0]);
         let newer = ProposeRequest::decode(&*newer).unwrap();
         assert_eq!(requested(newer), Err(Malformed::Missing("change")));
-    }
-
-    #[test]
-    fn an_older_node_gets_the_list_without_the_hot_chunks() {
-        let ids = [1, 2, 3].map(|byte| ChunkId::from_bytes([byte; 32]));
-        let version = LogPosition::new(7);
-        let plain = LiveList::new(version, ids.into());
-        let video = VideoId::from_bytes([4; 16]);
-        let hot = plain.clone().with_hot([(video, vec![ids[1]])].into());
-        assert_eq!(parts_of(Some(&hot), false), parts_of(Some(&plain), true));
-        assert_eq!(parts_of(Some(&plain), true).len(), 2);
-        assert_eq!(parts_of(Some(&hot), true).len(), 3);
     }
 }

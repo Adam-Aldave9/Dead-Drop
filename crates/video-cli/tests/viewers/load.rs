@@ -7,7 +7,7 @@ use std::{
 use bytes::Bytes;
 use video_cli::{Crowd, Load, LoadError, Stall, StatusError, WatchError, load, summary};
 use video_types::{
-    SessionId, Timestamp, VideoId,
+    FileKind, SessionId, Timestamp, VideoFormat, VideoId,
     api::{PlaybackReport, PlayerEvent, VideoDetails, VideoInfo},
 };
 
@@ -24,7 +24,9 @@ fn talk() -> BTreeMap<String, Bytes> {
         video: VideoInfo {
             id: VIDEO,
             title: "talk".into(),
+            name: "talk.mp4".into(),
             media_type: "video/mp4".into(),
+            kind: FileKind::Video(VideoFormat::Mp4),
             size: 1,
             created_at: Timestamp::from_millis(0),
         },

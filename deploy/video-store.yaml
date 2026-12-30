@@ -78,9 +78,9 @@ spec:
               value: kafka:9092
             - name: VIDEO_ANALYTICS
               value: analytics:9000
-            # 5 GiB, so that one video cannot fill the cluster.
+            # 20 GiB. A file takes three times its size, so the largest one fills 60 of the 80 GiB.
             - name: VIDEO_MAX_FILE_SIZE
-              value: "5368709120"
+              value: "21474836480"
             # 16 GiB. The rest of the volume is for the metadata.
             - name: VIDEO_CAPACITY
               value: "17179869184"
@@ -165,9 +165,9 @@ spec:
               value: kafka:9092
             - name: VIDEO_ANALYTICS
               value: analytics:9000
-            # 5 GiB, so that one video cannot fill the cluster.
+            # 20 GiB. A file takes three times its size, so the largest one fills 60 of the 80 GiB.
             - name: VIDEO_MAX_FILE_SIZE
-              value: "5368709120"
+              value: "21474836480"
           ports:
             - name: http
               containerPort: 8080

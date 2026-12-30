@@ -7,7 +7,7 @@ use crate::{ChunkId, ObjectId};
 pub const MAX_CHUNK_SIZE: u32 = 4 * 1024 * 1024;
 pub const MAX_CHUNKS: usize = 16_384;
 
-/// A file as an ordered list of chunks. Every chunk but the last is full.
+/// A file as an ordered list of chunks. Every chunk but the last is full. An empty file has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Unchecked")]
 pub struct Object {
@@ -34,8 +34,6 @@ pub struct ChunkSlice {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidObject {
-    #[error("an object cannot be empty")]
-    Empty,
     #[error("a chunk size must be from 1 to {MAX_CHUNK_SIZE} bytes, not {0}")]
     ChunkSize(u32),
     #[error("an object has at most {MAX_CHUNKS} chunks, not {0}")]
@@ -63,9 +61,6 @@ impl Object {
         }
         if chunks.len() > MAX_CHUNKS {
             return Err(InvalidObject::TooManyChunks(chunks.len()));
-        }
-        if size == 0 {
-            return Err(InvalidObject::Empty);
         }
         if size.div_ceil(u64::from(chunk_size)) != chunks.len() as u64 {
             return Err(InvalidObject::ChunkCount {

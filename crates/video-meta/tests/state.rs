@@ -3,15 +3,16 @@
     reason = "Clippy exempts test functions, but not their helpers"
 )]
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use proptest::prelude::*;
-use video_meta::{Outbox, State};
+use video_meta::State;
 use video_types::{
-    ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber, FailureDomain,
-    Heat, HotList, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition, MapChange, Node,
-    NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId, RequeueReason, Segment,
-    Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId, VideoId, WorkerId,
+    AudioFormat, ChunkId, ClusterId, Command, CommandSet, Encoded, Entry, Epoch, EventNumber,
+    FailureDomain, FileKind, Heat, InstanceId, Job, JobId, JobOutput, LeaseToken, LogPosition,
+    MapChange, Node, NodeId, NodeState, Object, ObjectId, Outcome, OwnerHash, RequestId,
+    RequeueReason, Segment, Task, TimeWindow, Timestamp, ToolVersion, Upload, UploadId,
+    VideoFormat, VideoId, WorkerId,
 };
 
 /// What nodes have in their logs, one entry per line.
@@ -52,7 +53,18 @@ fn original(video: u8) -> Object {
 }
 
 fn first_job(video: u8) -> Job {
-    Job::first(original(video).id(), ToolVersion::current())
+    Job::new(original(video).id(), ToolVersion::current(), Task::Probe)
+}
+
+/// Some originals belong to a video and to another file, some only to videos and one to no video.
+fn kind(video: u8) -> FileKind {
+    if video % 10 == 9 {
+        FileKind::Other
+    } else if video % 4 == 3 {
+        FileKind::Audio(AudioFormat::M4a)
+    } else {
+        FileKind::Video(VideoFormat::Mp4)
+    }
 }
 
 /// Every third video has none.
@@ -66,9 +78,11 @@ fn commit(upload: u8, video: u8) -> Command {
         video_id: video_id(video),
         // Two uploads never make the same video.
         title: format!("Video {video} of upload {upload}"),
+        name: "talk.mp4".into(),
         media_type: "video/mp4".into(),
+        kind: kind(video),
         object: original(video),
-        first_job: Some(first_job(video)),
+        first_job: Job::first(kind(video), original(video).id(), ToolVersion::current()),
         owner: owner(video),
     }
 }
@@ -250,6 +264,37 @@ proptest! {
     }
 
     #[test]
+    fn only_videos_have_records_and_jobs(log in logs()) {
+        let mut state = State::default();
+        for (position, entry) in positions(&log) {
+            video_meta::apply(&mut state, position, entry);
+            let mut originals = BTreeSet::new();
+            for file in state.videos() {
+                prop_assert_eq!(state.processing(file.id).is_some(), file.kind.is_video());
+                if file.kind.is_video() {
+                    originals.insert(file.original.id());
+                }
+            }
+            prop_assert_eq!(state.all_processing().len(), originals.len());
+            for queued in state.jobs() {
+                let video = state.oldest_video_of(queued.job.original);
+                prop_assert!(video.is_some_and(|video| video.kind.is_video()));
+            }
+        }
+    }
+
+    #[test]
+    fn only_videos_turn_hot(log in logs()) {
+        let mut state = State::default();
+        for (position, entry) in positions(&log) {
+            video_meta::apply(&mut state, position, entry);
+            for id in state.hot_list().videos {
+                prop_assert!(state.video(id).is_some_and(|video| video.kind.is_video()));
+            }
+        }
+    }
+
+    #[test]
     fn a_committed_video_stays_unless_someone_deletes_it(log in logs()) {
         let (state, outcomes) = replay(&log);
         for number in 0..20 {
@@ -417,7 +462,9 @@ fn entries_are_still_written_and_read_as_before() {
                 upload_id: upload_id(0xa1),
                 video_id: video_id(0xb2),
                 title: "Größe \"1\"".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: Object::new(5, 4, vec![ChunkId::of(b"data"), ChunkId::of(b"s")]).unwrap(),
                 first_job: None,
                 owner: None,
@@ -490,7 +537,9 @@ fn entries_are_still_written_and_read_as_before() {
                 upload_id: upload_id(0xa2),
                 video_id: video_id(0xb3),
                 title: "Talk".into(),
+                name: "talk.mp4".into(),
                 media_type: "video/mp4".into(),
+                kind: FileKind::Video(VideoFormat::Mp4),
                 object: Object::new(4, 4, vec![ChunkId::of(b"data")]).unwrap(),
                 first_job: None,
                 owner: Some(OwnerHash::from_bytes([0x17; 32])),
@@ -504,36 +553,4 @@ fn entries_are_still_written_and_read_as_before() {
     assert_eq!(written, STORED);
     let read = STORED.lines().map(serde_json::from_str::<Entry>);
     assert_eq!(read.map(Result::unwrap).collect::<Vec<_>>(), entries);
-}
-
-/// What milestone 3 left on the disks of its nodes.
-#[test]
-fn a_log_and_a_snapshot_from_milestone_3_still_load() {
-    let log = include_str!("milestone-3/entries.jsonl").lines();
-    let log: Vec<Entry> = log
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let snapshot = include_str!("milestone-3/snapshot.json");
-    let mut state = serde_json::from_str::<State>(snapshot).unwrap();
-    assert_eq!(replay(&log).0, state);
-
-    let videos = state.videos();
-    let [first, second] = videos.as_slice() else {
-        panic!("{videos:?}");
-    };
-    let shared = first.original.id();
-    assert_eq!(second.original.id(), shared);
-    assert_eq!([first.owner, second.owner], [None; 2]);
-    assert_eq!(state.unprocessed(), Some(shared));
-    let start = Command::StartProcessing {
-        original: shared,
-        first_job: Job::first(shared, ToolVersion::current()),
-    };
-    let entry = entry(99, state.now(), start);
-    assert_eq!(apply(&mut state, entry), Outcome::ProcessingStarted);
-    assert_eq!(state.unprocessed(), None);
-    assert!(state.processing(first.id).is_some());
-    assert_eq!(state.processing(first.id), state.processing(second.id));
-    assert_eq!(state.hot_list(), HotList::default());
-    assert_eq!(state.outbox(), &Outbox::default());
 }

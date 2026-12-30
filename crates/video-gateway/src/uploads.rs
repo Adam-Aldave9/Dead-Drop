@@ -11,7 +11,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, info};
 use video_env::Env;
 use video_types::{
-    Change, ChunkId, MAX_CHUNKS, Object, Outcome, OwnerHash, RequestId, UploadId,
+    Change, ChunkId, FileKind, Homes, MAX_CHUNKS, Object, Outcome, OwnerHash, RequestId, UploadId,
     api::{CommitUpload, Limits, OpenedUpload, StoredPart, VideoInfo},
 };
 
@@ -77,8 +77,8 @@ pub(crate) async fn store_part(
     // Read first: a client that is refused while it still sends may never see the answer.
     let slots = &gateway.part_slots;
     let data = read_part(&gateway.env, slots, body, gateway.sizes.part).await?;
-    let before = number as u64 * u64::from(gateway.sizes.part);
-    gateway.check_size(before + data.len() as u64)?;
+    let before = (number as u64).saturating_mul(gateway.sizes.part.into());
+    gateway.check_size(before.saturating_add(data.len() as u64))?;
     gateway.check_upload(upload_id).await?;
 
     let hashed = data.clone();
@@ -100,13 +100,17 @@ pub(crate) async fn commit(
     let body = Json::<CommitUpload>::from_request(request, &());
     let Json(commit) = gateway.env.timeout(BODY_TIME, body).await??;
     check_text("title", &commit.title)?;
+    check_text("name", &commit.name)?;
     check_text("media type", &commit.media_type)?;
 
     let object = gateway.object(upload_id, commit.parts).await?;
+    let kind = gateway.kind(&object, &commit.media_type).await?;
     let change = Change::CommitVideo {
         upload_id,
         title: commit.title,
+        name: commit.name,
         media_type: commit.media_type,
+        kind,
         object,
         owner,
     };
@@ -173,7 +177,8 @@ impl Gateway {
             return Err(ApiError::TooManyParts);
         }
         // Even if the last part is tiny. This way, a client learns it before it sends anything.
-        let full = parts.len().saturating_sub(1) as u64 * u64::from(self.sizes.part);
+        let full = parts.len().saturating_sub(1) as u64;
+        let full = full.saturating_mul(self.sizes.part.into());
         self.check_size(full.saturating_add(1))?;
         let confirmed = self.chunks.confirm(parts.clone()).await?;
         let mut seen = BTreeSet::new();
@@ -204,6 +209,17 @@ impl Gateway {
         let size = sizes.into_iter().map(u64::from).sum();
         self.check_size(size)?;
         Ok(Object::new(size, self.sizes.part, parts)?)
+    }
+
+    /// Call this once the chunks are confirmed, so that at least two nodes can answer. Every
+    /// gateway decides the same, because it depends only on the bytes and on what was declared.
+    async fn kind(&self, object: &Object, declared: &str) -> Result<FileKind, ApiError> {
+        let Some(first) = object.chunks().first() else {
+            return Ok(FileKind::recognize(&[], declared));
+        };
+        let _slot = self.part_slots.acquire().await?;
+        let copy = self.chunks.get(*first, Homes::Three).await?;
+        Ok(FileKind::recognize(&copy.data, declared))
     }
 }
 

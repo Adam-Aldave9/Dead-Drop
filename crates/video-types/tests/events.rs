@@ -92,6 +92,10 @@ fn playback_events_go_to_the_partition_of_their_video() {
                 "video": video_text, "session": session_text, "from": 3, "to": 1,
             } }),
         ),
+        (
+            PlaybackEvent::Downloaded { video },
+            json!({ "downloaded": { "video": video_text } }),
+        ),
     ];
     for (event, json) in events {
         check(event, json, Target::Key(video_text.clone()));

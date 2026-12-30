@@ -6,7 +6,7 @@ use proptest::{collection::vec, prelude::*};
 use tokio::{sync::Notify, task::JoinSet};
 use turmoil::Sim;
 use video_types::{
-    ChunkId, MAX_CHUNKS, UploadId,
+    AudioFormat, ChunkId, FileKind, ImageFormat, MAX_CHUNKS, UploadId, VideoFormat,
     api::{CommitUpload, Health, MissingParts, OpenedUpload, VideoInfo},
 };
 
@@ -106,6 +106,7 @@ fn only_known_video_types_are_sent_as_such() {
             let parts = vec![client.store(upload.id, 0, b"data").await];
             let committing = CommitUpload {
                 title: "Video".into(),
+                name: "video.mp4".into(),
                 media_type: claimed.into(),
                 parts,
             };
@@ -113,6 +114,49 @@ fn only_known_video_types_are_sent_as_such() {
             let answer = client.get(&original(video.id)).await;
             assert_eq!(answer.header("content-type"), Some(sent));
             assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
+        }
+    });
+}
+
+#[test]
+fn any_gateway_tells_by_the_first_bytes_what_a_file_is() {
+    const FILM: &[u8] = b"\0\0\0\x10ftypisom\0\0\0\0";
+    with_nodes(NO_LIMIT, |_| async move {
+        let later = [&file(PART as usize), FILM].concat();
+        for (data, declared, kind) in [
+            (FILM, "text/html", FileKind::Video(VideoFormat::Mp4)),
+            (FILM, "audio/mp4", FileKind::Audio(AudioFormat::M4a)),
+            (
+                b"\x89PNG\r\n\x1a\n",
+                "video/mp4",
+                FileKind::Image(ImageFormat::Png),
+            ),
+            (b"<html>", "video/mp4", FileKind::Other),
+            (&later, "video/mp4", FileKind::Other),
+            (b"", "video/mp4", FileKind::Other),
+        ] {
+            for gateway in NODES {
+                let client = Client::of(gateway);
+                let upload = client.open().await;
+                let mut parts = Vec::new();
+                for (number, data) in data.chunks(PART as usize).enumerate() {
+                    parts.push(client.store(upload.id, number, data).await);
+                }
+                let committing = CommitUpload {
+                    title: "Holidays".into(),
+                    name: "IMG 1.tar.gz".into(),
+                    media_type: declared.into(),
+                    parts,
+                };
+                let saved: VideoInfo = client.send(commit(upload.id, &committing)).await.json();
+                assert_eq!(saved.kind, kind, "{declared} on {gateway}");
+                assert_eq!(
+                    (&*saved.title, &*saved.name, &*saved.media_type),
+                    ("Holidays", "IMG 1.tar.gz", declared)
+                );
+                let shown = client.get(&format!("/v1/videos/{}", saved.id)).await;
+                assert_eq!(shown.json::<VideoInfo>(), saved);
+            }
         }
     });
 }
@@ -228,6 +272,39 @@ fn a_commit_names_each_missing_part_once() {
 }
 
 #[test]
+fn an_empty_file_is_saved_sent_and_deleted_like_any_other() {
+    with_nodes(NO_LIMIT, |client| async move {
+        let first = client.upload("First", b"").await;
+        client.wait(1).await;
+        let second = client.upload("Second", b"").await;
+        assert_ne!(first.id, second.id);
+        assert_eq!((first.size, second.size), (0, 0));
+        assert_eq!(client.videos().await, [second.clone(), first.clone()]);
+
+        for path in [original(first.id), download(first.id)] {
+            let answer = client.get(&path).await;
+            assert_eq!((answer.status, &*answer.body), (StatusCode::OK, &b""[..]));
+            assert_eq!(answer.header("content-length"), Some("0"));
+            for range in ["bytes=0-", "bytes=0-0", "bytes=-1", "bytes=5-9"] {
+                let asked = with(request(Method::GET, &path, ""), "range", range);
+                let answer = client.send(asked).await;
+                answer.assert_refused(416);
+                assert_eq!(answer.header("content-range"), Some("bytes */0"));
+            }
+        }
+
+        let path = format!("/v1/videos/{}", first.id);
+        let delete = request(Method::DELETE, &path, "");
+        let deleted = client.admin().send(delete).await;
+        assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+        assert_eq!(client.videos().await, std::slice::from_ref(&second));
+        client.get(&original(first.id)).await.assert_refused(404);
+        let other = client.get(&original(second.id)).await;
+        assert_eq!((other.status, &*other.body), (StatusCode::OK, &b""[..]));
+    });
+}
+
+#[test]
 fn each_mistake_has_its_own_status() {
     with_nodes(NO_LIMIT, |client| async move {
         let upload = client.open().await.id;
@@ -256,10 +333,10 @@ fn each_mistake_has_its_own_status() {
         client.store(upload, MAX_CHUNKS - 1, b"data").await;
 
         let commit_parts = |upload, parts| client.send(commit(upload, &mp4("Video", parts)));
-        for parts in [vec![full], vec![missing]] {
+        for parts in [vec![full], vec![missing], vec![]] {
             commit_parts(unknown, parts).await.assert_refused(404);
         }
-        for parts in [vec![], vec![short, full], vec![short, short]] {
+        for parts in [vec![short, full], vec![short, short]] {
             commit_parts(upload, parts).await.assert_refused(422);
         }
         let too_many = vec![full; MAX_CHUNKS + 1];
@@ -267,6 +344,11 @@ fn each_mistake_has_its_own_status() {
         for title in [String::new(), "x".repeat(1_025)] {
             let untitled = mp4(&title, vec![full]);
             send(commit(upload, &untitled)).await.assert_refused(422);
+            let nameless = CommitUpload {
+                name: title,
+                ..mp4("Video", vec![full])
+            };
+            send(commit(upload, &nameless)).await.assert_refused(422);
         }
         let mut typeless = mp4("Video", vec![full]);
         typeless.media_type.clear();
